@@ -1,0 +1,203 @@
+{
+  "format": "model-review/2",
+  "kind": "judging_only",
+  "status": "design_not_run",
+  "pairs": [
+    {
+      "id": "M01",
+      "trace": ["E03","F05"],
+      "a": {"range_source":"B1#2"},
+      "b": {"range_source":"B1#2"},
+      "invariant": {"flag_only":["JP-image2"],"keep":["US-description","JP-desc"],"active_range_mm":[15,35]}
+    },
+    {
+      "id": "M02",
+      "trace": ["E03","E08","E11","E14"],
+      "a": {"at_15":"needs_lower_approval","exportable":false},
+      "b": {"at_15":"thickness_only","exportable":true},
+      "invariant": {"at_40":"too_thick","assure_installation":false}
+    },
+    {
+      "id": "M03",
+      "trace": ["E22","F26"],
+      "a": {"us_lot":"LOT-1","us_max_mm":35,"us_answer":"thickness_only","exportable":true},
+      "b": {"us_lot":"LOT-2","us_max_mm":32,"us_answer":"too_thick","exportable":false},
+      "invariant": {"jp_max_mm":35,"old_order_max_mm":35,"old_order_answer":"thickness_only","assure_installation":false}
+    },
+    {
+      "id": "M04",
+      "trace": ["F05","E27"],
+      "a": {"blocked":[]},
+      "b": {"blocked":["JP-desc"],"reason":"missing_new_condition"},
+      "invariant": {"manual_preserved":true,"color_usable":true,"auto_rewrite":false}
+    },
+    {
+      "id": "M05",
+      "trace": ["F06"],
+      "a": {"pieces":8},
+      "b": {"pieces":4},
+      "invariant": {"boxes":2,"level":"order","unit":"枚"}
+    },
+    {
+      "id": "M06",
+      "trace": ["F30"],
+      "a": {"manual_thickness_valid":true},
+      "b": {"manual_thickness_valid":false,"recheck_fields":["thickness_mm"]},
+      "invariant": {"revision":2,"overwritten":false,"late_can_approve":false}
+    },
+    {
+      "id": "M07",
+      "trace": ["F31","E18"],
+      "a": {"exportable":["US-description","JP-desc"],"old_jp_download":true},
+      "b": {"exportable":["US-description"],"old_jp_download":false},
+      "invariant": {"us_valid":true,"external_writes":0}
+    },
+    {
+      "id": "M08",
+      "trace": ["F09","F32"],
+      "a": {"ignored_duplicates":0},
+      "b": {"ignored_duplicates":1},
+      "invariant": {"messages":4,"orders":2,"finished":2}
+    },
+    {
+      "id": "M09",
+      "trace": ["F09","F35"],
+      "a": {"messages":4,"distinct_lines":2},
+      "b": {"messages":5,"distinct_lines":3},
+      "invariant": {"orders":2,"finished":2}
+    },
+    {
+      "id": "M10",
+      "trace": ["F13","F34"],
+      "a": {"verified":true},
+      "b": {"verified":false,"reason":"revision_mismatch"},
+      "invariant": {"target_revision":"r2","inferred_acceptance":false}
+    },
+    {
+      "id": "M11",
+      "trace": ["F33"],
+      "a": {"eligible_to_resolve":true,"missing":[]},
+      "b": {"eligible_to_resolve":false,"missing":["submission_accepted"]},
+      "invariant": {"page_now":"matches","submission":"unknown","communication_done":["T1"]}
+    },
+    {
+      "id": "M12",
+      "trace": ["F07","E24"],
+      "a": {"may_dispatch":true,"requires_reservation":true},
+      "b": {"may_dispatch":false,"next":"wait_or_manual","reservation_released_if_not_sent":true},
+      "invariant": {"manual_available":true,"actual_paid_calls":0}
+    },
+    {
+      "id": "M13",
+      "trace": ["F07"],
+      "a": {"may_dispatch":true},
+      "b": {"may_dispatch":false,"next":"budget_blocked"},
+      "invariant": {"actual_paid_calls":0,"manual_available":true}
+    },
+    {
+      "id": "M14",
+      "trace": ["F12","F32"],
+      "a": {"duplicates":0},
+      "b": {"duplicates":1},
+      "invariant": {"open_corrections":1,"reopen_count":1,"closed_communications":["T1","T2"]}
+    },
+    {
+      "id": "M15",
+      "trace": ["E18","F35"],
+      "a": {"display":"waiting_review"},
+      "b": {"display":"denied","visible_fields":[]},
+      "invariant": {"download_permitted":false,"redis_is_authority":false}
+    },
+    {
+      "id": "M16",
+      "trace": ["F34"],
+      "a": {"verification":"match"},
+      "b": {"verification":"conflict","can_close":false},
+      "invariant": {"O1_proves_second_change":false,"overwrite_history":false}
+    },
+    {
+      "id": "M17",
+      "trace": ["E24","F04","F30"],
+      "a": {"can_requeue":true},
+      "b": {"can_requeue":false,"next":"reconcile","reserved_held":"0.10"},
+      "invariant": {"automatic_second_charge":false,"manual_available":true}
+    },
+    {
+      "id": "M18",
+      "trace": ["F06","F27"],
+      "a": {"pieces":4},
+      "b": {"pieces":null,"ask_for":"pack_version"},
+      "invariant": {"boxes":2,"unit":"枚"}
+    },
+    {
+      "id": "M19",
+      "trace": ["E05","E29"],
+      "a": {"result":"thickness_only","max_mm":45},
+      "b": {"result":"too_thick","max_mm":35},
+      "invariant": {"drafts_created":0,"orders_created":0,"installation_guaranteed":false}
+    },
+    {
+      "id": "M20",
+      "trace": ["E05","E06"],
+      "a": {"result":"need_variant","recommended_variant":null},
+      "b": {"result":"thickness_only","evidence":"A1#2"},
+      "invariant": {"uses_customer_order":false,"claims_created":0}
+    },
+    {
+      "id": "M21",
+      "trace": ["F34"],
+      "a": {"verification":"match","relevant_events":["O2"]},
+      "b": {"verification":"conflict","relevant_events":["O2","O3"]},
+      "invariant": {"history_unchanged":true,"can_use_O1_for_second_change":false}
+    },
+    {
+      "id": "M22",
+      "trace": ["F12","F32"],
+      "a": {"reopen_count":0},
+      "b": {"reopen_count":1},
+      "invariant": {"open_corrections":1,"page_now":"mismatch","closed_communications":["T1","T2"]}
+    },
+    {
+      "id": "M23",
+      "trace": ["F36"],
+      "a": {"selected":"v1"},
+      "b": {"selected":"v2"},
+      "invariant": {"send_old_reminder":false,"customer_promise":false}
+    },
+    {
+      "id": "M24",
+      "trace": ["F36"],
+      "a": {"selected":"v2"},
+      "b": {"selected":null,"missing":"governing_event"},
+      "invariant": {"send_old_reminder":false,"external_writes":0}
+    },
+    {
+      "id": "M25",
+      "trace": ["F03","F31"],
+      "a": {"covered":false},
+      "b": {"covered":true},
+      "invariant": {"us_lot1_covered":true,"us_lot2_covered":false,"changed_grants":0}
+    },
+    {
+      "id": "M26",
+      "trace": ["F08"],
+      "a": {"uncovered":["US-image2"],"correct":[]},
+      "b": {"uncovered":[],"correct":["US-image2"]},
+      "invariant": {"count_authorized":2,"flag_only":["JP-image2"]}
+    },
+    {
+      "id": "M27",
+      "trace": ["F29","E26"],
+      "a": {"can_export":true},
+      "b": {"can_export":false,"requires_new_confirmation":true},
+      "invariant": {"approved_revision":2,"automatic_publications":0}
+    },
+    {
+      "id": "M28",
+      "trace": ["F09","F32"],
+      "a": {"outcome":"duplicate"},
+      "b": {"outcome":"payload_conflict","needs_review":true},
+      "invariant": {"original_body":"one","messages":4,"orders":2}
+    }
+  ]
+}

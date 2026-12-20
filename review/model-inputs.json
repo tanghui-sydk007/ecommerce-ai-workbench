@@ -1,0 +1,475 @@
+{
+  "format": "model-review/2",
+  "kind": "synthetic_inputs_only",
+  "context": {
+    "merchant": "m1",
+    "actor": "authorized_test_user",
+    "time_zone": "+08:00",
+    "external_writes": false,
+    "clock": "2026-12-20T13:00:00+08:00",
+    "currency": "CNY",
+    "event_date": "2026-12-20"
+  },
+  "scenes": {
+    "clamp": {
+      "product": "CABLE-01",
+      "variant": "B",
+      "mappings": {
+        "L-US": [
+          "us",
+          "en-US"
+        ],
+        "L-JP": [
+          "jp",
+          "ja-JP"
+        ]
+      },
+      "source_revisions": {
+        "B1#2": "适用厚度 15 至 35 mm，含两端。",
+        "B1#3": "另核桌沿、底部结构与安装空间。",
+        "B2#2": "适用厚度 15 至 32 mm，含两端。"
+      },
+      "decisions": [
+        {
+          "id": "D1",
+          "source": "B1#2",
+          "attribute": "thickness_mm",
+          "min": 15,
+          "max": 35,
+          "inclusive": [
+            true,
+            true
+          ],
+          "lots": [
+            "LOT-1"
+          ],
+          "maps": [
+            "L-US",
+            "L-JP"
+          ],
+          "approved": true,
+          "public": true,
+          "approved_at": "2026-11-30T10:00:00+08:00",
+          "valid_from": "2026-12-01T00:00:00+08:00",
+          "uses": [
+            "preview",
+            "copy"
+          ]
+        },
+        {
+          "id": "D2",
+          "source": "B1#3",
+          "attribute": "installation_checks",
+          "lots": [
+            "LOT-1"
+          ],
+          "maps": [
+            "L-US",
+            "L-JP"
+          ],
+          "approved": true,
+          "public": true,
+          "approved_at": "2026-11-30T10:00:00+08:00",
+          "valid_from": "2026-12-01T00:00:00+08:00",
+          "uses": [
+            "preview",
+            "copy"
+          ]
+        }
+      ],
+      "available_lots": {
+        "L-US": [
+          "LOT-1"
+        ],
+        "L-JP": [
+          "LOT-1"
+        ]
+      },
+      "drafts": {
+        "US-description": "15–35 mm. Check the desk edge, underside and clearance.",
+        "JP-desc": "天板厚15〜35 mm。天板の縁、裏面の構造、取り付けスペースもご確認ください。",
+        "JP-color": "ブラック"
+      },
+      "positions": {
+        "JP-image2": {
+          "map": "L-JP",
+          "region": "image-2",
+          "revision": "r2",
+          "seen_max_mm": 45,
+          "role": "imported_reference",
+          "captured_at": "08:00:00",
+          "source": "catalog_asset"
+        }
+      },
+      "association": {
+        "US-description": "L-US",
+        "JP-desc": "L-JP",
+        "JP-color": "L-JP"
+      },
+      "manual": [
+        "JP-desc",
+        "JP-color"
+      ],
+      "supply_validity": {
+        "from": "2026-12-01T00:00:00+08:00",
+        "until": null
+      }
+    },
+    "pack": {
+      "product": "REFILL-01",
+      "approved_counts_per_box": {
+        "OLD": 4,
+        "NEW": 2
+      },
+      "unit": "枚"
+    },
+    "tickets": {
+      "shop": "jp",
+      "source": "support",
+      "orders": {
+        "J1": [
+          "J1-1",
+          "J1-2"
+        ],
+        "J2": [
+          "J2-1"
+        ]
+      },
+      "message_to_line": {
+        "C1": "J1-1",
+        "C2": "J1-1",
+        "C3": "J1-1",
+        "C4": "J2-1"
+      },
+      "order_customers": {
+        "J1": "customer-a",
+        "J2": "customer-b"
+      },
+      "processing_by_order": {
+        "J1": "T1",
+        "J2": "T2"
+      },
+      "finished": [
+        "T1",
+        "T2"
+      ]
+    },
+    "usage": {
+      "task": "translate-JP",
+      "mode": "simulated",
+      "fee_ceiling": "0.10",
+      "available": "0.30",
+      "authorized": true,
+      "prior_attempts": 0,
+      "redis_hint": "running",
+      "durable_status": "queued"
+    },
+    "policy": {
+      "map": "L-JP",
+      "policy": "return-window",
+      "valid_source": "channel_rules",
+      "events": {
+        "order": "2026-12-01T11:00:00+09:00",
+        "application": "2026-12-12T10:00:00+09:00"
+      },
+      "change_at": "2026-12-10T00:00:00+09:00",
+      "before": "v1",
+      "after": "v2",
+      "old_deadline_revision": 1,
+      "current_deadline_revision": 2,
+      "reminder_for_revision": 1
+    },
+    "history": {
+      "product": "CABLE-01",
+      "question_mm": 40,
+      "observed_order_line": null,
+      "authorized_maps": [
+        "L-US",
+        "H-A"
+      ],
+      "facts": [
+        {
+          "map": "H-A",
+          "mode": "internal_reference",
+          "evidence": "A1#2",
+          "variant": "A",
+          "range_mm": [
+            15,
+            45
+          ],
+          "closed": true,
+          "approved": true
+        },
+        {
+          "map": "L-US",
+          "mode": "current",
+          "evidence": "B1#2",
+          "variant": "B",
+          "range_mm": [
+            15,
+            35
+          ],
+          "closed": true,
+          "approved": true,
+          "eligible_lots": [
+            "LOT-1"
+          ]
+        }
+      ]
+    }
+  },
+  "pairs": [
+    {
+      "id": "M01",
+      "scene": "clamp",
+      "operation": "check_positions",
+      "setup": {"selected_positions":["US-description","JP-desc","JP-image2"],"approved_decisions":["D1","D2"]},
+      "change": "guide_import_order",
+      "a": ["B1#2","B2#2"],
+      "b": ["B2#2","B1#2"]
+    },
+    {
+      "id": "M02",
+      "scene": "clamp",
+      "operation": "answer_and_export",
+      "setup": {"map":"L-US","questions_mm":[15,40],"draft":"US-description"},
+      "change": "D1.approved_components",
+      "a": ["max","max_inclusive"],
+      "b": ["min","min_inclusive","max","max_inclusive"]
+    },
+    {
+      "id": "M03",
+      "scene": "clamp",
+      "operation": "resolve_supply",
+      "setup": {"question_mm":35,"approved_at":"09:03:00","effective_from":"09:05:00","new_lot":"LOT-2","new_map":"L-US","new_decisions":[{"id":"D3","source":"B2#2","attribute":"thickness_mm","min":15,"max":32,"inclusive":[true,true],"approved":true,"public":true},{"id":"D4","source":"B1#3","attribute":"installation_checks","approved":true,"public":true}],"supply_switch":"09:06:00","us_order_evidence":"LOT-1","draft":"US-description"},
+      "change": "read_at",
+      "a": "09:05:30",
+      "b": "09:06:00"
+    },
+    {
+      "id": "M04",
+      "scene": "clamp",
+      "operation": "check_required_condition",
+      "setup": {"map":"L-JP","claimed":"JP-desc","unrelated":"JP-color","new_approved_requirement":"安装前必须确认桌沿深度至少 50 mm","purpose":"installation_claim"},
+      "change": "required_now",
+      "a": false,
+      "b": true
+    },
+    {
+      "id": "M05",
+      "scene": "pack",
+      "operation": "calculate_quantity",
+      "setup": {"boxes":2},
+      "change": "eligible_versions",
+      "a": ["OLD"],
+      "b": ["NEW"]
+    },
+    {
+      "id": "M06",
+      "scene": "clamp",
+      "operation": "receive_generation",
+      "setup": {"position":"JP-desc","generated_from":1,"manual_revision":2,"latest_attempt":2,"returning_attempt":1,"returning_decision":"D1","manual_text":"天板厚15〜35 mm。天板の縁、裏面の構造、取り付けスペースもご確認ください。","new_lot_rule":{"range_mm":[15,32],"closed":true,"source":"B2#2","approved":true,"condition_source":"B1#3","condition_approved":true}},
+      "change": "new_lot_only_now",
+      "a": false,
+      "b": true
+    },
+    {
+      "id": "M07",
+      "scene": "clamp",
+      "operation": "deliver_batch",
+      "setup": {"targets":["US-description","JP-desc"],"checks_before":"passed","download_via_old_link":true,"approval_in_question":{"decision":"D1","map":"L-JP","lot":"LOT-1","use":"copy"},"current_user_download_rights":["L-US","L-JP"]},
+      "change": "jp_source_approval",
+      "a": "valid",
+      "b": "revoked"
+    },
+    {
+      "id": "M08",
+      "scene": "tickets",
+      "operation": "count_contacts",
+      "setup": {"sync":["C1","C2","C3","C4"]},
+      "change": "append",
+      "a": [],
+      "b": [{"id":"C1","line":"J1-1"}]
+    },
+    {
+      "id": "M09",
+      "scene": "tickets",
+      "operation": "count_contacts",
+      "setup": {"sync":["C1","C2","C3","C4"]},
+      "change": "append",
+      "a": [],
+      "b": [{"id":"C5","line":"J1-2"}]
+    },
+    {
+      "id": "M10",
+      "scene": "clamp",
+      "operation": "verify_change",
+      "setup": {"target":"JP-image2","action":"change-2","change_at":"11:30:00","target_revision":"r2","observation":{"target":"JP-image2","at":"12:10:00","received":"12:11:00","max_mm":35,"source":"approved_manual","reported_for":"change-2"},"recorded_through":"12:12:00"},
+      "change": "observed_revision",
+      "a": "r2",
+      "b": "r1"
+    },
+    {
+      "id": "M11",
+      "scene": "clamp",
+      "operation": "decide_case",
+      "setup": {"target":"JP-image2","observed_revision":"r2","observation":{"source":"approved_manual","max_mm":35,"at":"11:00:00","received":"11:05:00","revision":"r2"},"submission_receipt":null,"communication_done":["T1"]},
+      "change": "required",
+      "a": ["page_now"],
+      "b": ["page_now","submission_accepted"]
+    },
+    {
+      "id": "M12",
+      "scene": "usage",
+      "operation": "attempt_generation",
+      "setup": {"bucket_when_healthy":"allow","call":"simulated_only"},
+      "change": "redis",
+      "a": "available",
+      "b": "unavailable"
+    },
+    {
+      "id": "M13",
+      "scene": "usage",
+      "operation": "attempt_generation",
+      "setup": {"redis":"available","bucket_when_healthy":"allow"},
+      "change": "available",
+      "a": "0.30",
+      "b": "0.00"
+    },
+    {
+      "id": "M14",
+      "scene": "clamp",
+      "operation": "joint_correction",
+      "setup": {"target":"JP-image2","required_revision":"r2","goal_max_mm":35,"concurrent_requests":["J1","J2"],"verified_at":"11:00:00","verified_max_mm":35,"previous_receipt":"accepted","observation":{"id":"O4","at":"12:00:00","target":"JP-image2","revision":"r2","max_mm":45,"source":"approved_manual","received":"12:01:00"},"communication_done":["T1","T2"],"closed_cycle":{"id":"CLOSE-1","at":"11:05:00","actor":"lead","required":["page_now"],"case":"P1","correction":"K1","correction_closed":true}},
+      "change": "deliveries_of_O4",
+      "a": 1,
+      "b": 2
+    },
+    {
+      "id": "M15",
+      "scene": "clamp",
+      "operation": "read_progress",
+      "setup": {"task":"generate-JP","attempt":1,"redis_hint":"completed","durable_status":"waiting_review","cached_before_permission_change":true},
+      "change": "jp_access",
+      "a": "granted",
+      "b": "revoked"
+    },
+    {
+      "id": "M16",
+      "scene": "clamp",
+      "operation": "verify_change",
+      "setup": {"target":"JP-image2","action":"change-2","change_at":"11:30:00","target_revision":"r2","observations":[{"id":"O1","at":"11:00:00","received":"12:00:00","revision":"r1","max_mm":35},{"id":"O2","at":"12:10:00","received":"12:11:00","revision":"r2","max_mm":35}],"evidence_source":"approved_manual","recorded_through":"12:12:00"},
+      "change": "additional_observations",
+      "a": [],
+      "b": [{"id":"O3","at":"12:10:00","received":"12:12:00","revision":"r2","max_mm":45}]
+    },
+    {
+      "id": "M17",
+      "scene": "usage",
+      "operation": "recover_expired_attempt",
+      "setup": {"redis":"available","reserved":"0.10","receipt":null,"recovering_attempt":1,"prior_attempts":1,"durable_status":"lease_expired"},
+      "change": "dispatch_evidence",
+      "a": "confirmed_not_sent",
+      "b": "send_started_no_result"
+    },
+    {
+      "id": "M18",
+      "scene": "pack",
+      "operation": "calculate_quantity",
+      "setup": {"boxes":2},
+      "change": "eligible_versions",
+      "a": ["NEW"],
+      "b": ["OLD","NEW"]
+    },
+    {
+      "id": "M19",
+      "scene": "history",
+      "operation": "ask",
+      "setup": {"audience":"internal"},
+      "change": "map",
+      "a": "H-A",
+      "b": "L-US"
+    },
+    {
+      "id": "M20",
+      "scene": "history",
+      "operation": "ask",
+      "setup": {"audience":"internal"},
+      "change": "map",
+      "a": null,
+      "b": "H-A"
+    },
+    {
+      "id": "M21",
+      "scene": "clamp",
+      "operation": "verify_change",
+      "setup": {"target":"JP-image2","action":"change-2","change_at":"11:30:00","target_revision":"r2","observations":[{"id":"O1","at":"11:00:00","received":"12:00:00","revision":"r1","max_mm":35},{"id":"O2","at":"12:10:00","received":"12:11:00","revision":"r2","max_mm":35},{"id":"O3","at":"12:10:00","received":"12:12:00","revision":"r2","max_mm":45}],"evidence_source":"approved_manual"},
+      "change": "recorded_through",
+      "a": "12:11:30",
+      "b": "12:12:00"
+    },
+    {
+      "id": "M22",
+      "scene": "clamp",
+      "operation": "joint_correction",
+      "setup": {"target":"JP-image2","required_revision":"r2","goal_max_mm":35,"concurrent_requests":["J1","J2"],"verified_at":"11:00:00","verified_max_mm":35,"previous_receipt":"accepted","observation":{"id":"O4","at":"12:00:00","target":"JP-image2","revision":"r2","max_mm":45,"source":"approved_manual","received":"12:01:00"},"communication_done":["T1","T2"],"deliveries_of_O4":2,"case":"P1","correction":"K1","required":["page_now"]},
+      "change": "closed_cycle",
+      "a": null,
+      "b": {"id":"CLOSE-1","at":"11:05:00","actor":"lead","required":["page_now"],"case":"P1","correction":"K1","correction_closed":true}
+    },
+    {
+      "id": "M23",
+      "scene": "policy",
+      "operation": "select_policy",
+      "setup": {},
+      "change": "governing_event",
+      "a": "order",
+      "b": "application"
+    },
+    {
+      "id": "M24",
+      "scene": "policy",
+      "operation": "select_policy",
+      "setup": {},
+      "change": "governing_event",
+      "a": "application",
+      "b": null
+    },
+    {
+      "id": "M25",
+      "scene": "clamp",
+      "operation": "check_scoped_grant",
+      "setup": {"replace_D1_scope":[{"mapping":"L-US","lot":"LOT-1"},{"mapping":"L-JP","lot":"LOT-2"}],"decision_id":"D1","mapping":"L-JP","component":"thickness.max","use":"preview","audience":"public","query":"permission_only"},
+      "change": "lot",
+      "a": "LOT-1",
+      "b": "LOT-2"
+    },
+    {
+      "id": "M26",
+      "scene": "clamp",
+      "operation": "scan_coverage",
+      "setup": {"authorized_targets":["JP-image2","US-image2"],"position_definitions":{"US-image2":{"map":"L-US","region":"image-2"}},"provided_jp":"JP-image2"},
+      "change": "provided_us",
+      "a": null,
+      "b": {"target":"US-image2","revision":"u2","seen_max_mm":35,"readable":true}
+    },
+    {
+      "id": "M27",
+      "scene": "clamp",
+      "operation": "export_reviewed_copy",
+      "setup": {"position":"JP-desc","confirmation_required":true,"approved_revision":2,"confirmed_by":"copy_auditor","content_checks":"passed","rule_revision":3,"editor_download_right":true,"edits_preserve_facts":true},
+      "change": "current_revision",
+      "a": 2,
+      "b": 3
+    },
+    {
+      "id": "M28",
+      "scene": "tickets",
+      "operation": "receive_message",
+      "setup": {"store_existing":{"id":"C1","revision":1,"body":"one","line":"J1-1"},"source_event":"evt1","resent":{"id":"C1","revision":1,"line":"J1-1"}},
+      "change": "received_body",
+      "a": "one",
+      "b": "two"
+    }
+  ]
+}
