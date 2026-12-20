@@ -1,0 +1,21 @@
+# 本机填写和调研资料
+/跨境电商AI应用平台-验证准备单.md
+/跨境电商AI作品选题调研-*.md
+/.local/
+/local-only/
+.env
+.env.*
+*.key
+*.pfx
+*.p12
+*.pem
+*.dpapi
+*.jsonl
+*.log
+__pycache__/
+*.py[cod]
+.venv/
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
