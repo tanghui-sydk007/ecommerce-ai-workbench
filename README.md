@@ -6,16 +6,18 @@
 
 ## 现在做到哪一步
 
-**已完成原型走查，下一步是开发第一个可运行版本。** 目前能体验[离线原型](./prototype/index.html)。下载后用浏览器打开，操作保存在当前浏览器里。正式应用和共享数据库还没建。
+**工程骨架已搭好，下一步是让换批真正影响客服答复和文案导出。**
+
+[启动工程](#run)可以查看 Java 应用、PostgreSQL 和 Redis 的实际连接状态。[离线原型](./prototype/index.html)下载后用浏览器打开，可以体验业务流程。原型使用合成资料，操作只保存在当前浏览器，两边不共享数据。
 
 | 进度 | 结果 |
 | --- | --- |
-| 已做 | 已有产品需求、业务模型、数据模型和技术方案。用合成资料走过审核、日文改图、客服试问和英文稿下载，刷新后能查到本地记录。 |
-| 还缺 | 原型里的换批预演独立运行。关闭预演后，客服和下载仍用原资料。历史订单示例是 A 款，还缺同为 B 款却买到旧批的情况。 |
-| 开发目标 | 让运营导出和客服答复使用同一份已审资料及供货记录。先做美国站换批，日本站作为不应被改动的对照。 |
+| 已做 | 走查过原型的审核、改图、试问和下载。工程已接入前端构建、数据库迁移、健康检查和自动化测试。 |
+| 还缺 | 商品、审核与供货记录尚未入库。原型的换批预演不会改变答复或下载。旧订单还需覆盖同款不同批次。 |
+| 当前目标 | 先让客服和导出共用一个供货判断。按美国站的切换时间验证，日本站作为不受影响的对照。 |
 | 以后再做 | 先补齐商品路径的完整验收，再做问题交接与重开。数字人、真实渠道和其他扩展按[阶段计划](./AI运营工作台-PRD.md#acceptance)另行决定。 |
 
-### 第一个版本做到哪里停
+### 第一个业务版本做到哪里停
 
 用一款理线架、英日两份稿件和一笔有旧批证明的订单。导入有冲突的资料。先用固定样例模拟 AI 提取和生成，走完审核、出稿、试问和本地导出。然后让美国站切换供货，检查以下结果。
 
@@ -26,6 +28,47 @@
 
 能演示以上结果就收尾。这只覆盖 [R1A](./AI运营工作台-PRD.md#acceptance) 的一部分，真实模型质量另评。这个版本不连接真实店铺，不发消息，不改订单。
 
+<a id="run"></a>
+
+## 启动工程
+
+日常开发在仓库根目录运行下方命令。需要 Python 3.12、JDK 21、Node.js 24.15 及以上的 24.x、npm、已启动的 Docker 和 Compose 2.17 以上。Linux 还需 `unzip`，可将 `python` 换为 `python3`。
+
+```sh
+python -I -B -X utf8 tools/dev.py dev
+```
+
+打开[开发页面](http://127.0.0.1:5173)，点击「重新检查」读取 Java、PostgreSQL 和 Redis 状态。首次会下载依赖和镜像。再次开发会复用清单未变的前端依赖，增量编译 Java。改 Vue 可热更新，改 Java 后重启 `dev`。按 Ctrl+C 退出前后端，数据库和缓存可继续使用。
+
+| 在根目录运行 | 用途 |
+| --- | --- |
+| `python tools/dev.py setup` | 可选。检查工具链、安装依赖、编译后端，不启动服务。没有 Docker 时加 `--no-docker`。 |
+| `python tools/dev.py build` | 在当前目录干净安装、检查、测试并打包成 `backend/target/workbench.jar`。无需 Docker。会重建依赖和产物，先退出当前目录的开发进程。 |
+| `python tools/dev.py run` | 完整构建后启动[同源应用](http://127.0.0.1:18080)。已有最新 JAR 时加 `--skip-build`。 |
+| `python tools/dev.py verify` | 在临时目录独立构建。用全新的 PostgreSQL、Redis 做集成测试，启动成品 JAR 验收首页、资源和接口。可和 `dev` 同时运行，结束时回收临时项目、卷和目录。不会更新开发目录的 JAR。 |
+| `python tools/dev.py stop` | 停止本工作区的开发数据库和缓存，保留数据库卷。 |
+
+<details>
+<summary>多工作区、端口和本机配置</summary>
+
+- 开发服务仅绑定本机回环地址。第二份工作区并行开发时，为 `WORKBENCH_WEB_PORT`、`SERVER_PORT`、`WORKBENCH_PG_PORT`、`WORKBENCH_REDIS_PORT` 分别指定其他空闲端口。默认值依次为 5173、18080、15432、16379。自动验证会申请独立端口。
+- 默认使用 `JAVA_HOME` 或系统路径。机器默认 Java 版本不合适时，将 JDK 21 目录的绝对路径写入 `.local/dev/java-home`。若需沿用本机 Maven 的镜像和缓存，可把现有全局 `settings.xml` 的绝对路径写入 `.local/dev/maven-settings`。两处都只写路径，不复制配置内容。
+- 首次启动会在 `.local/dev/` 生成本地应用和迁移账号的不同密码。它们与数据库卷配套，不提交，不要在保留卷时单独删除。也可在初次建库前通过 `WORKBENCH_DB_PASSWORD` 和 `WORKBENCH_MIGRATION_PASSWORD` 提供。
+- 新工作区的开发项目名取决于实际目录。旧版已有 `ai-ops-workbench` 数据卷时，仅在原目录的 `.local/dev/legacy-project` 写入该目录的绝对路径，沿用旧卷和原密码。不要将这份本机配置提交或复制给其他工作区。
+
+</details>
+
+<details>
+<summary>云端或没有 Docker 的环境</summary>
+
+没有数据库时运行 `build`，集成验收保持未测。已有专用测试库和 Redis 时，给 `dev`、`run` 或 `verify` 加 `--external` 跳过 Compose。外部数据由提供方维护。请勿指向生产环境。
+
+- 通过环境传入 `SPRING_DATASOURCE_URL`、`SPRING_DATASOURCE_USERNAME`、`SPRING_DATASOURCE_PASSWORD`、`SPRING_DATA_REDIS_HOST`、`SPRING_DATA_REDIS_PORT`。Redis 认证可提供 `SPRING_DATA_REDIS_USERNAME`、`SPRING_DATA_REDIS_PASSWORD`。
+- `dev` 和 `run` 连接预建库时默认关闭迁移。仅在同时提供独立的 `SPRING_FLYWAY_USER` 和 `SPRING_FLYWAY_PASSWORD` 时执行迁移。应用账号应无超级权限、绕过行级安全策略和建表权限。
+- `verify --external` 会迁移测试库，必须提供两组不同的账号和口令。两个服务都须位于 `127.0.0.1` 并指定端口。示例 JDBC 地址为 `jdbc:postgresql://127.0.0.1:25432/workbench_test`，不接受附加参数、默认开发库名或系统库名。请确保服务只供测试使用。
+
+</details>
+
 ## 按问题查资料
 
 | 想知道什么 | 查这里 |
@@ -35,6 +78,7 @@
 | 数据怎么存、模块怎么协作 | [数据关系与约束](./docs/数据模型.md#facts) · [技术架构](./docs/技术架构与选型.md#architecture) · [Redis 的职责](./docs/技术架构与选型.md#redis) |
 | 改了规则要重查什么 | [按风险选样例](./docs/核心业务模型.md#iteration) · [验收包](./AI运营工作台-验收样例.zip) · [AI 评测记录](./docs/技术架构与选型.md#ai) |
 | AI 怎样接手、何时复查 | [仓库工作约定](./AGENTS.md) |
+| 从哪里改代码 | [后端](./backend/src/main/) · [前端](./frontend/src/) · [启动脚本](./tools/dev.py) · [持续集成](./.github/workflows/ci.yml) |
 
 <a id="handoff"></a>
 
@@ -48,7 +92,13 @@ git rev-parse HEAD
 python -I -B -X utf8 validation/check.py
 ```
 
-Linux 将 `python` 换成 `python3`。默认检查用标准库核对核心文件、验收包、模型题和局部回放，无需联网、密钥或数据库。通过仅说明材料和局部回放可用。
+Linux 将 `python` 换成 `python3`。默认检查用标准库核对核心文件、验收包、模型题和局部回放，无需联网、密钥或数据库。启动工具的独立测试用 `python -I -B -X utf8 -m unittest discover -s tools`。
+
+### 在 GitHub 查看验收结果
+
+在[拉取请求](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/pulls)的 **Checks** 里看最新提交的 **Workbench CI result**。失败时打开对应任务的日志。在同一分支推送修复，GitHub 会取消该 PR 过时的运行。
+
+[工作流](./.github/workflows/ci.yml)在创建或更新 PR、推送到 `main` 和手动运行时执行。每次都检查离线样例。仅修改根目录或 `docs/` 下的 Markdown 时可以跳过构建。其他改动、无法判定范围和手动运行均在 Windows 执行 `build`、在 Linux 执行 `verify`，两端都测试启动工具。[运行记录](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/actions)保留各项结果。
 
 换到云端时，在 `tanghui-sydk007/ecommerce-ai-workbench` 选择已推送的交接分支，核对提交号。未提交或未推送的修改、浏览器状态和本机回执不会随 Git 同步。两端交接时注明正在做的事和未完成项，避免同时改同一份文件。
 
