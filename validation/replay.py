@@ -8,7 +8,7 @@ from datetime import datetime
 from hashlib import sha256
 from pathlib import Path
 
-ARCHIVE = Path(__file__).resolve().parents[1] / "跨境电商AI应用平台-验收样例.zip"
+ARCHIVE = Path(__file__).resolve().parents[1] / "AI运营工作台-验收样例.zip"
 # 仅承认验收包的那份预先核准的合成决定。真实业务要由来源系统授权。
 DECISION = "07f1e66e5cdebd1ed99af11268c6f604b77702b81425090b1bd9ec696f9376ed"
 TARGET = ("sku", "shop", "edition", "field", "mapping", "market", "locale", "position")
@@ -184,7 +184,7 @@ def replay(rounds, update, folder):
 
 
 def exercise(rounds, update):
-    with tempfile.TemporaryDirectory(prefix="duzhou-synthetic-") as work:
+    with tempfile.TemporaryDirectory(prefix="workbench-synthetic-") as work:
         return replay(rounds, update, Path(work))
 
 

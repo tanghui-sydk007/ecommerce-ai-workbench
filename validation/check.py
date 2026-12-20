@@ -8,9 +8,9 @@ from zipfile import ZipFile
 ROOT = Path(__file__).resolve().parents[1]
 RECEIPTS = ROOT / ".local" / "validation"
 REQUIRED = (
-    "跨境电商AI应用平台-PRD.md", "prototype/index.html", "validation/materials.json",
+    "AI运营工作台-PRD.md", "prototype/index.html", "validation/materials.json",
     "validation/answers.json", "validation/sample.py", "validation/replay.py",
-    "validation/duzhou_http.py", "validation/storefront.py",
+    "validation/workbench_http.py", "validation/storefront.py",
 )
 
 

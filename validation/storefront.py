@@ -5,13 +5,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 if __package__:
-    from . import duzhou_http
+    from . import workbench_http
 else:
     if sys.flags.isolated:
         sys.path.insert(0, str(Path(__file__).resolve().parent))
-    import duzhou_http
+    import workbench_http
 
-HOST = duzhou_http.SHOP_HOST
+HOST = workbench_http.SHOP_HOST
 QUERY = """query @inContext(country: MARKET, language: LANG) {
   localization { country {isoCode} language {isoCode} availableLanguages {isoCode} }
   tray: product(handle:"wire-bay-cable-tray"){ ...Card }
@@ -26,7 +26,7 @@ fragment Card on Product {
 def fetch(market, language):
     request = QUERY.replace("MARKET", market).replace("LANG", language)
     raw = json.dumps({"query": request}).encode()
-    payload = duzhou_http.post_json(duzhou_http.STOREFRONT, raw, timeout=25, limit=100000)
+    payload = workbench_http.post_json(workbench_http.STOREFRONT, raw, timeout=25, limit=100000)
     if payload.get("errors") or not payload.get("data"):
         raise RuntimeError("GraphQL 返回不完整，未取得证据")
     return payload["data"]
@@ -60,7 +60,7 @@ if __name__ == "__main__":
             page = fetch(*target)
             print("读取时间", datetime.now(timezone.utc).isoformat())
             inspect(target, page)
-    except duzhou_http.HTTPStatusError as exc:
+    except workbench_http.HTTPStatusError as exc:
         sys.exit(str(exc))
     except Exception:
         sys.exit("请求或数据异常，未取得证据。")

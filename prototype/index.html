@@ -2,7 +2,7 @@
 <!-- harbor-desk-2 · Harbor banner created with ImageGen | 商品与问题协作 · 离线交互原型 -->
 <html lang="zh-CN">
 <head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light">
-<title>渡舟 AI · 跨境电商工作台</title>
+<title>AI 运营工作台</title>
 <link rel="icon" href="data:,">
 <!-- Product photo · built-in ImageGen
 A premium ecommerce product photograph, landscape 3:2. A black matte, fine perforated steel under-desk cable management tray held by two sturdy black C clamps on the straight back edge of a pale light oak wooden desktop. The two clamp screws and screw pads gripping the desktop should be clearly visible, plausible engineering. The shallow open-top perforated metal basket, horizontal across the frame, holds one white unbranded power strip and neatly looped charcoal cables. Slightly off-center three-quarter view looking along the back edge, level with the tray, softly sunlit minimal Japanese home office with a warm light grey wall, a green leaf blur far at left, and a cropped corner of a silver laptop in the background on the desk. All focus is on the tray, center it within the middle two thirds of the image with breathing space around it. Crisp clean high-end real product photography, natural soft shadows, warm oak and very dark charcoal. No humans, no hands, no letters, no text, no labels, no logos, no marks, no graphics, no border. One single photo.
@@ -61,9 +61,9 @@ body{background:var(--bg);font-family:"Segoe UI","Microsoft YaHei UI","Microsoft
 .shell{margin-left:var(--side)}
 #navside{width:var(--side);position:fixed;top:0;left:0;bottom:0;background:#fff;border-right:1px solid var(--line);z-index:8}
 .sidebarInner{display:flex;flex-direction:column;padding:0 14px;height:100%;min-width:0}
-.logo{justify-content:flex-start;margin:0 8px;height:var(--header);flex-shrink:0;gap:10px;font-size:21px}
-.logomark{width:34px;height:34px;background:#087768;border-radius:10px}
-.logo span em{font-weight:600;font-size:18px}
+.logo{justify-content:flex-start;margin:0 8px;height:var(--header);flex-shrink:0;gap:10px;font-size:18px}
+.logomark{width:34px;height:34px;flex-shrink:0;background:#087768;border-radius:10px}
+.logo span em{font-weight:600;font-size:inherit}
 .navigation{flex:1;gap:4px;overflow:auto;scrollbar-width:none;padding:0 0 14px}
 .navigation small{font-size:11.5px;letter-spacing:.55px;color:#6c7e80;margin:24px 11px 6px;font-weight:550}
 .navigation small:first-child{margin-top:17px}
@@ -170,6 +170,7 @@ dialog.copilot[open]{display:flex;flex-direction:column;animation:slide .2s ease
  #app.folded #navside small{font-size:0;border-top:1px solid var(--line);margin:12px 7px 9px}
 }
 @media(max-width:1290px){:root{--side:180px;--pad:21px}
+ .logo{font-size:16px;gap:8px}
  .sidebarInner{padding-inline:11px}.navline{gap:10px;font-size:13.5px;padding-inline:11px}.profile{padding-inline:7px}
  .board{gap:9px}.board .column{padding:8px}.board .card{padding:12px}.board .card h3{font-size:14px}.board .card .mono{font-size:11px}
  .gridline{padding-inline:13px;gap:6px;font-size:13px}.matrix .bar{gap:12px;padding-inline:14px}.matrix .bar button{font-size:13px}
@@ -1760,7 +1761,7 @@ const site=k=>candidates[k][3];
 const quick=(cmd,name,ico,n='',active=false)=>btn(cmd,`<span>${name}</span>${n!==''?`<i>${n}</i>`:''}`,ico,'navline'+(active?' here':''),`title="${name}" aria-label="${name}" ${active?'aria-current="page"':''}`);
 function leftNav(){
  const marked=mode==='B'&&id==='media',support=mode==='A'&&nav==='voice';
- return `<div class="sidebarInner"><button class="logo" data-act="view:H" aria-label="渡舟 AI 首页"><div class="logomark">${ic('origami',24)}</div><span>渡舟 <em>AI</em></span></button>
+ return `<div class="sidebarInner"><button class="logo" data-act="view:H" aria-label="AI 运营工作台首页"><div class="logomark">${ic('origami',24)}</div><span><em>AI</em> 运营工作台</span></button>
  <nav class="stack navigation" aria-label="主要导航">
  <small>工作空间</small>
  ${quick('view:H','工作概览','layout-dashboard','',mode==='H')}
@@ -1784,7 +1785,7 @@ function head(){return `<aside id="navside">${leftNav()}</aside>
 <div class="row g12"><button data-act="fold" aria-label="展开或收起导航" class="icoBtn">${ic('panel-left',19)}</button><span class="sep"></span><span class="row g8 shoplabel">${ic('store',16)}海岬家居 ${nextArrow}</span><b>${mode==='A'&&nav==='voice'?'客户反馈':pages[mode]}</b></div>
 <div class="row g12">${btn('jump','<span>搜索任务、商品或 SKU</span><kbd>Ctrl K</kbd>','search','jumper','aria-label="全局搜索"')}
 ${btn('guide','<span>本地演示</span>','circle-help','quiet about','aria-label="本地演示与试用指引"')}
-${btn('assistant','<span>问渡舟</span>','sparkles','primary aibtn','aria-label="问渡舟"')}</div>
+${btn('assistant','<span>问 AI</span>','sparkles','primary aibtn','aria-label="问 AI"')}</div>
 </header>`}
 function moveTo(k,modeNext='A'){
  if(!shown().includes(k)){k='fact';modeNext='B'}
@@ -1829,7 +1830,7 @@ function home(){
  return `<main class="work home">
  <div class="between hello"><h1>早上好，林夏</h1><span class="caption row g8">${ic('calendar-days',16)}12 月 12 日 · 星期六</span></div>
  <section class="hero">
- <div class="heroBody"><span class="row g6">${ic('sparkles',17)}渡舟简报 <i></i> 优先建议</span><h2>${big}</h2><p>${line}</p>
+ <div class="heroBody"><span class="row g6">${ic('sparkles',17)}运营简报 <i></i> 优先建议</span><h2>${big}</h2><p>${line}</p>
  <div class="wrap g12">${btn(current?'task:'+current:'log',cta+ic('arrow-right',16),'','primary')}${current==='fix'?btn('voice','查看关联反馈','','link'):btn('reason','为什么优先？','','link')}</div></div>
  </section>
  <div class="counters">${stats.map(([name,n,value,ico,c])=>btn('queue:'+value,`${tile(ico,c)}<span class="stack"><span>${name}</span><b class="num">${n}</b></span>${nextArrow}`,'','metric')).join('')}</div>
@@ -2473,9 +2474,9 @@ function checkExport(){
 }
 function exportBundle(){
  const rows=approved();if(!rows.length)return;
- const time=new Date().toISOString(),file='Duzhou-'+time.slice(0,19).replace(/[-:T]/g,'')+'.txt';
+ const time=new Date().toISOString(),file='AI运营工作台-'+time.slice(0,19).replace(/[-:T]/g,'')+'.txt';
  const labels=rows.map(r=>rowName(r.code)+' v'+r.rev);
- const lines=['渡舟 AI · 本地文案，需人工转录 · 离线样例',time,...rows.map((r,i)=>[labels[i]+' · '+products[r.code[0]][1]+' · '+(r.code[0]==='C'?'B1':'P2'),...r.fields.map(f=>f.trim())].join('\n'))];
+ const lines=['AI 运营工作台 · 本地文案，需人工转录 · 离线样例',time,...rows.map((r,i)=>[labels[i]+' · '+products[r.code[0]][1]+' · '+(r.code[0]==='C'?'B1':'P2'),...r.fields.map(f=>f.trim())].join('\n'))];
  const blob=new Blob(['\ufeff'+lines.join('\n\n')+'\n'],{type:'text/plain;charset=utf-8'});
  const link=document.createElement('a');link.href=URL.createObjectURL(blob);link.download=file;document.body.appendChild(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(link.href),5000);
  s.exportN++;s.batch.exports.unshift({time,file,labels});log(rows[0].code[0]==='C'?'fact':'pad','请求导出 '+file+' · '+labels.join('、'),0);
@@ -2506,7 +2507,7 @@ function askOffice(q=''){
   else answer='我还不能处理这个问题。演示只支持下方几类意图，可以换一种提法。'
  }
  lastPrompt=q;
- show('问渡舟　'+tag('本地模拟','teal'),`<div class="stack g16"><small>海岬家居　/　${pages[mode]} · 仅匹配本地示例意图</small>${q?`<div class="bubble">${esc(q)}</div>`:''}
+ show('问 AI　'+tag('本地模拟','teal'),`<div class="stack g16"><small>海岬家居　/　${pages[mode]} · 仅匹配本地示例意图</small>${q?`<div class="bubble">${esc(q)}</div>`:''}
  <div class="row start g12">${tile('sparkles')}<div class="stack g12 grow"><p>${answer}</p>${links.length?`<div class="wrap">${links.map(([a,l],i)=>btn(a,l+nextArrow,'',i?'link':'soft')).join('')}</div>`:''}</div></div>
  <div class="line"></div><span class="caption">可以这样问</span><div class="stack g8">${prompts.map((l,i)=>btn('intent:'+i,l+ic('arrow-up-right',16),'','askitem')).join('')}</div></div>
  <div class="row g8 talk"><input id="askText" class="grow" maxlength="100" placeholder="输入问题，例如，脚垫每套几枚？" aria-label="运营助手问题">${btn('talk','','arrow-up','primary','aria-label="提问"')}</div><small>只展示建议和操作入口，不会代你确认或发布。</small>`);pop.classList.add('copilot');if(innerWidth>760)$('askText').focus()

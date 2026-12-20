@@ -1,6 +1,6 @@
-# 渡舟 AI
+# AI 运营工作台
 
-跨境电商团队核对商品规格、内容与客服答复的个人项目。目前有[产品需求](./跨境电商AI应用平台-PRD.md)、[交互原型](./prototype/index.html)和[合成验收材料](./跨境电商AI应用平台-验收样例.zip)，还没有上线服务。原型下载后用浏览器打开，交互状态保存在当前浏览器中。
+跨境电商团队核对商品规格、内容与客服答复的个人项目。目前有[产品需求](./AI运营工作台-PRD.md)、[交互原型](./prototype/index.html)和[合成验收材料](./AI运营工作台-验收样例.zip)，还没有上线服务。原型下载后用浏览器打开，交互状态保存在当前浏览器中。
 
 ## 从本机或 Codex Cloud 开始
 
@@ -16,7 +16,7 @@ python3 -I -B -X utf8 validation/check.py
 
 在网页或桌面版 Codex 新开任务，选择 **Work in → Cloud**。若有 **Default environment** 可直接选用，也可以选已获授权的环境。第一次发送下面这段即可。
 
-> 请在云端打开 tanghui-sydk007/duzhou-ai 的 main 分支，先读 AGENTS.md 和 README.md，核对提交号，运行默认离线检查。回报实际分支、提交号、检查结果和缺失项。不要调用付费接口、改动文件或推送。
+> 请在云端打开 tanghui-sydk007/ecommerce-ai-workbench 的 main 分支，先读 AGENTS.md 和 README.md，核对提交号，运行默认离线检查。回报实际分支、提交号、检查结果和缺失项。不要调用付费接口、改动文件或推送。
 
 看见云端提交号与 GitHub 对应版本一致，且离线检查通过，就完成了项目接入。若仓库不可见，先核对登录账号、GitHub 连接和环境允许的仓库。参见 [Codex Cloud 环境说明](https://learn.chatgpt.com/docs/environments/cloud-environments)。
 
@@ -45,4 +45,4 @@ python3 -I -B -X utf8 validation/check.py --deepseek-pilot
 | 现款定稿上限 29 mm，待核图写 33 mm | 只提示对应位置，保留正确的旧款内容 |
 | 人工稿 4.5 kg，核准值 4500 g | 同一适用范围内保留人工稿 |
 
-另测版本不明时追问，缺少依据时转人工。与共享表和既有工具对照，按 [PRD 第 9 章](./跨境电商AI应用平台-PRD.md#value) 决定扩展范围。
+另测版本不明时追问，缺少依据时转人工。与共享表和既有工具对照，按 [PRD 第 9 章](./AI运营工作台-PRD.md#value) 决定扩展范围。

@@ -9,11 +9,11 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 if __package__:
-    from . import duzhou_http
+    from . import workbench_http
 else:
     if sys.flags.isolated:
         sys.path.insert(0, str(HERE))
-    import duzhou_http
+    import workbench_http
 
 MATERIALS = "efa26c17092d51b4dd21661f9c8006ed56938fde7f5acb4d4bcca5773f541afa"
 ANSWERS = "3e201080e69ac772cec4eba0cba43139a73aa0b6a1ff1cf78913493cf20c300e"
@@ -66,7 +66,7 @@ def prepare():
 
 
 def send(raw, key):
-    return duzhou_http.post_json(duzhou_http.DEEPSEEK, raw, timeout=60, limit=65536, key=key)
+    return workbench_http.post_json(workbench_http.DEEPSEEK, raw, timeout=60, limit=65536, key=key)
 
 
 def parse_reply(result, row):
@@ -130,7 +130,7 @@ def run(mode, directory, key, *, portable=False):
                 reply = parse_reply(result, row)
                 check(key not in json.dumps(reply, ensure_ascii=False), "返回内容异常。")
             except Exception as exc:
-                reason = str(exc) if isinstance(exc, duzhou_http.HTTPStatusError) else type(exc).__name__
+                reason = str(exc) if isinstance(exc, workbench_http.HTTPStatusError) else type(exc).__name__
                 record({**meta, "error": reason, "billing": "待核对账单"})
                 print("停止，未重试。", meta, reason)
                 return 1
