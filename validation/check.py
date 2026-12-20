@@ -9,6 +9,9 @@ ROOT = Path(__file__).resolve().parents[1]
 RECEIPTS = ROOT / ".local" / "validation"
 REQUIRED = (
     "AI运营工作台-PRD.md", "prototype/index.html", "validation/materials.json",
+    "prototype/capabilities/index.html", "prototype/capabilities/center.js",
+    "prototype/capabilities/center.css", "prototype/capabilities/assets/banner.png",
+    "prototype/capabilities/assets/product.png",
     "validation/answers.json", "validation/sample.py", "validation/replay.py",
     "validation/workbench_http.py", "validation/storefront.py",
 )

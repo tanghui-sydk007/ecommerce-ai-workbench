@@ -6,9 +6,25 @@
 
 ## 现在做到哪一步
 
-**工程骨架已搭好，下一步是让换批真正影响客服答复和文案导出。**
+**AI 能力中心已有可交互原型。正式工程已搭好骨架，下一步是让换批真正影响客服答复和文案导出。**
 
-[启动工程](#run)可以查看 Java 应用、PostgreSQL 和 Redis 的实际连接状态。[离线原型](./prototype/index.html)下载后用浏览器打开，可以体验业务流程。原型使用合成资料，操作只保存在当前浏览器，两边不共享数据。
+[启动工程](#run)可以查看 Java 应用、PostgreSQL 和 Redis 的实际连接状态。查看设计时，打开[AI 能力中心](./prototype/capabilities/index.html)或[商品业务原型](./prototype/index.html)。两份原型都使用合成资料，操作只保存在当前浏览器，与正式工程不共享数据。
+
+### 继续打磨 AI 能力中心
+
+检出仓库后，用浏览器打开 `prototype/capabilities/index.html`，保留旁边的 JS、CSS 和图片。也可以在仓库根目录运行以下命令，Windows 可将 `python3` 换为 `python`。用运行命令的电脑上的浏览器打开 [AI 能力中心预览](http://127.0.0.1:3000/capabilities/)。服务只提供原型目录，无需数据库、模型密钥或安装前端依赖。
+
+```sh
+python3 -m http.server 3000 --bind 127.0.0.1 --directory prototype
+```
+
+右上角「体验流程」可以直接进入各个场景。[查看目录截图](./prototype/screenshots/capabilities.png)。页面使用[样式](./prototype/capabilities/center.css)和[交互逻辑](./prototype/capabilities/center.js)，修改后刷新即可。工具、技能、资源和提示词共用目录。服务同步、模型策略、灰度和审批均为模拟。
+
+- **从客服待办开始**。选择「完成客服查证」，打开「安装条件查证」并核对。美国站 CS-204 缺少批次证据，应提示补证。编辑草稿并带回待办，刷新后应能找到它。到「运行监控」检查引用的版本和采用情况。
+- **从版本发布开始**。选择「比较版本」并运行评测。初始库存查询 v1 无法满足库存简报的版本要求，候选 v2 的两条样例应通过。灰度给客服后，商品核对助手仍应使用 v1。撤销依赖授权后，相关旧试跑不能用于全量发布。
+- **下一项设计任务**。对照商品核对和客服查证两个助手，检查能否复用同一套商品规格和资料授权。比较缺证、撤权、恢复后的实际结果，保留手工处理入口。真实模型质量和真实渠道写入尚未验证。
+
+回看取舍时可打开[工作台布局比选](./prototype/capabilities/alternatives/workbench.html)和[能力中心入口比选](./prototype/capabilities/alternatives/center.html)。这两份早期方案只作对照，继续迭代使用上面的整合版。
 
 | 进度 | 结果 |
 | --- | --- |
@@ -100,7 +116,7 @@ Linux 将 `python` 换成 `python3`。默认检查用标准库核对核心文件
 
 [工作流](./.github/workflows/ci.yml)在创建或更新 PR、推送到 `main` 和手动运行时执行。每次都检查离线样例。仅修改根目录或 `docs/` 下的 Markdown 时可以跳过构建。其他改动、无法判定范围和手动运行均在 Windows 执行 `build`、在 Linux 执行 `verify`，两端都测试启动工具。[运行记录](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/actions)保留各项结果。
 
-换到云端时，在 `tanghui-sydk007/ecommerce-ai-workbench` 选择已推送的交接分支，核对提交号。未提交或未推送的修改、浏览器状态和本机回执不会随 Git 同步。两端交接时注明正在做的事和未完成项，避免同时改同一份文件。
+换到云端时，检出 `tanghui-sydk007/ecommerce-ai-workbench` 的最新 `main`。若继续未合并的 PR，改用该 PR 的分支。先读 [AGENTS.md](./AGENTS.md) 和[当前进度](#now)，再按任务选择原型或正式工程。未推送的修改、浏览器状态和本机回执不会随 Git 同步。交还工作时推送任务分支，附上 PR、提交号、实测结果和未完成项，避免两端同时改同一文件。
 
 <details>
 <summary>已获准调用真实模型时再展开</summary>
