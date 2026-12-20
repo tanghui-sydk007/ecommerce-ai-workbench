@@ -116,7 +116,21 @@ Linux 将 `python` 换成 `python3`。默认检查用标准库核对核心文件
 
 [工作流](./.github/workflows/ci.yml)在创建或更新 PR、推送到 `main` 和手动运行时执行。每次都检查离线样例。仅修改根目录或 `docs/` 下的 Markdown 时可以跳过构建。其他改动、无法判定范围和手动运行均在 Windows 执行 `build`、在 Linux 执行 `verify`，两端都测试启动工具。[运行记录](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/actions)保留各项结果。
 
-换到云端时，检出 `tanghui-sydk007/ecommerce-ai-workbench` 的最新 `main`。若继续未合并的 PR，改用该 PR 的分支。先读 [AGENTS.md](./AGENTS.md) 和[当前进度](#now)，再按任务选择原型或正式工程。未推送的修改、浏览器状态和本机回执不会随 Git 同步。交还工作时推送任务分支，附上 PR、提交号、实测结果和未完成项，避免两端同时改同一文件。
+### Codex Cloud 接手
+
+检出 `tanghui-sydk007/ecommerce-ai-workbench` 的最新 `main`，续做 PR 时选对应分支。直接用中文说明目标即可。[仓库约定](./AGENTS.md)会引导 Codex 按需读取 [Poteto 工作流](./.agents/skills/workbench-poteto/SKILL.md)、[云端接手](./.agents/skills/workbench-cloud/SKILL.md)和[交付检查](./.agents/skills/workbench-ship/SKILL.md)。未推送的修改、浏览器状态和本机回执不会随 Git 同步。
+
+看文档或静态原型无需安装。首次在 Linux x86_64 云端运行工程时，在仓库根目录执行以下命令。它会准备工具链，再用临时数据库和 Redis 验收。重复运行会复用已安装的 JDK 和工作区配置。
+
+```sh
+python3 -I -B -X utf8 ops/codex/setup.py --verify
+```
+
+在[私人环境设置会话](https://learn.chatgpt.com/docs/environments/cloud-environments)中可以直接发送下面这段话。
+
+> 请将 AI 运营工作台设为仅自己可用，只包含 tanghui-sydk007/ecommerce-ai-workbench。按仓库的云端接手技能准备依赖，安装脚本用 `python3 -I -B -X utf8 ops/codex/setup.py`，启动说明按 README 的工程入口填写。做一次完整验收，检查快照不含凭据、个人配置或数据库卷，给出待发布的配置和实测结果。不要修改业务代码。
+
+仓库提供[准备脚本](./ops/codex/setup.py)和技能。账号内保存和发布的状态以环境设置页为准。发布后在新任务中选择该环境，再核对技能和构建结果。
 
 <details>
 <summary>已获准调用真实模型时再展开</summary>
