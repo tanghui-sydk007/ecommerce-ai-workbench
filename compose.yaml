@@ -1,0 +1,36 @@
+name: ai-ops-workbench
+
+services:
+  postgres:
+    image: postgres:18.7-alpine
+    environment:
+      POSTGRES_DB: workbench
+      POSTGRES_PASSWORD: ${WORKBENCH_MIGRATION_PASSWORD:?Use tools/dev.py to initialize local credentials}
+      WORKBENCH_DB_PASSWORD: ${WORKBENCH_DB_PASSWORD:?Use tools/dev.py to initialize local credentials}
+    ports:
+      - "127.0.0.1:${WORKBENCH_PG_PORT:-15432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql
+      - ./ops/init-roles.sql:/docker-entrypoint-initdb.d/10-roles.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "workbench", "-d", "workbench"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+
+  redis:
+    image: redis:7.4.12-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    ports:
+      - "127.0.0.1:${WORKBENCH_REDIS_PORT:-16379}:6379"
+    tmpfs:
+      - /data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+
+volumes:
+  postgres_data:
