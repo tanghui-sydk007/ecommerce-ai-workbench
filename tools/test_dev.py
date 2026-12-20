@@ -1,0 +1,112 @@
+import os
+import tempfile
+import unittest
+from contextlib import contextmanager
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+import dev
+
+
+class LauncherTest(unittest.TestCase):
+    def test_jar_interrupt_terminates_child(self):
+        peer = Mock()
+        peer.poll.return_value = None
+        with patch("builtins.print"), patch.object(dev.subprocess, "Popen", return_value=peer), \
+                patch.object(dev.time, "sleep", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                dev.launch(Path("sample.jar"), {"SERVER_PORT": "18080"})
+        peer.terminate.assert_called_once()
+        peer.wait.assert_called_once()
+
+    def test_a_failed_frontend_stops_the_whole_development_session(self):
+        frontend = Mock()
+        frontend.poll.return_value = 2
+        with self.assertRaisesRegex(RuntimeError, "前端.*2"):
+            dev.wait_for_exit(("前端", frontend))
+
+    def test_verification_does_not_replace_development_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src, dest = Path(tmp) / "source", Path(tmp) / "verify"
+            inputs = ["frontend/src/main.ts", "frontend/package-lock.json", "frontend/vite.config.ts",
+                      "backend/.mvn/wrapper/maven-wrapper.properties", "backend/pom.xml",
+                      "backend/src/test/java/Check.java"]
+            excluded = ["frontend/node_modules/pkg/file.js", "frontend/.env.local", "frontend/.npmrc",
+                        "frontend/dist/app.js", "backend/target/workbench.jar", ".local/dev/db-password",
+                        "backend/pom.xml.bak", "frontend/package.json.old"]
+            for name in inputs + excluded:
+                (src / name).parent.mkdir(exist_ok=True, parents=True)
+                (src / name).write_text("original", encoding="utf-8")
+            dev.copy_sources(src, dest)
+            self.assertTrue(all((dest / name).is_file() for name in inputs))
+            self.assertFalse(any((dest / name).exists() for name in excluded))
+            (dest / inputs[0]).write_text("changed", encoding="utf-8")
+            self.assertEqual((src / inputs[0]).read_text(encoding="utf-8"), "original")
+
+    def test_verify_tests_exact_jar_before_releasing_services(self):
+        events = []
+
+        @contextmanager
+        def connection(env, *, verify, external):
+            self.assertTrue(verify)
+            self.assertTrue(external)
+            try:
+                yield {"SPRING_DATASOURCE_USERNAME": "fixture"}
+            finally:
+                events.append("released")
+
+        def assemble(root, env, db):
+            self.assertNotEqual(root, dev.ROOT)
+            self.assertNotIn("SPRING_DATASOURCE_USERNAME", env)
+            jar = root / "assembled.jar"
+            jar.touch()
+            events.append(jar)
+            return jar
+
+        def smoke(jar, java, env):
+            self.assertEqual(events, [jar])
+            self.assertTrue(jar.is_file())
+            self.assertEqual(env["SPRING_DATASOURCE_USERNAME"], "fixture")
+            raise RuntimeError("unhealthy")
+
+        with patch.object(dev.services, "connection", connection), patch.object(dev, "build", assemble), \
+                patch.object(dev.smoke, "verify", smoke), patch.object(dev, "copy_sources"), \
+                patch.object(dev.toolchain, "check"):
+            with self.assertRaisesRegex(RuntimeError, "unhealthy"):
+                dev.main(["verify", "--external"])
+        self.assertEqual(events[1], "released")
+        self.assertFalse(events[0].exists())
+
+    def test_skip_build_never_invokes_npm_or_maven(self):
+        with patch.dict(os.environ, {"SERVER_ADDRESS": "192.0.2.1", "SERVER_PORT": "18333"}), \
+                patch.object(dev.toolchain, "check") as check, patch.object(dev, "build") as build, \
+                patch.object(dev.services, "connection") as connection, patch.object(dev, "launch") as launch, \
+                patch.object(dev, "check_jar") as check_jar, \
+                patch.object(dev.toolchain, "environment", return_value={}):
+            connection.return_value.__enter__.return_value = {}
+            dev.main(["run", "--skip-build"])
+            check.assert_called_once_with({}, docker=True, runtime_only=True)
+            check_jar.assert_called_once_with(dev.ROOT / dev.JAR)
+            build.assert_not_called()
+            self.assertEqual(launch.call_args.args[1]["SERVER_ADDRESS"], "127.0.0.1")
+            self.assertEqual(launch.call_args.args[1]["SERVER_PORT"], "18333")
+
+    def test_missing_jar_stops_before_services_are_created(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(dev, "ROOT", Path(folder)), \
+                patch.object(dev.toolchain, "check"), patch.object(dev.services, "connection") as connect:
+            with self.assertRaisesRegex(RuntimeError, "JAR"):
+                dev.main(["run", "--skip-build"])
+            connect.assert_not_called()
+
+    def test_dev_refuses_conflicting_ports_before_install(self):
+        with patch.object(dev.toolchain, "check"), patch.object(dev.toolchain, "install") as install, \
+                patch.dict(os.environ, SERVER_PORT="18080", WORKBENCH_WEB_PORT="18080"):
+            with self.assertRaisesRegex(ValueError, "端口"):
+                dev.main(["dev"])
+            install.assert_not_called()
+
+    def test_stop_does_not_require_a_working_jdk(self):
+        with patch.object(dev.toolchain, "environment", side_effect=ValueError), \
+                patch.object(dev.services, "stop") as stop:
+            dev.main(["stop"])
+            stop.assert_called_once()

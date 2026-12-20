@@ -1,0 +1,206 @@
+"""AI 运营工作台的本地开发、合包和隔离验收入口。"""
+
+import argparse
+from contextlib import contextmanager
+import os
+from pathlib import Path
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from zipfile import BadZipFile, ZipFile
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))  # python -I 不会把脚本目录加入搜索路径。
+import services
+import smoke
+import toolchain
+
+HOST = "127.0.0.1"
+JAR = Path("backend/target/workbench.jar")
+
+
+def parse_args(argv):
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    setup = commands.add_parser("setup", help="检查工具链并准备开发依赖")
+    setup.add_argument("--no-docker", action="store_true", help="跳过 Docker 检查")
+    dev = commands.add_parser("dev", help="增量编译 Java，启动后端和 Vite 热更新")
+    commands.add_parser("build", help="干净构建同源 JAR，不依赖 Docker")
+    run = commands.add_parser("run", help="构建并运行同源 JAR")
+    run.add_argument("--skip-build", action="store_true", help="运行已构建的同源 JAR")
+    verify = commands.add_parser("verify", help="独立构建、集成测试并启动成品 JAR 验收")
+    commands.add_parser("stop", help="停止本工作区的开发数据库和缓存，保留数据")
+    for cmd in (run, dev, verify):
+        cmd.add_argument("--external", action="store_true", help="使用已备好的独立服务，跳过 Docker")
+    return parser.parse_args(argv)
+
+
+def execute(argv, env, cwd):
+    print("+", *argv, flush=True)
+    subprocess.run(argv, env=env, cwd=cwd, check=True)
+
+
+def copy_sources(src, dest):
+    # 验证时只复制构建输入，避免 npm ci 和 Maven clean 触碰正在使用的开发目录。
+    for part in ("backend", "frontend"):
+        folder = src / part
+        out = dest / part
+        out.mkdir(parents=True)
+        for item in folder.iterdir():
+            if item.name in ("src", "public", ".mvn") and item.is_dir():
+                shutil.copytree(item, out / item.name)
+            elif item.is_file() and (
+                item.name in {"pom.xml", "mvnw", "mvnw.cmd", "package.json", "package-lock.json", "index.html"}
+                or item.match("eslint.config.*") or item.match("tsconfig*.json") or item.match("vite.config.*")
+            ):
+                shutil.copy2(item, out / item.name)
+
+
+def build(root, env, db=None):
+    toolchain.install(env, root, clean=True)
+    for task in ("check", "build"):
+        execute([toolchain.npm(), "run", task], env, root / "frontend")
+    profile = "-Pweb,integration" if db is not None else "-Pweb"
+    execute([*toolchain.maven(env, root), profile, "clean", "verify"], env | (db or {}), root / "backend")
+    jar = root / JAR
+    check_jar(jar)
+    return jar
+
+
+def check_jar(jar):
+    required = {"static/index.html", "application.properties", "db/migration/V1__enable_btree_gist.sql"}
+    try:
+        with ZipFile(jar) as archive:
+            if {f"BOOT-INF/classes/{item}" for item in required}.issubset(archive.namelist()):
+                return
+    except (BadZipFile, FileNotFoundError):
+        pass
+    raise RuntimeError("找不到完整的同源 JAR，请先运行 python tools/dev.py build")
+
+
+def compile_backend(env):
+    backend = ROOT / "backend"
+    execute([*toolchain.maven(env, ROOT), "compile", "dependency:build-classpath",
+             "-DincludeScope=runtime", "-Dmdep.outputFile=target/dev-classpath.txt"], env, backend)
+    libs = (backend / "target/dev-classpath.txt").read_text(encoding="utf-8").strip()
+    return os.pathsep.join((str(backend / "target/classes"), libs))
+
+
+@contextmanager
+def child(argv, env, cwd):
+    process = subprocess.Popen(argv, env=env, cwd=cwd)
+    try:
+        yield process
+    finally:
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=8)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+
+
+def wait_for_exit(*children):
+    # Windows 的无限期 wait 可能让 Python 一直收不到终端中断。
+    while True:
+        for name, process in children:
+            status = process.poll()
+            if status is not None:
+                if status:
+                    raise RuntimeError(f"{name}退出，状态码 {status}")
+                return
+        time.sleep(0.3)
+
+
+def launch(jar, runtime):
+    print(f"应用启动后访问 http://{HOST}:{runtime['SERVER_PORT']}/，按 Ctrl+C 退出", flush=True)
+    with child([toolchain.java(runtime), "-jar", str(jar)], runtime, ROOT) as app:
+        wait_for_exit(("应用", app))
+
+
+def develop(env, runtime, classpath, web):
+    http = runtime["SERVER_PORT"]
+    java = [toolchain.java(env), "-cp", classpath, "io.github.aiops.workbench.WorkbenchApplication"]
+    vite = ["node", "node_modules/vite/bin/vite.js", "--host", HOST, "--port", web, "--strictPort"]
+    with child(java, runtime, ROOT) as api:
+        deadline = time.monotonic() + 90
+        while api.poll() is None and time.monotonic() < deadline:
+            try:
+                with socket.create_connection((HOST, int(http)), timeout=0.5):
+                    break
+            except OSError:
+                time.sleep(0.3)
+        else:
+            raise RuntimeError("Java 服务未正常启动，请检查上方日志")
+        proxy = env | {"WORKBENCH_API_ORIGIN": f"http://{HOST}:{http}"}
+        print(f"开发页面 http://{HOST}:{web}/，按 Ctrl+C 退出", flush=True)
+        with child(vite, proxy, ROOT / "frontend") as ui:
+            wait_for_exit(("前端", ui), ("Java 服务", api))
+
+
+def main(argv=None):
+    args = parse_args(argv)
+    if args.command == "stop":
+        return services.stop(toolchain.base_environment())
+    env = toolchain.environment()
+    if args.command == "setup":
+        toolchain.check(env, docker=not args.no_docker)
+        toolchain.install(env, ROOT, clean=False)
+        compile_backend(env)
+        print("开发依赖已就绪")
+        return
+    if args.command == "build":
+        toolchain.check(env, docker=False)
+        build(ROOT, env)
+        return
+
+    skip = args.command == "run" and args.skip_build
+    toolchain.check(env, docker=not args.external, runtime_only=skip)
+    if args.command == "verify":
+        with services.connection(env, verify=True, external=args.external) as db:
+            with tempfile.TemporaryDirectory(prefix="workbench-verify-") as tmp:
+                root = Path(tmp)
+                copy_sources(ROOT, root)
+                jar = build(root, env, db)
+                smoke.verify(jar, toolchain.java(env), env | db)
+        print("独立构建、集成测试和成品验收通过，验证目录已清理")
+        return
+
+    port = services.port("SERVER_PORT", "18080")
+    if args.command == "dev":
+        web = services.port("WORKBENCH_WEB_PORT", "5173")
+        if web == port:
+            raise ValueError("前端和 Java 服务不能使用相同端口")
+        for name, selected in (("SERVER_PORT", port), ("WORKBENCH_WEB_PORT", web)):
+            try:
+                with socket.socket() as probe:
+                    probe.bind((HOST, int(selected)))
+            except OSError as error:
+                raise RuntimeError(f"端口 {selected} 不可用，请调整 {name}") from error
+        toolchain.install(env, ROOT, clean=False)
+        classpath = compile_backend(env)
+    elif skip:
+        check_jar(ROOT / JAR)
+    else:
+        build(ROOT, env)
+    with services.connection(env, verify=False, external=args.external) as db:
+        runtime = env | db | {"SERVER_ADDRESS": HOST, "SERVER_PORT": port}
+        if args.command == "dev":
+            develop(env, runtime, classpath, web)
+        else:
+            launch(ROOT / JAR, runtime)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        sys.exit(130)
+    except subprocess.CalledProcessError as error:
+        sys.exit(error.returncode)
+    except (ValueError, OSError, RuntimeError) as error:
+        sys.exit(str(error))

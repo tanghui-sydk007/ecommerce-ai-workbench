@@ -1,0 +1,105 @@
+name: Workbench CI
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: workbench-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  offline:
+    name: Offline checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      scope: ${{ steps.changes.outputs.scope }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # PRs check out a merge commit. A push may contain several commits.
+          fetch-depth: ${{ github.event_name == 'push' && '0' || '2' }}
+      - name: Select docs or full checks
+        id: changes
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        shell: bash
+        run: |
+          scope=full
+          if [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] &&
+             base_tree=$(git rev-parse --verify --quiet "$BASE_SHA^{tree}") &&
+             [[ "$base_tree" != "$(git rev-parse HEAD^{tree})" ]] &&
+             git diff --quiet --no-renames "$BASE_SHA" HEAD -- ':(exclude,glob)*.md' ':(exclude,glob)docs/**/*.md'; then
+            scope=docs
+          fi
+          echo "scope=$scope" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Check offline fixtures
+        run: python -I -B -X utf8 validation/check.py
+
+  verify:
+    needs: offline
+    if: needs.offline.outputs.scope != 'docs'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            command: verify
+          - os: windows-latest
+            command: build
+    name: ${{ matrix.command }} on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Test launcher and isolation rules
+        run: python -I -B -X utf8 -m unittest discover -s tools
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+          cache-dependency-path: backend/pom.xml
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: frontend/package.json
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Build on Windows or verify against disposable services on Linux
+        run: python -I -B -X utf8 tools/dev.py ${{ matrix.command }}
+
+  result:
+    name: Workbench CI result
+    needs: [offline, verify]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions: {}
+    timeout-minutes: 2
+    steps:
+      - name: Confirm the selected checks passed
+        env:
+          SCOPE: ${{ needs.offline.outputs.scope }}
+          OFFLINE: ${{ needs.offline.result }}
+          VERIFY: ${{ needs.verify.result }}
+        shell: bash
+        run: |
+          echo "Scope=$SCOPE, offline=$OFFLINE, build matrix=$VERIFY" | tee -a "$GITHUB_STEP_SUMMARY"
+          case "$SCOPE/$OFFLINE/$VERIFY" in
+            docs/success/skipped|full/success/success) exit 0 ;;
+            *) exit 1 ;;
+          esac

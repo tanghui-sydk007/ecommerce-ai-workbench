@@ -19,3 +19,12 @@ __pycache__/
 .vscode/
 .DS_Store
 Thumbs.db
+
+# 构建和测试输出
+/backend/target/
+/frontend/node_modules/
+/frontend/dist/
+/frontend/coverage/
+/frontend/*.tsbuildinfo
+/frontend/.vite/
+/frontend/.eslintcache
