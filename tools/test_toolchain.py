@@ -46,13 +46,20 @@ class WorkspaceTest(unittest.TestCase):
 
     def test_commands_for_a_separate_build_directory(self):
         other = self.root / "copy"
+        wrapper = other / "backend/mvnw.cmd"
+        wrapper.parent.mkdir(parents=True)
+        wrapper.touch()
         settings = self.root / "settings.xml"
         settings.touch()
         (self.local / "maven-settings").write_text(str(settings), encoding="utf-8")
         flags = ["--global-settings", str(settings), "-B", "-ntp"]
         with patch.object(toolchain, "WINDOWS", True):
             self.assertEqual(toolchain.npm(), "npm.cmd")
-            self.assertEqual(toolchain.maven({}, other), [str(other / "backend/mvnw.cmd"), *flags])
+            command = toolchain.maven({}, other)
+            executable = Path(command[0])
+            self.assertTrue(executable.is_absolute())
+            self.assertTrue(executable.samefile(wrapper))
+            self.assertEqual(command[1:], flags)
         with patch.object(toolchain, "WINDOWS", False):
             self.assertEqual(toolchain.npm(), "npm")
             self.assertEqual(toolchain.maven({}, other), ["sh", "./mvnw", *flags])
