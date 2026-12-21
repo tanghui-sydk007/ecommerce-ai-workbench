@@ -8,7 +8,7 @@ import { deliveries, kinds, methods, place, purposes, ranges, statuses,
 const props = defineProps<{
   task: Task, editable: boolean, busy: boolean, initial: string, load: DisplayResource,
 }>()
-const emit = defineEmits<{ shop: [mapping: string] }>()
+const emit = defineEmits<{ shop: [mapping: string], visible: [mappings: string[]] }>()
 const state = shallowRef<DisplayState>()
 const selected = ref('')
 const mapping = ref(props.initial)
@@ -36,17 +36,21 @@ async function refresh(next: string, input?: Input) {
   mapping.value = next
   emit('shop', next)
   try {
-    const data = await props.load(props.task, next, change)
+    const response = await props.load(props.task, next, change)
+    if (turn !== id) return
+    // A replay acknowledges the original request. Refresh before showing today's verdict.
+    const data = change && response?.duplicate ? await props.load(props.task, next) : response
     if (turn !== id) return
     if (!data || data.mapping !== next || !data.coverage.some(c => c.listing.mapping === next)) {
       state.value = undefined
       return
     }
     state.value = data
+    emit('visible', data.coverage.map(row => row.listing.mapping))
     if (change?.action === 'CREATE') selected.value = change.requestId
     if (!item.value) selected.value = data.items.at(-1)?.id ?? ''
     editing.value = undefined
-    if (change) notice.value = data.duplicate ? '相同证据已登记，保留首次收件时间。' : steps.value[0]?.note ?? '已保存'
+    if (change) notice.value = response?.duplicate ? '相同证据已登记，保留首次收件时间。' : steps.value[0]?.note ?? '已保存'
   } finally {
     if (turn === id) pending.value = false
   }

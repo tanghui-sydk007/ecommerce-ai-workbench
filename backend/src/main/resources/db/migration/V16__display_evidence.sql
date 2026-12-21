@@ -10,7 +10,6 @@ CREATE TABLE display_record (
     actor_id uuid NOT NULL,
     target_id uuid NOT NULL,
     command text NOT NULL CHECK (command IN ('CREATE', 'RECORD', 'CLOSE')),
-    parameter_digest bytea NOT NULL CHECK (octet_length(parameter_digest) = 32),
     body jsonb NOT NULL CHECK (jsonb_typeof(body) = 'object'),
     recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     PRIMARY KEY (merchant_id,store_id,workspace,object_id,mapping,version),
@@ -37,4 +36,31 @@ CREATE POLICY display_read ON display_record
 CREATE POLICY display_actor ON display_record AS RESTRICTIVE FOR INSERT
     WITH CHECK (actor_id = nullif(current_setting('workbench.subject', true), '')::uuid);
 
-GRANT SELECT, INSERT ON display_record TO "${runtimeRole}";
+-- A repeat delivery can acknowledge a fresh request without appending a second business event.
+CREATE TABLE display_request (
+    merchant_id uuid NOT NULL,
+    store_id uuid NOT NULL,
+    workspace text NOT NULL CHECK (workspace = 'PRODUCT'),
+    object_id uuid NOT NULL,
+    mapping text NOT NULL,
+    request_id uuid NOT NULL,
+    actor_id uuid NOT NULL,
+    parameter_digest bytea NOT NULL CHECK (octet_length(parameter_digest) = 32),
+    result_version bigint NOT NULL,
+    recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (merchant_id,store_id,workspace,object_id,mapping,request_id),
+    FOREIGN KEY (merchant_id,store_id,workspace,object_id,mapping,result_version)
+        REFERENCES display_record (merchant_id,store_id,workspace,object_id,mapping,version)
+);
+
+ALTER TABLE display_request ENABLE ROW LEVEL SECURITY;
+ALTER TABLE display_request FORCE ROW LEVEL SECURITY;
+CREATE POLICY display_request_read ON display_request
+    USING (EXISTS (SELECT 1 FROM display_record r
+        WHERE (r.merchant_id,r.store_id,r.workspace,r.object_id,r.mapping,r.version) =
+              (display_request.merchant_id,display_request.store_id,display_request.workspace,
+               display_request.object_id,display_request.mapping,display_request.result_version)));
+CREATE POLICY display_request_actor ON display_request AS RESTRICTIVE FOR INSERT
+    WITH CHECK (actor_id = nullif(current_setting('workbench.subject', true), '')::uuid);
+
+GRANT SELECT, INSERT ON display_record, display_request TO "${runtimeRole}";

@@ -101,6 +101,18 @@ class DisplayReviewTest {
     }
 
     @Test
+    void everyRevisionInATieParticipatesRegardlessOfArrivalOrder() {
+        var target = change("V2", "10:00");
+        var unidentified = seen("A", "11:00", null, "35 mm");
+        var wrong = seen("B", "11:00", "V1", "35 mm");
+        var right = seen("C", "11:00", "V2", "35 mm");
+        assertEquals(Status.CONFLICT, check(target, unidentified, wrong, right).display());
+        assertEquals(Status.CONFLICT, check(target, right, wrong, unidentified).display());
+        assertEquals(Status.MATCH, check(target, unidentified, right).display());
+        assertEquals(Status.MATCH, check(target, wrong, right, seen("D", "11:01", "V2", "35 mm")).display());
+    }
+
+    @Test
     void receiptsStaySeparateEvenWithDifferentOffsetsAndWrongOperations() {
         var goal = change("V2", "10:00");
         for (var kind : Kind.values()) {

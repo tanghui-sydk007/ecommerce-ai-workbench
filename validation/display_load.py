@@ -41,9 +41,9 @@ def seed(project, port, token, tenant):
               FROM entries
         )
         INSERT INTO display_record (merchant_id,store_id,workspace,object_id,mapping,version,request_id,
-                                    actor_id,target_id,command,parameter_digest,body)
-        SELECT merchant_id,store_id,workspace,object_id,mapping,sequence,id,actor_id,goal_id,command,
-               sha256(convert_to(payload::text,'UTF8')),payload FROM commands;
+                                    actor_id,target_id,command,body)
+        SELECT merchant_id,store_id,workspace,object_id,mapping,sequence,id,actor_id,goal_id,command,payload
+          FROM commands;
         COMMIT;"""
     result = project.compose("exec", "-T", "postgres", "psql", "-X", "-v", "ON_ERROR_STOP=1",
                              "-U", "workbench_migrator", "-d", "workbench", "-c", sql, capture=True)

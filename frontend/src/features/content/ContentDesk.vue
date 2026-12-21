@@ -27,6 +27,7 @@ const state = shallowRef<State>()
 const display = inject(displayKey, null)
 const inspecting = ref(false)
 const inspectedShop = ref('')
+let returnShop: string | undefined
 const edit = computed(() => state.value && edits.get(state.value.mapping))
 const dirty = computed(() => !!edit.value && !same(edit.value.base, edit.value.draft))
 const stale = computed(() => !!edit.value && edit.value.version !== state.value?.draftVersion)
@@ -121,6 +122,23 @@ async function read(mapping?: string) {
   }
 }
 
+function toggleInspection() {
+  if (busy.value) return
+  if (!inspecting.value) {
+    returnShop = state.value?.mapping
+    inspecting.value = true
+    return
+  }
+  inspecting.value = false
+  state.value = undefined
+  void read(returnShop)
+}
+
+function limitShops(visible: string[]) {
+  for (const mapping of edits.keys()) if (!visible.includes(mapping)) edits.delete(mapping)
+  if (returnShop && !visible.includes(returnShop)) returnShop = undefined
+}
+
 watch([() => props.task, () => props.busy, () => props.editable], ([task, isBusy, editable], [, , wasEditable]) => {
   if (loaded && (loaded.id !== task.id || loaded.owner !== task.owner || editable !== wasEditable)) {
     ++turn
@@ -130,9 +148,11 @@ watch([() => props.task, () => props.busy, () => props.editable], ([task, isBusy
     loaded = undefined
   }
   if (isBusy || loaded === task) return
+  const mapping = inspecting.value ? returnShop : state.value?.mapping
+  if (inspecting.value) state.value = undefined
   inspecting.value = false
   loaded = task
-  void read(state.value?.mapping)
+  void read(mapping)
 }, { immediate: true })
 onUnmounted(() => { ++turn })
 
@@ -212,13 +232,13 @@ async function downloadFile(item: Delivery) {
       <header class="group">
         <a :href="returnUrl"><ArrowLeft />返回原事项</a>
         <a v-if="historyLink" :href="historyLink">审定与供货<ArrowRight /></a>
-        <button v-if="display && reviewUrl && state" class="outline" :disabled="busy" @click="inspecting = !inspecting">
+        <button v-if="display && reviewUrl && state" class="outline" :disabled="busy" @click="toggleInspection">
           {{ inspecting ? '返回文案与交付' : '页面与素材核验' }}
         </button>
         <span>{{ task.id }} · {{ task.title }}</span>
       </header>
       <DisplayDesk v-if="inspecting && display && reviewUrl && state" :task="task" :editable="editable"
-                   :busy="busy" :initial="state.mapping" :load="display" @shop="inspectedShop = $event" />
+                   :busy="busy" :initial="state.mapping" :load="display" @shop="inspectedShop = $event" @visible="limitShops" />
       <template v-else>
       <div class="heading group">
         <h1>商品文案与交付</h1>

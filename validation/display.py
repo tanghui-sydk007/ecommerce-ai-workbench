@@ -244,6 +244,10 @@ def restart(browser, project, port, users, tenant, saved):
     page.close()
     page = login(browser, port, owner, "goods/US-103?panel=content")
     enter(page)
+    second = login(browser, port, owner, "goods/US-103?panel=content")
+    enter(second)
+    second.locator(".shops button").filter(has_text="L-US").click()
+    expect(second.locator('.shops [aria-pressed=true]')).to_contain_text("L-US")
     assert project.temporary
     sql = f"""BEGIN;
         SET LOCAL workbench.merchant = '{UUID(tenant)}';
@@ -256,6 +260,15 @@ def restart(browser, project, port, users, tenant, saved):
     assert "DELETE 5" in result.stdout
     demo.request(port, owner, READ, expected=403)
     demo.request(port, owner, PATH, command(0, "CREATE", target=samples()[0]), 403)
+    button(second, "重新读取").click()
+    expect(second.locator(".shops")).to_be_visible()
+    expect(second.locator(".shops")).not_to_contain_text("L-JP")
+    with second.expect_response("**/api/demo/" + demo.PRODUCT + "copies") as fresh:
+        button(second, "返回文案与交付").click()
+    assert fresh.value.ok
+    expect(second.get_by_label("文案店铺")).to_have_value("L-US")
+    expect(second.locator("option[value='L-JP']")).to_have_count(0)
+    second.close()
     with page.expect_response("**/api/demo/" + READ) as denied:
         button(page, "重新读取").click()
     assert denied.value.status == 403

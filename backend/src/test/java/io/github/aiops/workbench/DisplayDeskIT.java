@@ -263,6 +263,45 @@ class DisplayDeskIT extends R1aFixture {
     }
 
     @Test
+    void repetitionsBindTheirRequestIdWithoutAdvancingTheEvidenceVersion() {
+        var state = create(JP, plan("check", null, null));
+        var goal = state.items().getFirst().id();
+        var proof = observed(DAY.required("observations").get(0), null);
+        var first = new Change(UUID.randomUUID(), 1, JP, RECORD, goal, null, proof);
+        var saved = close(desk.apply(target, first));
+        var retry = new Change(UUID.randomUUID(), saved.version(), JP, RECORD, goal, null, proof);
+        assertTrue(desk.apply(target, retry).duplicate());
+        var rollback = observed(DAY.required("observations").get(2), null);
+        var altered = new Change(retry.requestId(), saved.version(), JP, RECORD, goal, null, rollback);
+        assertThrows(Conflict.class, () -> desk.apply(target, altered));
+        assertEquals(saved, desk.read(target, JP));
+        var changed = record(saved, rollback);
+        assertEquals(4, changed.version());
+        assertEquals(2, desk.apply(target, first).version());
+        assertEquals(Status.MATCH, desk.apply(target, first).items().getFirst().finding().current());
+        assertEquals(3, desk.apply(target, retry).version());
+        assertEquals(changed, desk.read(target, JP));
+    }
+
+    @Test
+    void disputedOriginalCannotRemainEffectiveAtAnotherPosition() {
+        var first = create(JP, plan("check", null, null));
+        var original = observed(DAY.required("observations").get(0), null);
+        close(record(first, original));
+        var different = new Position(Media.IMAGE, "image-3", "40,80,310,90");
+        var next = create(JP, new Target(different, "ja-JP", "check", "35 mm", "guide#2", Goal.CURRENT, null, null));
+        var altered = new Evidence(Kind.OBSERVATION, Method.MANUAL, original.source(), original.event(), "1",
+                original.reference(), JP, "JP", "ja-JP", "CABLE-01", "B", different, null, at("11:00"), at("12:00"),
+                "35 mm", Coverage.CLEAR, null);
+        var marked = record(next, altered);
+        assertEquals(marked, desk.read(target, JP));
+        for (var item : marked.items()) {
+            assertEquals(Status.CONFLICT, item.finding().current());
+            assertFalse(item.finding().closed());
+        }
+    }
+
+    @Test
     void sameSourceDifferentContentRequiresReviewEvenWhenTheSecondTimeIsEarlier() {
         var scope = create(JP, plan("check", null, null));
         var evidence = observed(DAY.required("observations").get(0), "V2");

@@ -74,18 +74,19 @@ public class DisplayDesk {
 
     public State read(ObjectKey material, String mapping) {
         catalog.require(material, mapping, Action.READ);
-        return state(load(material), mapping, false);
+        return state(load(material, mapping, Long.MAX_VALUE), mapping, false);
     }
 
     // Freeze the authorized directory first. Missing inputs must not disappear in an inner join.
-    private Map<String, Board> load(ObjectKey material) {
+    private Map<String, Board> load(ObjectKey material, String mapping, long through) {
         var boards = new LinkedHashMap<String, Board>();
         for (var listing : catalog.visible(material)) boards.put(listing.mapping(), new Board(listing));
         jdbc.sql("""
                 select mapping,actor_id,recorded_at,body from display_record
                 where merchant_id = ? and store_id = ? and workspace = 'PRODUCT' and object_id = ?
+                    and (mapping <> ? or version <= ?)
                 order by mapping, version
-                """).params(material.merchantId(), material.storeId(), material.objectId())
+                """).params(material.merchantId(), material.storeId(), material.objectId(), mapping, through)
                 .query(rs -> {
                     var board = boards.get(rs.getString("mapping"));
                     if (board != null) board.append(json.readValue(rs.getString("body"), Change.class),
@@ -114,25 +115,37 @@ public class DisplayDesk {
         var params = scope(material, input.mapping());
         var body = json.writeValueAsString(input);
         var replay = jdbc.sql("""
-                select actor_id = :actor and parameter_digest = sha256(convert_to(:body, 'UTF8'))
-                from display_record where request_id = :request and
+                select case when actor_id = :actor and parameter_digest = sha256(convert_to(:body, 'UTF8'))
+                       then result_version else 0 end
+                from display_request where request_id = :request and
                 """ + SCOPE).params(params).param("request", input.requestId()).param("actor", actor)
-                .param("body", body).query(Boolean.class).optional();
-        if (replay.isPresent() && !replay.get()) throw new Conflict();
-        var boards = load(material);
+                .param("body", body).query(Long.class).optional();
+        if (replay.isPresent() && replay.get() == 0L) throw new Conflict();
+        var boards = load(material, input.mapping(), replay.orElse(Long.MAX_VALUE));
         var board = boards.get(input.mapping());
-        if (replay.isPresent() || board.duplicate(input)) return state(boards, input.mapping(), true);
+        if (replay.isPresent()) return state(boards, input.mapping(), true);
         if (board.version != input.version()) throw new Conflict();
+        boolean duplicate = board.duplicate(input);
+        if (!duplicate) append(board, params, actor, input, body);
+        jdbc.sql("""
+                insert into display_request (merchant_id,store_id,workspace,object_id,mapping,request_id,
+                    actor_id,parameter_digest,result_version)
+                values (:tenant,:store,'PRODUCT',:object,:mapping,:request,:actor,sha256(convert_to(:body, 'UTF8')),:version)
+                """).params(params).param("version", board.version).param("request", input.requestId())
+                .param("actor", actor).param("body", body).update();
+        return state(boards, input.mapping(), duplicate);
+    }
+
+    private void append(Board board, Map<String, Object> params, UUID actor, Change input, String body) {
         var recorded = jdbc.sql("""
                 insert into display_record (merchant_id,store_id,workspace,object_id,mapping,version,request_id,
-                    actor_id,target_id,command,parameter_digest,body)
+                    actor_id,target_id,command,body)
                 values (:tenant,:store,'PRODUCT',:object,:mapping,:version,:request,:actor,:target,:command,
-                    sha256(convert_to(:body, 'UTF8')),cast(:body as jsonb)) returning recorded_at
+                    cast(:body as jsonb)) returning recorded_at
                 """).params(params).param("version", board.version + 1).param("request", input.requestId())
                 .param("actor", actor).param("target", input.subject()).param("command", input.action().name())
                 .param("body", body).query(OffsetDateTime.class).single();
         board.append(input, actor, recorded.toInstant());
-        return state(boards, input.mapping(), false);
     }
 
     private record Place(Position position, String locale) {}
@@ -241,10 +254,16 @@ public class DisplayDesk {
             }
             var known = originals.computeIfAbsent(evidence.key(), k -> new ArrayList<>());
             var proof = new Proof(version, actor, at, evidence, !known.isEmpty());
+            // Revoke reliance on a disputed original at every place that previously used it.
+            known.stream().map(old -> new Place(old.location(), old.locale())).distinct()
+                    .filter(old -> !old.equals(place)).map(positions::get).forEach(previous -> {
+                        previous.proofs.add(proof);
+                        previous.goals.forEach(goal -> goal.observe(proof, false));
+                    });
             known.add(evidence);
             timeline.proofs.add(proof);
             for (var goal : timeline.goals) {
-                if (goal == selected || relevant(goal.target, evidence)) goal.observe(proof, false);
+                if (goal == selected || proof.disputed() || relevant(goal.target, evidence)) goal.observe(proof, false);
             }
         }
 
@@ -271,7 +290,7 @@ public class DisplayDesk {
             if (next.goal() == Goal.CURRENT) selected.bound(listing, timeline.lastChange, null);
             else timeline.lastChange = start;
             for (var proof : timeline.proofs) {
-                if (relevant(next, proof.evidence())) selected.observe(proof, true);
+                if (proof.disputed() || relevant(next, proof.evidence())) selected.observe(proof, true);
             }
         }
     }

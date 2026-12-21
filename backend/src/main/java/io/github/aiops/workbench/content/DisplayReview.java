@@ -1,6 +1,8 @@
 package io.github.aiops.workbench.content;
 
 import java.time.Instant;
+import java.util.HashSet;
+import java.util.Set;
 
 import io.github.aiops.workbench.facts.Catalog.Listing;
 
@@ -18,6 +20,10 @@ public final class DisplayReview {
     private final Instant end;
     private Evidence receipt;
     private Evidence observation;
+    private final Set<EventKey> observations = new HashSet<>();
+    private final Set<EventKey> receipts = new HashSet<>();
+    private final Set<String> revisions = new HashSet<>();
+    private final Set<String> operations = new HashSet<>();
     private boolean receiptConflict;
     private boolean conflict;
     private boolean review;
@@ -65,8 +71,8 @@ public final class DisplayReview {
     String record(Evidence item, boolean disputed) {
         // A conflicting revision of the proof in use invalidates it even when it claims an earlier time.
         if (disputed) {
-            if (observation != null && item.key().equals(observation.key())) conflict = true;
-            if (receipt != null && item.key().equals(receipt.key())) receiptConflict = true;
+            if (observations.contains(item.key())) conflict = true;
+            if (receipts.contains(item.key())) receiptConflict = true;
         }
         String note = consider(item, disputed);
         if (closed && !finding().eligible()) {
@@ -87,7 +93,11 @@ public final class DisplayReview {
             }
             int order = receipt == null ? 1 : at.compareTo(instant(receipt.observedAt()));
             if (order < 0) return "较早回执，仅补历史";
-            if (order > 0) receiptConflict = false;
+            if (order > 0) {
+                receiptConflict = false;
+                receipts.clear();
+            }
+            receipts.add(item.key());
             receiptConflict |= disputed || order == 0 && receipt.kind() != item.kind();
             receipt = item;
             if (receiptConflict) return "回执矛盾，待复核";
@@ -106,10 +116,18 @@ public final class DisplayReview {
 
         int order = observation == null ? 1 : at.compareTo(instant(observation.observedAt()));
         if (order < 0) return "较早观察，仅补历史";
-        if (order > 0) conflict = false;
-        conflict |= disputed || order == 0 && (!item.value().equals(observation.value())
-                || target.goal() != Goal.CURRENT && supplied(item.observedRevision())
-                && supplied(observation.observedRevision()) && !item.observedRevision().equals(observation.observedRevision()));
+        // Compare the whole latest time group. A row without a revision cannot erase two competing revisions.
+        if (order > 0) {
+            conflict = false;
+            observations.clear();
+            revisions.clear();
+            operations.clear();
+        }
+        observations.add(item.key());
+        if (supplied(item.observedRevision())) revisions.add(item.observedRevision());
+        if (supplied(item.operation())) operations.add(item.operation());
+        conflict |= disputed || order == 0 && !item.value().equals(observation.value())
+                || target.goal() != Goal.CURRENT && (revisions.size() > 1 || operations.size() > 1);
         if (order > 0 || linked(item)) observation = item;
         if (conflict) return "证据矛盾，待复核";
         return linked(item) ? "已核对目标位置" : "仅能说明当时现状，不能指认本次修订";

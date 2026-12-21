@@ -78,6 +78,19 @@ python3 -m http.server 3000 --bind 127.0.0.1 --directory prototype
 
 执行 `python -I -B -X utf8 tools/dev.py verify` 检查成品默认拒绝访问和隔离演示下的两条交接路径。外部测试库跳过演示专用迁移和演示 HTTP 场景。对照 `57fb098` 尚无可比的交接或生成耗时。查找 `Assignment list + detail P95`、`Generation P95` 查看服务实测，固定响应无法评估真实模型质量、耗时或费用。
 
+### 复跑共用骨架验收（#8）
+
+查看[两条路径的连续截图、计时和边界](./docs/共用骨架验收.md)。以下专项需要 Docker、Python Playwright 和 Chromium。已安装浏览器时，可跳过第二行并在最后一行加 `--chromium /usr/bin/chromium`，按本机实际路径调整。使用同一个 Python 虚拟环境运行所有命令。
+
+```sh
+python -m pip install playwright
+python -m playwright install chromium
+python -I -B -X utf8 tools/dev.py build
+python -I -B -X utf8 validation/collaboration.py
+```
+
+[专项脚本](./validation/collaboration.py)使用 `build` 生成的 JAR，自动创建临时数据库和两家商户，在两次 Java 进程间核对交接、草稿和待核费用。在该临时项目里撤权、停止 Redis，结束后回收容器和卷。每轮截图另存到 `.local/validation/collaboration-*/`。默认离线检查与 CI 无需安装浏览器。
+
 <a id="display"></a>
 
 ### 页面与素材核验（#14）
@@ -86,7 +99,7 @@ python3 -m http.server 3000 --bind 127.0.0.1 --directory prototype
 
 1. 选择「改版与受理均须核实」，目标修订填 `V2`，应显示 `35 mm`，依据 `B1#2`，操作号 `change-1`，变更时间 `2026-12-12T10:00:00+09:00`。选「图片区域」，标识 `image-2`，填 `40,80,310,90`（原图左、上、宽、高，像素）。字幕用起止毫秒，结束点不含。页面字段和问答用稳定标识。
 2. 点「登记证据」。可将下面的合成回执保存为 UTF-8 JSON 后导入。每次核对一份、至多 16 KB。核对原件后保存，检查「渠道已接收」与「未核实」同时出现。
-3. 在同一位置分别录入有来源的人工观察。保留原始时区、来源事件号和修订。9 时的旧图只补历史，11 时能认出 V2 且完整看到 `35 mm` 才可完成。明确点击完成后，12 时再看到 `45 mm` 会重开该位置。重复收件保留首次记录。同刻矛盾或同一来源事件修订出现异文时待人复核。
+3. 在同一位置分别录入有来源的人工观察。保留原始时区、来源事件号和修订。9 时的旧图只补历史，11 时能认出 V2 且完整看到 `35 mm` 才可完成。明确点击完成后，12 时再看到 `45 mm` 会重开该位置。重复收件保留首次记录。同一请求号只能重放原参数，回放后页面会重新读取当前结论。同刻矛盾或同一来源事件修订出现异文时待人复核。
 4. 只关心页面时选「只查现状」。即使缺少提交凭证，也可凭可复核的授权观察完成，提交结果仍未知。切换店铺或账号重新读取，检查授权与每条当时结论。
 
 ```json
@@ -113,19 +126,6 @@ python3 -I -B -X utf8 validation/display.py --load
 [浏览器专项](./validation/display.py)可加 `--chromium` 指向已安装的浏览器。用 `--baseline --jar 路径` 对照 #31 的成品。截图仅存于 `.local/validation/display-*`。可选[读取负载](./validation/display_load.py)使用另一个临时商家，1,000 个位置各一份观察，预热 3 轮，连续 30 轮取第 29 个有序值，分别测浏览器定位和重新读取整页。200 个问题的联合负载与问题重开交由阶段验收。
 
 [服务规则](./backend/src/main/java/io/github/aiops/workbench/content/DisplayReview.java)按观察时刻选择同一位置的可信证据，收件时间用于解释迟到。[集成测试](./backend/src/test/java/io/github/aiops/workbench/DisplayDeskIT.java)将原题与补充对照分开。F12 未明示此前结案，F34 缺可识别修订的证据，见[原题前提](./docs/核心业务模型.md#review)。本地通过不能证明真实页面已改。
-
-### 复跑共用骨架验收（#8）
-
-查看[两条路径的连续截图、计时和边界](./docs/共用骨架验收.md)。以下专项需要 Docker、Python Playwright 和 Chromium。已安装浏览器时，可跳过第二行并在最后一行加 `--chromium /usr/bin/chromium`，按本机实际路径调整。使用同一个 Python 虚拟环境运行所有命令。
-
-```sh
-python -m pip install playwright
-python -m playwright install chromium
-python -I -B -X utf8 tools/dev.py build
-python -I -B -X utf8 validation/collaboration.py
-```
-
-[专项脚本](./validation/collaboration.py)使用 `build` 生成的 JAR，自动创建临时数据库和两家商户，在两次 Java 进程间核对交接、草稿和待核费用。在该临时项目里撤权、停止 Redis，结束后回收容器和卷。每轮截图另存到 `.local/validation/collaboration-*/`。默认离线检查与 CI 无需安装浏览器。
 
 <a id="access"></a>
 
