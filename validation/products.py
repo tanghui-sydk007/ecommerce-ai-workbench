@@ -99,6 +99,38 @@ def check_limit(port, users):
         print(f"200 条 {outcome}，本机 HTTP 请求及读取 {elapsed*1000:.0f}ms。", flush=True)
 
 
+def check_merchants(port, users):
+    # Same SKU, mapping and lot in two merchants. Only their task and approved limits differ.
+    west = "tasks/US-203/"
+    op, cs = users["WESTOP"], users["WESTCS"]
+    path = west + "imports"
+    before = demo.request(port, op, path)
+    guide = "other,CABLE-01,B,LOT-1,厚度,18–55,mm,商品,含两端"
+    rows = [guide, guide, "unknown,,,LOT-1,颜色,黑色,,商品,颜色", "bad,CABLE-01,B,LOT-1,厚度,,mm,商品,上限"]
+    upload = dict(requestId=str(uuid4()), version=before["version"], fileName="other.csv",
+                  format="CSV", retryOf=None, content="\n".join([HEADER, *rows]))
+    state = demo.request(port, op, path, upload)
+    assert [r["outcome"] for r in state["batches"][0]["rows"]] == ["VALID", "DUPLICATE", "UNMATCHED", "FAILED"]
+    assert len(state["candidates"]) == len(before["candidates"]) + 1
+    retry = upload | dict(requestId=str(uuid4()), version=state["version"], content=HEADER + "\n" + guide)
+    again = demo.request(port, op, path, retry)
+    assert again["candidates"] == state["candidates"] and again["batches"][0]["rows"][0]["outcome"] == "DUPLICATE"
+    row, = (r for r in again["candidates"] if r["raw"] == guide)
+    demo.request(port, op, west + "transfer", dict(requestId=str(uuid4()), revision=1, reason="HANDOFF"))
+    demo.request(port, cs, west + "decisions", demo.approval(again, row, 0, "L-US"))
+    demo.request(port, cs, west + "supply", demo.window(row, 0, "L-US"))
+    question = dict(mapping="L-US", use="CURRENT", at=demo.BEFORE, locale="zh-CN", text="40 mm")
+    for task, reader, other, conclusion, value in (
+            (demo.PRODUCT, users["EASTOP"], op, "OUTSIDE", "[15,35]"),
+            (west, op, users["EASTOP"], "FIT", "[18,55]")):
+        demo.request(port, other, task + "questions", question, expected=403)
+        answer = demo.request(port, reader, task + "questions", question)
+        assert answer["reply"]["conclusion"] == conclusion and answer["basis"]["lots"] == ["LOT-1"]
+        assert [d["value"] for d in answer["basis"]["decisions"]] == [value]
+        assert value in str(answer["reply"]["excerpts"])
+    print("四行导入各归一类，重传新增 0。两商家同款同批试问 40 mm，错答 0/2，越权读取 0/2。", flush=True)
+
+
 def post(page, title, endpoint):
     path = "/api/demo/" + demo.PRODUCT + endpoint
     with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith(path)) as reply:
@@ -204,7 +236,7 @@ def check_impact(browser, port, users, originals):
     ui.ready(page)
     ui.capture(page, "08-reconfirmed")
     page.close()
-    return file_path(new)
+    return (new, body), (jp, jp_file)
 
 
 def check_reviews(browser, port, users):
@@ -212,6 +244,8 @@ def check_reviews(browser, port, users):
     page = login(browser, port, op, "goods/US-103?panel=imports")
     button(page, "导入资料").click()
     button(page, "填入换批样例").click()
+    materials = page.get_by_label("资料内容")
+    materials.fill(materials.input_value() + "\nguideA,CABLE-01,A,,厚度,15–45,mm,商品,含两端")
     ledger = submit(page, "确认导入")
     rows = {r["recordKey"]: r for r in ledger["candidates"]}
     assert rows["guide1"]["conflict"]
@@ -219,6 +253,8 @@ def check_reviews(browser, port, users):
     demo.request(port, op, demo.PRODUCT + "decisions", old, 403)
     page.close()
     demo.request(port, op, demo.PRODUCT + "transfer", dict(requestId=str(uuid4()), revision=1, reason="HANDOFF"))
+    historical = demo.approval(ledger, rows["guideA"], 0, "H-A")
+    demo.request(port, cs, demo.PRODUCT + "decisions", historical | {"purposes": ["INTERNAL"]})
     # Seed the two shops through the same authenticated write paths used by the UI.
     for mapping, since in (("L-US", demo.BEGIN), ("L-JP", "2026-12-20T10:00:00+09:00")):
         decision = demo.approval(ledger, rows["guide1"], 0, mapping, since)
@@ -271,7 +307,7 @@ def check_reviews(browser, port, users):
     ui.capture(page, "05-history")
     page.close()
     print("换人审定、原偏移回读、混合站点查询通过，跨批误用 0，重复裁决 0。", flush=True)
-    return ledger, rows, proof, check_impact(browser, port, users, originals)
+    return ledger, rows, proof, originals
 
 
 def ask(page, text, conclusion, expected):
@@ -314,6 +350,17 @@ def check_questions(browser, port, users, ledger, rows, proof):
     page.get_by_text("员工试问", exact=True).click()
     present = ask(page, "35 mm", "OUTSIDE", "[15,32]")
     assert present["basis"]["lots"] == ["LOT-2"]
+    page.get_by_label("指定回放时间").check()
+
+    def current(mapping, at, lot, conclusion, expected):
+        # datetime-local omits zero seconds. Verify the full offset timestamp on the response.
+        page.get_by_label("回放时间", exact=True).fill(at.removesuffix("+08:00").removesuffix(":00"))
+        basis = ask(page, "35 mm", conclusion, expected)["basis"]
+        assert basis["mapping"] == mapping and basis["use"] == "CURRENT"
+        assert basis["at"] == at and basis["lots"] == [lot]
+
+    current("L-US", demo.BEFORE, "LOT-1", "FIT", "[15,35]")
+    current("L-US", demo.SWITCH, "LOT-2", "OUTSIDE", "[15,32]")
     ui.capture(page, "09-current")
     page.get_by_label("查询情形").select_option("OWNED")
     page.get_by_label("实物证明", exact=True).select_option(proof["id"])
@@ -326,12 +373,16 @@ def check_questions(browser, port, users, ledger, rows, proof):
     assert not missing["basis"]["decisions"]
     ui.capture(page, "11-ask")
     page.get_by_label("店铺映射").select_option("L-JP")
+    current("L-JP", demo.SWITCH, "LOT-1", "FIT", "[15,35]")
+    page.get_by_label("指定回放时间").uncheck()
     ask(page, "35.1 mm", "OUTSIDE", "35.1 mm")
     ask(page, "4 cm", "OUTSIDE", "40 mm")
     ask(page, "35", "ASK", "单位")
     ask(page, "3 cm or 4 cm", "ASK", "一个确定")
     page.get_by_label("拟答语言").select_option("ja-JP")
-    ask(page, "天板の厚みは3.5cmです。使えますか？", "FIT", "取り付けスペース")
+    japanese = ask(page, "天板の厚みは3.5cmです。使えますか？", "FIT", "取り付けスペース")
+    assert "35 mm" in japanese["reply"]["text"] and "[15,35]" in str(japanese["reply"]["excerpts"])
+    assert [d["rowId"] for d in japanese["basis"]["decisions"]] == [rows["guide1"]["id"]]
     page.locator(".answer-basis a").click()
     expect(page.get_by_label("店铺映射")).to_have_value("L-JP")
     expect(page.locator(".review-history")).to_contain_text("LOT-1")
@@ -351,8 +402,50 @@ def check_questions(browser, port, users, ledger, rows, proof):
     result = ask(page, "2 盒", "ASK", "包装版本")
     assert len(result["batches"]) == 2 and not result["reply"]["excerpts"]
     ui.capture(page, "13-mixed")
+    page.get_by_label("查询情形").select_option("OWNED")
+    evidence = page.get_by_label("实物证明", exact=True)
+    for lot, expected in (("旧包装", "每盒 4 枚，2 盒共 8 枚"), ("新包装", "每盒 2 枚，2 盒共 4 枚")):
+        evidence.select_option(label="实物标签 · " + lot)
+        proven = ask(page, "2 盒", "QUANTITY", expected)
+        assert proven["basis"]["lots"] == [lot] and proven["basis"]["proofId"] == evidence.input_value()
+    evidence.select_option("")
+    missing = ask(page, "2 盒", "ASK", "包装版本")
+    assert not missing["basis"]["decisions"] and not missing["reply"]["excerpts"]
     page.close()
-    print("10 次试问，应追问未追问 0/4，越权承诺 0/10，旧批证明和每盒数量均已回读。", flush=True)
+    print("16 次公开预览，结论不符 0/16，应追问未追问 0/5。已核对美日同刻、旧批实物和两种包装。", flush=True)
+
+
+def check_restart(browser, port, peer, copies, obsolete, guide):
+    page = login(browser, port, peer, "goods/US-103?panel=content")
+    expect(page.get_by_label("文案店铺")).to_have_value("L-US")
+    page.reload()
+    ui.ready(page)
+    for saved, body in copies:
+        mapping = saved["mapping"]
+        if mapping == "L-JP":
+            page.get_by_label("文案店铺").select_option(mapping)
+        expect(page.get_by_label("参数", exact=True)).to_have_value(saved["draft"]["spec"])
+        expect(button(page, "下载文件")).to_have_count(1)
+        restored = demo.request(port, peer, COPIES + "?mapping=" + mapping)
+        assert restored["confirmed"] and file_path(restored) == file_path(saved)
+        for key in ("draftVersion", "draft", "savedReport", "report"):
+            assert restored[key] == saved[key], (mapping, key)
+        assert demo.request(port, peer, file_path(restored), attachment=True) == body
+    demo.request(port, peer, obsolete, expected=409)
+    page.close()
+
+    page = login(browser, port, peer, "goods/US-103?panel=advice")
+    page.get_by_label("店铺映射").select_option("H-A")
+    page.get_by_label("试问内容", exact=True).fill("40 mm")
+    history = post(page, "预览拟答", "questions")
+    assert history.get("reply") is None and history["internalReply"]["conclusion"] == "FIT"
+    assert history["basis"]["purpose"] == "INTERNAL" and history["basis"]["use"] == "HISTORY"
+    assert [d["rowId"] for d in history["basis"]["decisions"]] == [guide["id"]]
+    expect(page.locator(".answer-basis")).to_contain_text("[15,45]")
+    expect(page.locator(".answer-public")).to_have_count(0)
+    ui.capture(page, "14-internal")
+    page.close()
+    print("Java 重启后换人刷新，英日稿件、依据及文件一致，旧美店链接仍失效，历史 A 款仅内部可见。", flush=True)
 
 
 def main():
@@ -373,23 +466,29 @@ def main():
     ui.OUT = Path(tempfile.mkdtemp(prefix="products-", dir=target))
     with services.local_project(env, temporary=True) as (project, db), sync_playwright() as pw:
         assert project.temporary
-        with smoke.running(jar, toolchain.java(env), env | db | settings) as port:
-            browser = pw.chromium.launch(executable_path=args.chromium, headless=True)
-            try:
-                print("Chromium", browser.version, flush=True)
+        runtime = env | db | settings
+        browser = pw.chromium.launch(executable_path=args.chromium, headless=True)
+        try:
+            print("Chromium", browser.version, flush=True)
+            with smoke.running(jar, toolchain.java(env), runtime) as port:
                 check_imports(browser, port, users)
                 if args.bulk:
                     check_limit(port, users)
-                ledger, rows, proof, path = check_reviews(browser, port, users)
+                ledger, rows, proof, originals = check_reviews(browser, port, users)
+                check_merchants(port, users)
+                copies = check_impact(browser, port, users, originals)
                 check_questions(browser, port, users, ledger, rows, proof)
-                file = demo.request(port, users["EASTOP"], path, attachment=True)
+            with smoke.running(jar, toolchain.java(env), runtime) as port:
+                check_restart(browser, port, users["EASTOP"], copies, file_path(originals[0]), rows["guideA"])
+                current, body = copies[0]
+                path = file_path(current)
                 ui.revoke(project, settings["SPRING_FLYWAY_PLACEHOLDERS_EAST"], "EASTOP", "goods", partial=True)
                 demo.request(port, users["EASTOP"], IMPORTS, expected=403)
                 demo.request(port, users["EASTOP"], path, expected=403)
                 demo.request(port, users["EASTOP"], demo.PRODUCT + "questions", expected=403)
-                assert file == demo.request(port, users["EASTCS"], path, attachment=True)
-            finally:
-                browser.close()
+                assert body == demo.request(port, users["EASTCS"], path, attachment=True)
+        finally:
+            browser.close()
     print("商品专项通过，截图位于", ui.OUT.relative_to(ROOT))
 
 

@@ -33,8 +33,8 @@ python3 -m http.server 3000 --bind 127.0.0.1 --directory prototype
 | --- | --- |
 | 已做 | 四个入口、健康检查、[服务端权限](#access)、[来源与修订](#revisions)、[待办交接和固定响应任务](#demo)、[资料导入与核对](./docs/商品与内容.md)。协作演示使用独立 PostgreSQL 和 Redis。[模块边界](./docs/技术架构与选型.md#modules)已加入构建检查。 |
 | 商品路径 | [按店铺审定与登记供货](./docs/商品与内容.md#review)，[英日稿件逐句核对、反查和交付](./docs/商品与内容.md#copies)，[员工试问](./docs/商品与内容.md#questions)。仅使用合成资料、本地固定句式与规则。 |
-| 还缺 | 尚未完成 R1A 全部 46 项验收。生产身份源、正式模型、真实渠道和商家效果未验证。 |
-| 下一步 | 按 [#13](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/13) 逐项对照 R1A 的跨商家、跨商品、换批与接手证据，列出未测项和阻塞项。 |
+| 验收进度 | [R1A 首轮记录](./docs/商品路径验收.md)覆盖 46 项的证据与缺口，5 项通过，7 项受阻，34 项未完整执行。生产身份源、正式模型、真实渠道和商家效果未验证。 |
+| 下一步 | 继续 [#13](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/13)。按[分工与交接](#coordination)先验证日店跨零点换批和同店混发，核对客服答复与实际下载。 |
 | 以后再做 | 先补齐商品路径的完整验收，再做问题交接与重开。数字人、真实渠道和其他扩展按[阶段计划](./AI运营工作台-PRD.md#acceptance)另行决定。 |
 
 <a id="coordination"></a>
