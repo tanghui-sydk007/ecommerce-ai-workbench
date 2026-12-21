@@ -6,9 +6,11 @@
 
 ## 现在做到哪一步
 
-**AI 能力中心已有可交互原型。正式工程已有共用授权和商家隔离，业务入口仍用合成数据验收。**
+**工程首页已能从待办或搜索打开商品规格和客服来信。页面使用合成演示资料。后端已实现授权、来源修订和操作记录，目前通过数据库集成测试验证。**
 
-[启动工程](#run)可以查看 Java 应用、PostgreSQL 和 Redis 的实际连接状态。查看设计时，打开[AI 能力中心](./prototype/capabilities/index.html)或[商品业务原型](./prototype/index.html)。两份原型都使用合成资料，操作只保存在当前浏览器，与正式工程不共享数据。
+[启动工程](#run)后试用「我的待办」「商品与内容」「问题处理」「管理设置」。从「我负责」打开 US-103，对照两版说明书。按 Ctrl K 搜索 CS-204，查看缺少的批次证明，再返回筛选列表。手机先选事项，再从详情返回。查看[布局比选和操作截图](./docs/工作台入口.md)。
+
+切换右上角的演示身份只改变当前标签页可见的样例，不能登录或获得后端权限。页面没有业务写入。服务状态页读取 Java、PostgreSQL 和 Redis 的实际状态。查看早期设计时，打开[AI 能力中心](./prototype/capabilities/index.html)或[商品业务原型](./prototype/index.html)。两份原型都使用合成资料，操作只保存在当前浏览器，与正式工程不共享数据。
 
 ### 继续打磨 AI 能力中心
 
@@ -28,9 +30,9 @@ python3 -m http.server 3000 --bind 127.0.0.1 --directory prototype
 
 | 进度 | 结果 |
 | --- | --- |
-| 已做 | 走查过原型的审核、改图、试问和下载。工程已接入前端构建、数据库迁移、健康检查和[服务端权限验证](#access)。 |
-| 还缺 | 生产身份源尚未对接，商品、审核与供货记录尚未入库。原型的换批预演不会改变答复或下载。旧订单还需覆盖同款不同批次。 |
-| 当前目标 | 先让两工作区的来源与修订沿用同一授权，再让客服和导出共用一个供货判断。按美国站的切换时间验证，日本站作为不受影响的对照。 |
+| 已做 | 工程已有四个入口、数据库迁移、健康检查、[服务端权限](#access)和[来源与修订](#revisions)。 |
+| 还缺 | 演示页面还未连接业务数据库。生产身份源尚未对接，商品、审核与供货记录尚未入库。原型的换批预演不会改变答复或下载。 |
+| 当前目标 | 把两种事项接到同一套[待办交接](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/6)和[固定响应任务](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/7)，再按[共用骨架验收](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/8)验证换人、撤权、重启和手工处理。 |
 | 以后再做 | 先补齐商品路径的完整验收，再做问题交接与重开。数字人、真实渠道和其他扩展按[阶段计划](./AI运营工作台-PRD.md#acceptance)另行决定。 |
 
 <a id="access"></a>
@@ -42,6 +44,16 @@ python3 -m http.server 3000 --bind 127.0.0.1 --directory prototype
 [V2](./backend/src/main/resources/db/migration/V2__object_access.sql) 在授权表强制执行 PostgreSQL 行级安全，运行账号只有查询权。商家和用户设置只在当前事务有效。撤销指定用户的店铺授权后，下次读取重新检查。正式应用仍拒绝未开放的路径，测试会话和合成入口仅在 [AccessControlIT](./backend/src/test/java/io/github/aiops/workbench/AccessControlIT.java) 中创建。
 
 运行 `python3 -I -B -X utf8 tools/dev.py verify`，查找 `Access MockMvc P95`。每商家日店 1,000 条商品和 200 条问题授权，甲另有一条美店授权。两个会话复用同一数据库连接，预热 10 轮后交替测甲读摘要、乙读无权原文各 30 次。取成功读取耗时排序第 29 项，含 MockMvc 与数据库往返，不含网络和真实登录。基线 `bb70129` 没有业务读取，三项指标均无可比值。实测见关联 PR。
+
+<a id="revisions"></a>
+
+### 来源、对象修订和操作记录（#5）
+
+在业务事务内调用 [Revisions](./backend/src/main/java/io/github/aiops/workbench/evidence/Revisions.java)。`register` 登记来源版本，`cite` 引用具体页、行或消息，`withdraw` 撤回来源。商品和问题分别维护自己的业务决定。来源登记和撤回需要原文编辑权，引用需要目标摘要编辑权和来源原文读取权。
+
+[V3](./backend/src/main/resources/db/migration/V3__evidence.sql) 按商家、店铺、工作区和对象隔离修订号。请求键按操作者和操作限定，重试先重新查权。同键同参只回读原修订号，换参数或用旧版发起新修改会冲突。审计仅追加标识、时间、原因、位置和参数摘要，不保存客户原文或凭据。`history` 按当前权限回读，已撤回的依据保留历史标记。`forModel` 另查双方的模型输入权限，只接受当前修订且来源仍有效的引用。
+
+执行 `python3 -I -B -X utf8 tools/dev.py verify`。[RevisionsIT](./backend/src/test/java/io/github/aiops/workbench/RevisionsIT.java) 用 PostgreSQL 验证跨工作区引用、并发修改、撤权、撤回和重建应用上下文后换人回读。查找 `Revision history P95`，预热 10 次后测 30 次双修订历史查询。计时含服务和数据库，不含浏览器、网络登录及模型。基线 `33dd26e` 尚无该服务。
 
 ### 第一个业务版本做到哪里停
 
@@ -64,7 +76,7 @@ python3 -m http.server 3000 --bind 127.0.0.1 --directory prototype
 python -I -B -X utf8 tools/dev.py dev
 ```
 
-打开[开发页面](http://127.0.0.1:5173)，点击「重新检查」读取 Java、PostgreSQL 和 Redis 状态。首次会下载依赖和镜像。再次开发会复用清单未变的前端依赖，增量编译 Java。改 Vue 可热更新，改 Java 后重启 `dev`。按 Ctrl+C 退出前后端，数据库和缓存可继续使用。
+打开[开发页面](http://127.0.0.1:5173)。从「管理设置」进入[服务状态](http://127.0.0.1:5173/#/health)，点击「重新检查」读取 Java、PostgreSQL 和 Redis 状态。首次会下载依赖和镜像。再次开发会复用清单未变的前端依赖，增量编译 Java。改 Vue 可热更新，改 Java 后重启 `dev`。按 Ctrl+C 退出前后端，数据库和缓存可继续使用。
 
 | 在根目录运行 | 用途 |
 | --- | --- |

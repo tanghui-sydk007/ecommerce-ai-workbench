@@ -1,133 +1,201 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
-import { ElButton } from 'element-plus/es/components/button/index'
-import { checkProbe, probePath, probes, summarize, type Probe, type ProbeResult, type Results } from './health'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { ArrowDown, ArrowRight, Box, ChatLineRound, Close, Files, House, Lock,
+  Monitor, Picture, Search, Setting, Shop as ShopIcon, Sort, Switch, Tickets } from '@element-plus/icons-vue'
+import HealthPage from './HealthPage.vue'
+import TaskDetail from './TaskDetail.vue'
+import { pages, people, searchTasks, shops, visibleTasks, type Actor, type Market } from './demo'
+import { listLink, readRoute, recordLink } from './navigation'
+import './workbench.css'
 
-const services = {
-  liveness: { name: 'Java 服务', healthy: '运行正常', down: '存活检查失败' },
-  readiness: { name: '应用就绪', healthy: '已就绪', down: '未就绪' },
-  cache: { name: 'Redis 缓存', healthy: '运行正常', down: '已降级' },
+const icons = { inbox: Files, goods: Box, cases: ChatLineRound, settings: Setting }
+const kinds = { 规格差异: Switch, 客户来信: ChatLineRound, 图片纠正: Picture, 多语文案: Tickets }
+
+function preference<T extends string>(key: string, options: readonly T[], fallback: T) {
+  try {
+    const saved = sessionStorage.getItem('demo.' + key)
+    return options.find(value => value === saved) ?? fallback
+  } catch { return fallback }
 }
 
-const summaries = {
-  checking: { tone: 'neutral', title: '正在检查服务', hint: '等待健康检查接口返回结果。' },
-  ready: { tone: 'good', title: '服务已就绪', hint: 'Java 服务、应用就绪和 Redis 缓存检查均已通过。' },
-  unknown: { tone: 'warn', title: '无法确认服务状态', hint: '请检查 Java 服务是否启动、代理地址是否正确，以及接口是否返回有效结果。' },
-  down: { tone: 'error', title: 'Java 服务未通过存活检查', hint: '请查看 Java 服务日志，处理启动或运行错误后重试。' },
-  notReady: { tone: 'error', title: '应用尚未就绪', hint: '请查看 Java 服务日志，并核对 PostgreSQL 连接。' },
-  degraded: { tone: 'warn', title: '应用已就绪，缓存已降级', hint: 'Redis 检查未通过，请检查缓存服务及连接配置。' },
-  cacheUnknown: { tone: 'warn', title: '应用已就绪，缓存状态未知', hint: '未获得有效的 Redis 检查结果，请检查缓存接口。' },
+const actor = ref(preference('actor', Object.keys(people) as Actor[], 'op'))
+const profile = computed(() => people[actor.value])
+const markets = computed<Market[]>(() => {
+  const allowed = profile.value.shops
+  return allowed.length > 1 ? ['all', ...allowed] : [...allowed]
+})
+const market = ref(preference('market', markets.value, markets.value[0] ?? 'all'))
+const route = ref(readRoute(location.hash))
+const page = computed(() => route.value.page)
+const heading = computed(() => page.value === 'health' ? '服务状态' : pages[page.value])
+const visible = computed(() => visibleTasks(actor.value, market.value))
+const scoped = computed(() => visible.value.filter(t => page.value === 'inbox' || page.value === t.workspace))
+const mine = computed(() => scoped.value.filter(t => t.owner === actor.value))
+const reverse = ref(false)
+const queue = computed(() => {
+  const items = route.value.mine ? mine.value : scoped.value
+  return reverse.value ? items.slice().reverse() : items
+})
+const current = computed(() => {
+  const target = route.value.target
+  if (target) return visible.value.find(t => t.workspace === target.workspace && t.id === target.id)
+  return queue.value[0]
+})
+const query = ref('')
+const search = ref<HTMLDialogElement>()
+const matches = computed(() => searchTasks(visible.value, query.value))
+
+function refresh() {
+  if (search.value?.open) search.value.close()
+  route.value = readRoute(location.hash)
 }
 
-function label(probe: Probe, result: ProbeResult) {
-  switch (result.state) {
-    case 'checking': return '检查中'
-    case 'healthy': return services[probe].healthy
-    case 'down': return services[probe].down
-    case 'unreachable':
-      if (result.reason === 'http') return `HTTP ${result.code}`
-      return { network: '连接失败', timeout: '检查超时', invalid: '响应异常' }[result.reason]
+function openSearch() {
+  query.value = ''
+  search.value?.showModal()
+}
+
+function keyboard(event: KeyboardEvent) {
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k' &&
+      search.value && !document.querySelector('dialog[open]')) {
+    event.preventDefault()
+    openSearch()
   }
 }
 
-const results = reactive<Results>({
-  liveness: { state: 'checking' },
-  readiness: { state: 'checking' },
-  cache: { state: 'checking' },
+watch(heading, title => { document.title = title + ' · AI 运营工作台' }, { immediate: true })
+watch(actor, () => { market.value = markets.value[0] ?? 'all' })
+watch([actor, market], () => {
+  // Never carry an open source or search across a demo scope change.
+  if (search.value?.open) search.value.close()
+  query.value = ''
+  const path = listLink(page.value)
+  history.replaceState(null, '', path)
+  route.value = readRoute(path)
+  try {
+    sessionStorage.setItem('demo.actor', actor.value)
+    sessionStorage.setItem('demo.market', market.value)
+  } catch { /* The selection still works in memory. */ }
 })
-const checkedAt = ref<Date>()
-const state = computed(() => summarize(results))
-const summary = computed(() => summaries[state.value])
-const checking = computed(() => state.value === 'checking')
-const dateFormat = new Intl.DateTimeFormat('zh-CN', {
-  year: 'numeric', month: '2-digit', day: '2-digit',
-  hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
+onMounted(() => {
+  window.addEventListener('hashchange', refresh)
+  window.addEventListener('keydown', keyboard)
 })
-
-async function refresh() {
-  await Promise.all(probes.map(async (probe) => {
-    results[probe] = { state: 'checking' }
-    results[probe] = await checkProbe(probe)
-  }))
-  checkedAt.value = new Date()
-}
-
-onMounted(refresh)
+onUnmounted(() => {
+  window.removeEventListener('hashchange', refresh)
+  window.removeEventListener('keydown', keyboard)
+})
 </script>
 
 <template>
-  <header>
-    <div class="wrap masthead">
-      <div class="brand">
-        <img src="./mark.svg?no-inline" alt="" width="36" height="36" />
-        <span>AI 运营工作台</span>
+  <HealthPage v-if="page === 'health'" />
+  <div v-else class="workbench">
+    <header class="topbar">
+      <a href="#/inbox" class="logo"><img src="./mark.svg?no-inline" alt="" width="32" height="32" />AI 运营工作台</a>
+      <div class="context">
+        <span class="merchant"><ShopIcon />海岬家居<ArrowRight /></span>
+        <label v-if="markets.length" class="choice">
+          {{ shops[market] }}<ArrowDown v-if="markets.length > 1" />
+          <select v-model="market" aria-label="店铺范围" :disabled="markets.length === 1">
+            <option v-for="shop in markets" :key="shop" :value="shop">{{ shops[shop] }}</option>
+          </select>
+        </label>
+        <span v-else>无店铺权限</span>
       </div>
-      <span class="phase">业务功能待开发</span>
-    </div>
-  </header>
+      <span class="demo-label">演示数据</span>
+      <button class="search-trigger" aria-label="搜索工作台" @click="openSearch">
+        <Search /><span>搜索任务、SKU 或编号</span><kbd>Ctrl K</kbd>
+      </button>
+      <label class="choice identity">
+        <b class="avatar">{{ profile.name[0] }}</b><span>{{ profile.name }} · </span>{{ profile.role }}<ArrowDown />
+        <select v-model="actor" aria-label="切换演示身份">
+          <option v-for="(person, key) in people" :key="key" :value="key">{{ person.name }} · {{ person.role }}</option>
+        </select>
+      </label>
+    </header>
 
-  <main class="wrap">
-    <div class="toolbar">
-      <div>
-        <h1>工程环境</h1>
-        <p class="last-check">
-          最近检查
-          <time v-if="checkedAt" :datetime="checkedAt.toISOString()">{{ dateFormat.format(checkedAt) }}</time>
-          <span v-else>等待结果</span>
-        </p>
-      </div>
-      <ElButton
-        type="primary"
-        class="retry"
-        :loading="checking"
-        :aria-busy="checking"
-        @click="!checking && refresh()"
-      >
-        <template #icon>
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M4 11a8 8 0 0 1 14-4l2 2m0-5v5h-5M20 13a8 8 0 0 1-14 4l-2-2m0 5v-5h5" />
-          </svg>
-        </template>
-        {{ checking ? '检查中' : '重新检查' }}
-      </ElButton>
-    </div>
+    <nav aria-label="工作空间">
+      <div class="nav-label">工作空间</div>
+      <a v-for="(label, key) in pages" :key="key" :href="listLink(key)"
+         :aria-current="key === page ? 'page' : undefined">
+        <component :is="icons[key]" />{{ label }}
+        <span v-if="key === 'inbox' && visible.length" class="counter">{{ visible.length }}</span>
+      </a>
+      <a class="health-link" href="#/health"><Monitor />服务状态</a>
+    </nav>
 
-    <section class="panel" aria-label="服务检查结果">
-      <div class="summary" :class="summary.tone" role="status" aria-atomic="true">
-        <svg class="indicator" viewBox="0 0 24 24" aria-hidden="true">
-          <path v-if="checking" d="M12 6v6l4 2" />
-          <path v-else-if="summary.tone === 'good'" d="m5 12 4.5 4.5L19 7" />
-          <path v-else d="M12 5v8m0 5v.25" />
-        </svg>
-        <div>
-          <h2>{{ summary.title }}</h2>
-          <p>{{ summary.hint }}</p>
+    <main v-if="page === 'settings' && !route.target" class="settings">
+      <h1>管理设置</h1>
+      <section>
+        <h2><House />海岬家居</h2>
+        <dl>
+          <dt>当前身份</dt><dd>{{ profile.name }} · {{ profile.role }}</dd>
+          <dt>可见店铺</dt><dd>{{ profile.shops.map(s => shops[s]).join('、') || '未授权' }}</dd>
+          <dt>资料来源</dt><dd>合成演示资料，仅供内部预览</dd>
+          <dt>真实身份源</dt><dd>未接入</dd>
+          <dt>AI 模型及店铺渠道</dt><dd>未接入</dd>
+        </dl>
+        <p>演示身份只影响本页样例。正式店铺权限由服务端核验。</p>
+        <a class="primary" href="#/health"><Monitor />检查服务状态</a>
+      </section>
+    </main>
+
+    <main v-else-if="!markets.length" class="empty">
+      <Lock /><h1>当前身份没有业务权限</h1>
+      <p>请联系管理员授权，或切换演示身份。</p><a href="#/settings">查看管理设置</a>
+    </main>
+
+    <main v-else class="workspace" :class="{ opened: route.target, standalone: page === 'settings' }">
+      <section v-if="page !== 'settings'" class="queue" aria-label="事项列表">
+        <div class="queue-head">
+          <h1>{{ heading }}</h1>
+          <button :aria-label="reverse ? '按截止时间从早到晚' : '按截止时间从晚到早'" :title="reverse ? '截止晚的在前' : '截止早的在前'" @click="reverse = !reverse"><Sort /></button>
         </div>
+        <div class="filters">
+          <a :href="listLink(page)" :aria-current="!route.mine">全部 {{ scoped.length }}</a>
+          <a :href="listLink(page, true)" :aria-current="route.mine">我负责 {{ mine.length }}</a>
+        </div>
+        <div class="items">
+          <a v-for="task in queue" :key="task.id" class="task" :href="recordLink(task, route)"
+             :aria-current="task === current" :data-kind="task.kind">
+            <span class="task-icon"><component :is="kinds[task.kind]" /></span>
+            <span class="brief">
+              <strong>{{ task.title }}</strong>
+              <span>{{ task.summary }}</span>
+              <span class="meta"><b class="tag">{{ task.state }}</b>{{ shops[task.shop] }}<time>{{ task.due }}</time></span>
+            </span>
+          </a>
+          <div v-if="!queue.length" class="empty">
+            <Files /><h2>暂无匹配事项</h2>
+            <a v-if="route.mine" :href="listLink(page)">查看全部</a>
+            <p v-else>请检查店铺范围。</p>
+          </div>
+        </div>
+      </section>
+      <TaskDetail v-if="current" :key="[actor, market, current.id].join('-')" :task="current"
+                  :return-url="listLink(page, route.mine)" :origin="heading" :explicit="!!route.target" />
+      <div v-else-if="route.target" class="empty">
+        <Lock /><h2>当前范围无法打开这条记录</h2>
+        <p>请检查链接、店铺或身份权限。</p>
+        <a :href="listLink(page, route.mine)">返回{{ heading }}</a>
       </div>
-      <ul :aria-busy="checking">
-        <li v-for="probe in probes" :key="probe">
-          <svg class="service-icon" viewBox="0 0 24 24" aria-hidden="true">
-            <g v-if="probe === 'liveness'">
-              <rect x="3" y="4" width="18" height="6" rx="1.5" />
-              <rect x="3" y="14" width="18" height="6" rx="1.5" />
-              <path d="M7 7h.5M7 17h.5" />
-            </g>
-            <g v-else-if="probe === 'readiness'">
-              <ellipse cx="12" cy="5.5" rx="8" ry="3" />
-              <path d="M4 5.5v13a8 3 0 0 0 16 0v-13M4 12a8 3 0 0 0 16 0" />
-            </g>
-            <path v-else d="m12 3 10 5-10 5L2 8ZM2 12l10 5 10-5M2 16l10 5 10-5" />
-          </svg>
-          <h3>
-            {{ services[probe].name }}
-            <small v-if="probe === 'readiness'">含 PostgreSQL</small>
-          </h3>
-          <code>{{ probePath(probe) }}</code>
-          <span class="badge" :class="[results[probe].state, probe]">
-            {{ label(probe, results[probe]) }}
-          </span>
-        </li>
-      </ul>
-    </section>
-  </main>
+    </main>
+
+    <dialog ref="search" aria-label="搜索工作台" @click.self="search?.close()">
+      <section>
+        <div class="dialog-head">
+          <Search />
+          <input v-model="query" aria-label="搜索任务、SKU 或编号" placeholder="输入任务、SKU 或编号" autofocus />
+          <button aria-label="关闭搜索" @click="search?.close()"><Close /></button>
+        </div>
+        <div class="results">
+          <a v-for="t in matches" :key="t.id" :href="recordLink(t, route)" @click="search?.close()">
+            <span><strong>{{ t.title }}</strong><small>{{ t.id }} · {{ shops[t.shop] }} · {{ t.state }}</small></span>
+            <ArrowRight />
+          </a>
+          <p v-if="!matches.length" class="empty">当前范围没有匹配记录</p>
+        </div>
+      </section>
+    </dialog>
+  </div>
 </template>
