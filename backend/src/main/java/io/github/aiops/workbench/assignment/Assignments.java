@@ -115,7 +115,7 @@ public class Assignments {
     }
 
     public List<Event> history(ObjectKey target) {
-        access.require(target, Field.SUMMARY, Action.READ);
+        get(target); // Also checks the object's optional original-read requirement.
         var visible = evidence.history(target).stream().map(Revisions.Entry::revision).collect(Collectors.toSet());
         return jdbc.sql("select * from assignment_event where " + TARGET + " order by revision")
                 .params(key(target)).query((rs, row) -> {
@@ -146,11 +146,17 @@ public class Assignments {
     }
 
     public void initialize(ObjectKey target, UUID ownerId, Instant dueAt) {
+        initialize(target, ownerId, dueAt, false);
+    }
+
+    public void initialize(ObjectKey target, UUID ownerId, Instant dueAt, boolean requiresOriginal) {
         var actor = editor(target);
+        if (requiresOriginal) access.require(target, Field.ORIGINAL, Action.READ);
         int inserted = jdbc.sql("""
-                insert into assignment (merchant_id, store_id, workspace, object_id, due_at)
-                values (:merchant, :store, :workspace, :object, :due) on conflict do nothing
-                """).params(key(target)).param("due", dueAt.atOffset(ZoneOffset.UTC)).update();
+                insert into assignment (merchant_id, store_id, workspace, object_id, due_at, requires_original)
+                values (:merchant, :store, :workspace, :object, :due, :original) on conflict do nothing
+                """).params(key(target)).param("due", dueAt.atOffset(ZoneOffset.UTC))
+                .param("original", requiresOriginal).update();
         if (inserted == 0) return;
         var reason = target.workspace() == Workspace.PRODUCT ? Reason.SPEC_REVIEW : Reason.MISSING_PROOF;
         var qualification = grants(target, ownerId);

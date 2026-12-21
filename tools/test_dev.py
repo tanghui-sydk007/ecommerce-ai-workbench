@@ -9,6 +9,36 @@ import dev
 
 
 class LauncherTest(unittest.TestCase):
+    def test_demo_requires_disposable_services_and_separate_credentials(self):
+        with patch.object(dev.toolchain, "environment", return_value={}), patch.object(dev.toolchain, "check"), \
+                patch.object(dev, "check_jar"), patch.object(dev, "child") as child, \
+                patch.object(dev.services, "connection") as connect, patch.object(dev, "wait_for_exit"), \
+                patch.object(dev, "require_free"), patch.object(dev.smoke, "_wait_for_readiness"), \
+                patch.object(dev.smoke, "_get") as probe, patch.object(dev.demo, "instructions") as show:
+            connect.return_value.__enter__.return_value = {}
+            dev.main(["demo", "--skip-build"])
+            connect.assert_called_once_with({}, verify=True, external=False)
+            command, runtime, _ = child.call_args.args
+            probe.assert_called_once_with(int(runtime["SERVER_PORT"]), "/api/demo/desk", expected=401)
+            show.assert_called_once_with(runtime)
+            self.assertEqual("127.0.0.1", runtime["SERVER_ADDRESS"])
+            self.assertEqual("demo", runtime["SPRING_PROFILES_ACTIVE"])
+            self.assertNotEqual(runtime["SPRING_FLYWAY_PLACEHOLDERS_EAST"], runtime["SPRING_FLYWAY_PLACEHOLDERS_WEST"])
+            codes = {runtime["WORKBENCH_DEMO_" + user] for user in dev.demo.USERS}
+            self.assertEqual(4, len(codes))
+            self.assertTrue(all(len(code) == 32 and code not in str(command) for code in codes))
+            self.assertFalse(codes.intersection(dev.demo.settings().values()))
+        with patch("sys.stderr"), self.assertRaises(SystemExit):
+            dev.parse_args(["demo", "--external"])
+
+    def test_demo_stops_before_showing_credentials_on_occupied_port(self):
+        with patch.object(dev.toolchain, "check"), patch.object(dev.socket, "socket", side_effect=OSError), \
+                patch.object(dev.services, "connection") as connect, patch.object(dev.demo, "instructions") as show:
+            with self.assertRaisesRegex(RuntimeError, "SERVER_PORT"):
+                dev.main(["demo", "--skip-build"])
+            connect.assert_not_called()
+            show.assert_not_called()
+
     def test_jar_interrupt_terminates_child(self):
         peer = Mock()
         peer.poll.return_value = None

@@ -31,6 +31,7 @@ class JarSmokeTest(unittest.TestCase):
             "/actuator/health": (403, "text/plain", b""),
             "/actuator/env": (403, "text/plain", b""),
             "/api/private": (403, "text/plain", b""),
+            "/api/demo/desk": (403, "text/plain", b""),
         }
 
     def respond(self, method, path):

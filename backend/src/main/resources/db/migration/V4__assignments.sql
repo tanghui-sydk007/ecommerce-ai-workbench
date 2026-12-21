@@ -5,6 +5,7 @@ CREATE TABLE assignment (
     workspace text NOT NULL CHECK (workspace IN ('PRODUCT', 'CASE')),
     object_id uuid NOT NULL,
     due_at timestamptz NOT NULL,
+    requires_original boolean NOT NULL DEFAULT false,
     revision bigint NOT NULL DEFAULT 1 CHECK (revision > 0),
     PRIMARY KEY (merchant_id, store_id, workspace, object_id)
 );
@@ -47,7 +48,11 @@ CREATE POLICY visible_assignments ON assignment
         AND EXISTS (SELECT 1 FROM object_access g
             WHERE (g.merchant_id, g.store_id, g.workspace, g.object_id) =
                   (assignment.merchant_id, assignment.store_id, assignment.workspace, assignment.object_id)
-              AND g.field_name = 'SUMMARY' AND g.operation = 'READ'));
+              AND g.field_name = 'SUMMARY' AND g.operation = 'READ')
+        AND (NOT requires_original OR EXISTS (SELECT 1 FROM object_access g
+            WHERE (g.merchant_id, g.store_id, g.workspace, g.object_id) =
+                  (assignment.merchant_id, assignment.store_id, assignment.workspace, assignment.object_id)
+              AND g.field_name = 'ORIGINAL' AND g.operation = 'READ')));
 
 ALTER TABLE assignment_event ENABLE ROW LEVEL SECURITY;
 ALTER TABLE assignment_event FORCE ROW LEVEL SECURITY;
@@ -68,23 +73,27 @@ SET search_path = pg_catalog, public
 AS $$
 DECLARE
     actor text := nullif(current_setting('workbench.subject', true), '');
+    needs_original boolean;
     qualification bytea;
 BEGIN
-    IF NOT EXISTS (SELECT 1 FROM public.object_access
-                    WHERE subject_id = actor::uuid AND store_id = p_store
-                      AND workspace = p_workspace AND object_id = p_object
-                      AND field_name = 'SUMMARY' AND operation = 'READ') THEN
+    -- The assignment's own RLS checks the caller before we inspect the recipient.
+    SELECT requires_original INTO needs_original
+      FROM public.assignment
+     WHERE merchant_id = nullif(current_setting('workbench.merchant', true), '')::uuid
+       AND store_id = p_store AND workspace = p_workspace AND object_id = p_object;
+    IF NOT FOUND THEN
         RETURN NULL;
     END IF;
     PERFORM set_config('workbench.subject', p_recipient::text, true);
-    SELECT sha256(convert_to(string_agg(extract(epoch FROM created_at)::text, '/' ORDER BY operation), 'UTF8'))
+    SELECT sha256(convert_to(string_agg(extract(epoch FROM created_at)::text, '/' ORDER BY field_name, operation), 'UTF8'))
       INTO qualification
       FROM public.object_access
      WHERE merchant_id = nullif(current_setting('workbench.merchant', true), '')::uuid
        AND subject_id = p_recipient AND store_id = p_store
        AND workspace = p_workspace AND object_id = p_object
-       AND field_name = 'SUMMARY' AND operation IN ('READ', 'EDIT')
-    HAVING count(*) = 2;
+       AND ((field_name = 'SUMMARY' AND operation IN ('READ', 'EDIT'))
+            OR (needs_original AND field_name = 'ORIGINAL' AND operation = 'READ'))
+    HAVING count(*) = CASE WHEN needs_original THEN 3 ELSE 2 END;
     PERFORM set_config('workbench.subject', actor, true);
     RETURN qualification;
 END;

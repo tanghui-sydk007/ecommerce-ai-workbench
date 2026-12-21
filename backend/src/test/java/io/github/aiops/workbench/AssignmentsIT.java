@@ -8,6 +8,7 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 
 import io.github.aiops.workbench.assignment.Assignments;
 import io.github.aiops.workbench.assignment.Assignments.Change;
@@ -76,13 +77,19 @@ class AssignmentsIT {
         SecurityContextHolder.clearContext();
     }
 
-    private void grants(Identity actor, ObjectKey target, boolean read, boolean edit, boolean original) {
+    private void provision(Identity actor, Consumer<JdbcClient> changes) {
         var source = flyway.getConfiguration().getDataSource();
         var admin = JdbcClient.create(source);
         new TransactionTemplate(new JdbcTransactionManager(source)).executeWithoutResult(status -> {
             admin.sql("select set_config('workbench.merchant', ?, true), set_config('workbench.subject', ?, true)")
                     .params(actor.merchantId().toString(), actor.subjectId().toString())
                     .query((rs, row) -> rs.getString(1)).single();
+            changes.accept(admin);
+        });
+    }
+
+    private void grants(Identity actor, ObjectKey target, boolean read, boolean edit, boolean original) {
+        provision(actor, admin -> {
             admin.sql("delete from object_access where store_id = ? and workspace = ? and object_id = ?")
                     .params(target.storeId(), target.workspace().name(), target.objectId()).update();
             admin.sql("""
@@ -93,6 +100,45 @@ class AssignmentsIT {
                     """).params(actor.merchantId(), actor.subjectId(), target.storeId(), target.workspace().name(),
                     target.objectId(), read, edit, original, original).update();
         });
+    }
+
+    // Deliberately leave both SUMMARY grants and their creation times untouched.
+    private void originalRead(Identity actor, boolean allow) {
+        String sql = allow ? """
+                insert into object_access (merchant_id, subject_id, store_id, workspace, object_id, field_name, operation)
+                values (?, ?, ?, 'PRODUCT', ?, 'ORIGINAL', 'READ')
+                """ : """
+                delete from object_access where merchant_id = ? and subject_id = ? and store_id = ?
+                    and workspace = 'PRODUCT' and object_id = ? and field_name = 'ORIGINAL' and operation = 'READ'
+                """;
+        provision(actor, admin -> assertEquals(1, admin.sql(sql)
+                .params(actor.merchantId(), actor.subjectId(), product.storeId(), product.objectId()).update()));
+    }
+
+    @Test
+    void originalReadRequiredForBothCurrentAndNextOwner() {
+        assignments.initialize(product, alice.subjectId(), due, true);
+        originalRead(bob, false);
+        assertFalse(assignments.canReceive(product, bob.subjectId()));
+        assertThrows(AccessDeniedException.class,
+                () -> assignments.transfer(product, bob.subjectId(), change(1, Reason.HANDOFF)));
+        assertTrue(assignments.get(product).mine());
+        originalRead(bob, true);
+        assertTrue(assignments.canReceive(product, bob.subjectId()));
+        originalRead(alice, false);
+        assertTrue(assignments.visible().isEmpty());
+        assertThrows(AccessDeniedException.class, () -> assignments.get(product));
+        assertThrows(AccessDeniedException.class, () -> assignments.history(product));
+        assertThrows(AccessDeniedException.class,
+                () -> transaction.executeWithoutResult(status -> assignments.requireOwner(product)));
+        assertThrows(AccessDeniedException.class, () -> assignments.claim(product, change(1, Reason.REASSIGNED)));
+        login(bob);
+        assertTrue(assignments.get(product).canClaim());
+        originalRead(alice, true);
+        assertNull(assignments.get(product).ownerId());
+        assertEquals(2, assignments.claim(product, change(1, Reason.REASSIGNED)));
+        assertEquals(alice.subjectId(), assignments.history(product).getLast().previousOwnerId());
+        assertTrue(assignments.get(product).mine());
     }
 
     @Test
