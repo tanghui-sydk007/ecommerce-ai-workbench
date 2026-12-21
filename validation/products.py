@@ -458,6 +458,8 @@ def main():
     env = toolchain.environment()
     jar = ROOT / dev.JAR
     dev.check_jar(jar)
+    # Keep the same readiness allowance as the collaboration and restart suites.
+    expect.set_options(timeout=16000)
     toolchain.check(env, docker=True, runtime_only=True)
     settings = demo.settings()
     users = {key: settings["WORKBENCH_DEMO_" + key] for key in demo.USERS}
