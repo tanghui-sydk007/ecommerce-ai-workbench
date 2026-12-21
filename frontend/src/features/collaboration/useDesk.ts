@@ -98,7 +98,7 @@ export function useDesk() {
 
   // Reads may supersede reads. A pending write must settle before another request.
   async function request<T>(path: string, accept: (data: T) => void, body?: object,
-                            read?: (response: Response) => Promise<T>): Promise<boolean> {
+                            readFile?: (response: Response) => Promise<T>): Promise<boolean> {
     if (!enabled || !credential || writing || (body && busy.value)) return false
     latest?.abort()
     const controller = latest = new AbortController()
@@ -120,11 +120,9 @@ export function useDesk() {
         signOut('临时口令无效或已过期，请重新输入。')
         return false
       }
-      if (read && response.status === 409) {
-        notice.value = '文件依据或稿件版本已变化，请核对当前稿件和交付记录。'
-        await reload()
-        return false
-      }
+      // A denied or expired file does not invalidate the session. ContentDesk rechecks the
+      // listing after each download attempt. Its ordinary read still clears the view on denial.
+      if (readFile && [403, 409].includes(response.status)) return false
       if (body && [400, 403, 409].includes(response.status)) {
         notice.value = response.status === 403 ? '办理权限已变更，请核对当前授权。'
           : response.status === 409 ? '事项已变更或有调用待核实，请核对最新记录。' : '本次操作未保存，请检查输入。'
@@ -137,7 +135,7 @@ export function useDesk() {
         return false
       }
       if (!response.ok) throw new Error()
-      const result: T = read ? await read(response) : await response.json()
+      const result: T = readFile ? await readFile(response) : await response.json()
       if (latest !== controller) return false
       accept(result)
       return true

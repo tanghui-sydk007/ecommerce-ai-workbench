@@ -114,6 +114,49 @@ it('转交必须确认，重复点击只提交一次，接手前只读且不提�
   expect(find('textarea')).toBeNull()
 })
 
+it.each([403, 409])('文件返回 %i 后只重查稿件，保留获权店铺未保存内容，读取也被拒时清空', async status => {
+  const report = { ruleVersion: 'test', blocked: false, lines: [] }
+  const file = { id: 'test-file', draftVersion: 1, name: 'JP.txt', at, actorId: 'author',
+    affectedFields: [], readers: [], report }
+  const page = (mapping: string, available = false) => Response.json({
+    mapping, version: 3, draftVersion: 1, runs: [], report, savedReport: report, confirmed: true,
+    listings: ['L-US', 'L-JP'].map(mapping => ({ mapping, sku: 'CABLE-01', variant: 'B' })),
+    draft: { title: mapping + ' 已保存', feature: '', spec: '', condition: '' },
+    deliveries: mapping === 'L-JP' ? [{ ...file, available }] : [],
+  })
+  async function select(mapping: string) {
+    api.mockResolvedValueOnce(page(mapping, true))
+    const target = find<HTMLSelectElement>('[aria-label="文案店铺"]')
+    target.value = mapping
+    target.dispatchEvent(new Event('change'))
+    await settle()
+  }
+
+  history.replaceState(null, '', '/?demo=1#/goods/US-103?panel=content')
+  sessionStorage.setItem('workbench.collaboration', code)
+  api.mockResolvedValueOnce(response()).mockResolvedValueOnce(page('L-US'))
+  mount()
+  await settle()
+  await edit('美店未保存标题')
+  await select('L-JP')
+  api.mockResolvedValueOnce(new Response(null, { status })).mockResolvedValueOnce(page('L-JP'))
+  click('下载文件')
+  await settle()
+  expect(api.mock.calls.slice(-2).map(([path]) => path)).toEqual([
+    '/api/demo/tasks/US-103/copies/L-JP/files/test-file', '/api/demo/tasks/US-103/copies?mapping=L-JP',
+  ])
+  expect(find<HTMLTextAreaElement>('textarea').value).toBe('L-JP 已保存')
+  expect(button('下载文件')).toBeUndefined()
+  await select('L-US')
+  expect(find<HTMLTextAreaElement>('textarea').value).toBe('美店未保存标题')
+  await select('L-JP')
+  api.mockResolvedValueOnce(new Response(null, { status })).mockResolvedValueOnce(new Response(null, { status: 403 }))
+  click('下载文件')
+  await settle()
+  expect(find('textarea, .deliveries')).toBeNull()
+  expect(sessionStorage.getItem('workbench.collaboration')).toBeNull()
+})
+
 it('认领遇到冲突只回读，再次失权后移除原文、搜索结果和计数', async () => {
   task = { ...task, canClaim: true, owner: null, recipient: null }
   await login()
