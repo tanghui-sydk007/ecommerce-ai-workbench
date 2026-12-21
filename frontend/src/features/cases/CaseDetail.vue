@@ -1,0 +1,142 @@
+<script setup lang="ts">
+import { computed, ref } from 'vue'
+import { ArrowLeft, Paperclip } from '@element-plus/icons-vue'
+import { communication, labels, reasons, when, type Detail, type Kind, type Assignment } from './cases'
+
+const props = defineProps<{ data: Detail, staff: Record<string, string>, busy: boolean, back: string }>()
+const emit = defineEmits<{
+  write: [kind: Kind, draft?: string]
+  assign: [operation: Assignment, reason: string]
+  download: [type: 'attachment' | 'export']
+}>()
+const state = computed(() => communication(props.data.history, props.data.item.ended))
+const reply = ref(state.value.draft || props.data.advice.publicText || '')
+const reason = ref('HANDOFF')
+const has = (kind: Kind) => props.data.history.some(event => event.kind === kind)
+const canDraft = computed(() => props.data.item.mine && !props.data.item.ended && props.data.advice.publicText)
+const variants = computed(() => {
+  const core = props.data.advice.publicText
+  return core ? ['', 'ご連絡ありがとうございます。', 'お問い合わせありがとうございます。'].flatMap(start =>
+    ['', 'よろしくお願いいたします。', 'ご確認をお願いいたします。'].map(end => start + core + end)) : []
+})
+const policyClock = { ORDER: '下单', APPLICATION: '申请', UNKNOWN: '事件待补' }
+</script>
+
+<template>
+  <div class="case-detail">
+    <a class="case-back" :href="back"><ArrowLeft />工单列表</a>
+    <div class="case-heading">
+      <h2>{{ data.item.ticket }} · {{ data.intake?.intent ?? '待人工核对' }}</h2>
+      <button v-if="data.item.canClaim" class="primary" :disabled="busy"
+              @click="emit('assign', 'CLAIM', 'REASSIGNED')">认领原工单</button>
+      <strong v-else>{{ data.item.owner ? staff[data.item.owner] : '待分派' }}</strong>
+    </div>
+    <p class="case-muted">{{ data.source }} · 订单 {{ data.item.order || '待关联' }} · 行 {{ data.line || '待核' }}
+      · {{ data.zone }} · {{ data.deadlineRef }}</p>
+    <div class="case-status">
+      <span>拟答 · {{ state.draftStatus }}</span>
+      <span>{{ state.receipt }}</span>
+      <span>{{ state.result }}</span>
+    </div>
+    <section class="case-next">
+      <h3>内部建议</h3>
+      <p>{{ data.item.ended ? '原工单沟通已结束，页面问题仍需独立核实。' : data.advice.next }}</p>
+      <p>截止 {{ when(data.item.due) }} · {{ data.item.ended ? '提醒已停止' : '当前提醒' }}
+        <template v-if="data.correctionReason"> · 原提醒 {{ when(data.originalDue) }} 已撤销，{{ data.correctionReason }}</template>
+      </p>
+      <button v-if="data.item.mine && !data.correctionReason && !data.item.ended"
+              :disabled="busy" @click="emit('write', 'DEADLINE')">同步原工单改期</button>
+    </section>
+    <section>
+      <div class="case-heading">
+        <h3>来信与证据</h3>
+        <small v-if="data.intake">{{ data.intake.language }} · 本地固定响应 {{ data.intake.model }}</small>
+      </div>
+      <p v-for="m in data.mail" :key="m.message + '-' + m.revision" class="case-mail">
+        <small>{{ m.message }} · v{{ m.revision }} · {{ when(m.received) }}</small>
+        <span lang="ja">{{ m.excerpt }}</span>
+      </p>
+      <div class="case-actions">
+        <button v-if="data.canDownload" :disabled="busy" @click="emit('download','attachment')">
+          <Paperclip />{{ data.attachment }}
+        </button>
+        <span v-else-if="data.attachment">{{ data.attachment }}</span>
+        <button v-if="data.canExport" :disabled="busy" @click="emit('download','export')">导出本单来信</button>
+      </div>
+      <dl>
+        <dt>买家陈述</dt><dd>{{ data.intake?.product || '待人工核对' }} · 桌板 {{ data.intake?.measurement ?? '厚度待核' }}</dd>
+        <dt>实物依据</dt>
+        <dd v-if="data.label">{{ data.label.edition }} 款 · {{ data.label.lot }} · {{ data.label.proof.reference }}</dd>
+        <dd v-else>实物款式待核
+          <button v-if="data.item.mine && data.line && !data.item.edition" :disabled="busy"
+                  @click="emit('write','LABEL')">核对本单补充标签</button>
+        </dd>
+        <dt>已审事实</dt>
+        <dd v-if="!data.advice.citations.length">暂无可引用的答复依据</dd>
+        <dd v-for="fact in data.advice.citations" :key="fact.decision">
+          厚度 {{ fact.value }} {{ fact.unit }} · 对外答复 v{{ fact.version }} · 证据 #{{ fact.evidenceRevision }}
+        </dd>
+        <template v-if="data.advice.page">
+          <dt>当前展示</dt><dd>{{ data.advice.page.mapping }} · {{ data.advice.page.position }}
+            图片 {{ data.advice.page.image }}，正文 {{ data.advice.page.body }} · {{ when(data.advice.page.observed) }}</dd>
+          <dt>推测与反证</dt><dd>图片可能误导，正文与图片相矛盾。缺购买时页面，无法确定买家当时所见。</dd>
+        </template>
+      </dl>
+    </section>
+    <section class="case-policy">
+      <h3>政策依据 · 日本站</h3>
+      <p v-for="policy in data.policies" :key="policy.name">
+        <strong>{{ policy.name }}</strong> · {{ policyClock[policy.event] }}
+        <template v-if="policy.rule && policy.at">
+          {{ when(policy.at) }} → {{ policy.rule.market }} {{ policy.rule.version }}
+          <small>{{ policy.rule.basis }} · {{ when(policy.rule.from) }} 起
+            {{ policy.rule.until ? '至 ' + when(policy.rule.until) + ' 前' : '，未设结束' }}</small>
+        </template>
+        <template v-else> · 暂不适用任何版本，转人工查证</template>
+      </p>
+    </section>
+    <section class="case-reply">
+      <h3>对外拟答 · 日语</h3>
+      <template v-if="canDraft">
+        <label>改写问候与落款，保留已核正文
+          <textarea v-model="reply" lang="ja" rows="3" maxlength="800" />
+        </label>
+        <div class="case-actions">
+          <button @click="reply = 'ご連絡ありがとうございます。' + data.advice.publicText">添加问候</button>
+          <button @click="reply = data.advice.publicText + 'よろしくお願いいたします。'">添加落款</button>
+          <button @click="reply = data.advice.publicText || ''">恢复正文</button>
+        </div>
+        <p v-if="!variants.includes(reply)" role="alert">请恢复已核正文并使用可选问候或落款，避免夹带内部意见和未经核准的承诺。</p>
+        <div class="case-actions">
+          <button class="primary" :disabled="busy || !variants.includes(reply)" @click="emit('write','DRAFT',reply)">保存拟答</button>
+          <button :disabled="busy || !variants.includes(reply)" @click="emit('write','ADOPT',reply)">采纳拟答</button>
+          <button v-if="state.draftStatus === '已保存'" :disabled="busy" @click="emit('write','DISCARD')">放弃拟答</button>
+        </div>
+      </template>
+      <p v-else lang="ja">{{ state.draft || data.advice.publicText || '待核实后再拟答' }}</p>
+      <p>采纳只保存稿件。原渠道的发送记录与处理结果分别核实，发送记录不证明原文一致。</p>
+      <div v-if="data.item.mine" class="case-actions">
+        <button v-if="!has('RECEIPT')" :disabled="busy" @click="emit('write','RECEIPT')">核对发送凭据</button>
+        <button v-if="!data.item.ended" :disabled="busy" @click="emit('write','END')">核对沟通结束记录</button>
+      </div>
+    </section>
+    <section>
+      <h3>处理与交接记录</h3>
+      <div v-if="data.item.mine" class="case-actions">
+        <select v-model="reason" aria-label="交接原因">
+          <option v-for="key in ['HANDOFF','ABSENCE','CORRECTION','MISSING_PROOF']" :key="key" :value="key">{{ reasons[key] }}</option>
+        </select>
+        <button v-if="data.canTransfer" :disabled="busy" @click="emit('assign','TRANSFER',reason)">转交获权同事</button>
+        <button :disabled="busy" @click="emit('assign','RELEASE',reason)">退回待认领</button>
+      </div>
+      <p v-for="a in data.handoffs" :key="'a'+a.revision">
+        <small>{{ when(a.at) }}</small> {{ staff[a.actorId] }} · {{ labels[a.operation] }} → {{ a.ownerId ? staff[a.ownerId] : '待认领' }} · {{ reasons[a.reason] }}
+      </p>
+      <p v-for="e in data.history" :key="e.revision">
+        <small>{{ when(e.at) }}</small> {{ staff[e.actor] }} · {{ labels[e.kind] }} {{ e.ref }}
+        <span v-if="e.observed"> · 来源时间 {{ when(e.observed) }}</span>
+        <span v-if="e.stale"> · 依据已变，旧稿暂停引用</span>
+      </p>
+    </section>
+  </div>
+</template>

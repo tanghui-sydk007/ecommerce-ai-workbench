@@ -7,6 +7,7 @@ import type { Directory, Question, Result as Answer } from './features/advice/ad
 import ContentDesk from './features/content/ContentDesk.vue'
 import CopyTrace from './features/content/CopyTrace.vue'
 import type { Change as CopyChange, State as CopyState } from './features/content/content'
+import CaseDesk from './features/cases/CaseDesk.vue'
 import DemoLogin from './features/collaboration/DemoLogin.vue'
 import TaskCollaboration from './features/collaboration/TaskCollaboration.vue'
 import { useDesk } from './features/collaboration/useDesk'
@@ -31,7 +32,7 @@ function preference<T extends string>(key: string, options: readonly T[], fallba
   } catch { return fallback }
 }
 
-const { enabled: shared, desk, busy, notice, signIn, signOut, reload, submit, resource, downloadFile } = useDesk()
+const { enabled: shared, desk, busy, notice, signIn, signOut, reload, submit, resource, downloadFile, caseResource, caseFile } = useDesk()
 const actor = ref(preference('actor', Object.keys(people) as Actor[], 'op'))
 const member = computed(() => desk.value?.actor ?? actor.value)
 const merchant = computed(() => desk.value?.merchant ?? '海岬家居')
@@ -53,6 +54,7 @@ const queue = computed(() => {
   const items = route.value.mine ? mine.value : scoped.value
   return reverse.value ? items.slice().reverse() : items
 })
+const casePanel = computed(() => shared && route.value.target?.workspace === 'cases' && route.value.panel === 'contacts')
 const current = computed(() => {
   const target = route.value.target
   if (target) return visible.value.find(t => t.workspace === target.workspace && t.id === target.id)
@@ -159,7 +161,8 @@ onUnmounted(() => {
       <a href="#/inbox" class="logo"><img src="./mark.svg?no-inline" alt="" width="32" height="32" />AI 运营工作台</a>
       <div class="context">
         <span class="merchant"><ShopIcon />{{ merchant }}<ArrowRight /></span>
-        <span v-if="product && route.panel">商品事项 · {{ product.id }}</span>
+        <span v-if="casePanel">问题处理 · 客服待办</span>
+        <span v-else-if="product && route.panel">商品事项 · {{ product.id }}</span>
         <span v-else-if="desk && granted.length">{{ granted.map(s => shops[s]).join('、') }}</span>
         <label v-else-if="markets.length" class="choice">
           {{ shops[market] }}<ArrowDown v-if="markets.length > 1" />
@@ -211,11 +214,15 @@ onUnmounted(() => {
           <dt>真实身份源</dt><dd>未接入</dd>
           <dt>AI 模型及店铺渠道</dt><dd>未接入</dd>
         </dl>
+        <a v-if="desk" class="imports-link" href="#/cases/japan?panel=contacts&from=cases">客服岗位与待办<ArrowRight /></a>
         <p v-if="desk">固定响应仅用于流程演示。请在事项详情选择本次运行方式。草稿仅内部保存。</p>
         <p v-else>演示身份只影响本页样例。正式店铺权限由服务端核验。</p>
         <a class="primary" href="#/health"><Monitor />检查服务状态</a>
       </section>
     </main>
+
+    <CaseDesk v-else-if="desk && casePanel && route.target" :session="desk" :busy="busy"
+              :target="route.target.id" :origin="page" :load="caseResource" :download="caseFile" />
 
     <main v-else-if="!markets.length" class="empty">
       <Lock /><h1>当前身份没有业务权限</h1>
@@ -256,6 +263,10 @@ onUnmounted(() => {
         </div>
         <a v-if="page === 'goods' && importsLink" class="imports-link" :href="importsLink">
           <Document />导入与核对<ArrowRight />
+        </a>
+        <a v-if="desk && (page === 'inbox' || page === 'cases')" class="imports-link"
+           :href="'#/cases/japan?panel=contacts&from=' + page">
+          <ChatLineRound />日店客服待办<ArrowRight />
         </a>
         <div class="items">
           <a v-for="task in queue" :key="task.id" class="task" :href="recordLink(task, route)"

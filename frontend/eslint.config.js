@@ -4,6 +4,7 @@ import pluginVue from 'eslint-plugin-vue'
 // App.vue composes the features. Only the shell chooses between preview and server data.
 const shared = {
   desk: [],
+  cases: [],
   collaboration: ['desk/model'],
   facts: ['desk/model'],
   health: [],

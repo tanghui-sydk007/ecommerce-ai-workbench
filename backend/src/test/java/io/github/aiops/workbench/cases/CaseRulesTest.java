@@ -54,6 +54,13 @@ class CaseRulesTest {
     }
 
     @Test
+    void blankKeysAreUnknownEvenWithoutAnAdapter() {
+        var counts = CaseRules.count(List.of(new Scope("shop", "001", " ", "B", 3),
+                new Scope("shop", "1", "　", " ", 1), new Scope("shop", " ", "", null, 1)));
+        assertEquals(new CaseRules.Counts(5, 2, 1, 1, 1, 0, 3), counts);
+    }
+
+    @Test
     void publicRewriteCannotAppendPrivateAdviceOrPromises() {
         String core = "天板の厚さをご確認ください。";
         assertTrue(CaseRules.publishable("お問い合わせありがとうございます。" + core, core));

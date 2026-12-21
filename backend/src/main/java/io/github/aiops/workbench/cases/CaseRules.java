@@ -19,15 +19,15 @@ final class CaseRules {
         int messages = 0, unlinked = 0, unknown = 0;
         for (var row : rows) {
             messages += row.messages();
-            if (row.buyer() == null) unknown++;
+            if (row.buyer() == null || row.buyer().isBlank()) unknown++;
             else buyers.add(new Key(row.source(), row.buyer()));
-            if (row.order() == null) {
+            if (row.order() == null || row.order().isBlank()) {
                 unlinked++;
                 continue;
             }
             var key = new Key(row.source(), row.order());
             orders.add(key);
-            if (row.edition() == null) pending.add(key);
+            if (row.edition() == null || row.edition().isBlank()) pending.add(key);
             else verified.add(key);
             if ("B".equals(row.edition())) b.add(key);
         }
