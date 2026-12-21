@@ -16,7 +16,7 @@ export interface Item {
 
 export interface Inbox {
   staff: Record<string, string>
-  maintainer: boolean
+  needsStaff: boolean
   queue: {
     counts: null | { messages: number, orders: number, verifiedB: number, pending: number,
       unlinked: number, buyers: number, unknownBuyer: number }
@@ -61,9 +61,11 @@ export interface Detail {
     page: null | { mapping: string, position: string, image: string, body: string, observed: string }
   }
   history: Activity[]
+  missingAtHandoff: Record<number, string>
   handoffs: { revision: number, operation: Assignment | 'INITIALIZE', reason: string,
     at: string, actorId: string, ownerId: string | null }[]
   attachment: string | null
+  receiptAvailable: boolean
   canDownload: boolean
   canExport: boolean
   conflict: boolean

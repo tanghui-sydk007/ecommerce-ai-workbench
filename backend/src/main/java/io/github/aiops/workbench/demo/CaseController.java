@@ -21,7 +21,7 @@ import org.springframework.web.bind.annotation.*;
 @RequestMapping("/api/demo/cases")
 @Transactional
 class CaseController {
-    record Inbox(CaseDesk.Queue queue, Map<UUID, String> staff, boolean maintainer) {}
+    record Inbox(CaseDesk.Queue queue, Map<UUID, String> staff, boolean needsStaff) {}
     record Sync() {}
 
     private final CaseDesk desk;
@@ -40,7 +40,7 @@ class CaseController {
 
     private Inbox inbox(Identity user, CaseDesk.Queue queue) {
         return new Inbox(queue, queue.counts() == null ? Map.of() : DemoAccounts.STAFF,
-                DemoAccounts.OP.equals(user.subjectId()));
+                DemoAccounts.OP.equals(user.subjectId()) && feed.needsStaff());
     }
 
     @GetMapping

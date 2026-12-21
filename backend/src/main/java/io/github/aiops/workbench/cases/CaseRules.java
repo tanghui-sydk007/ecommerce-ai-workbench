@@ -5,7 +5,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.regex.Pattern;
 
-final class CaseRules {
+public final class CaseRules {
     private CaseRules() {}
 
     record Scope(String source, String order, String buyer, String edition, int messages) {}

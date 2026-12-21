@@ -61,6 +61,17 @@ class CaseRulesTest {
     }
 
     @Test
+    void onlyCurrentBoardMeasurementsCount() {
+        var first = new CaseFeed.Mail("d", "m", 1, "トレー取付。天板は40 mmです。画像は45 mmまで。", "l", order);
+        var revision = new CaseFeed.Mail("d2", "m", 2, "天板の厚さは3 cmです。画像は45 mmまで。", "l", order);
+        var image = new CaseFeed.Mail("d3", "follow", 1, "画像は45 mmまでです。", "l", order);
+        assertEquals("40 mm", CaseIntake.extract(List.of(first, image), true, true).measurement());
+        assertEquals("30 mm", CaseIntake.extract(List.of(revision, first, image), true, true).measurement());
+        assertNull(CaseIntake.extract(List.of(image), true, true).measurement());
+        assertNull(CaseIntake.extract(List.of(first), false, true).measurement());
+    }
+
+    @Test
     void publicRewriteCannotAppendPrivateAdviceOrPromises() {
         String core = "天板の厚さをご確認ください。";
         assertTrue(CaseRules.publishable("お問い合わせありがとうございます。" + core, core));

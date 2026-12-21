@@ -33,6 +33,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--baseline", action="store_true")
     parser.add_argument("--chromium")
+    parser.add_argument("--load", action="store_true", help="另测 200 个问题与 1000 个合成内容版本下的读取")
     args = parser.parse_args()
     env = toolchain.environment()
     jar = ROOT / dev.JAR
@@ -50,6 +51,8 @@ def main():
             check(port, users, project, settings, args.chromium)
         with smoke.running(jar, toolchain.java(env), runtime) as port:
             restart(port, users)
+            if args.load:
+                measure(port, users["EASTOP"], project, settings["SPRING_FLYWAY_PLACEHOLDERS_EAST"])
 
 
 J1, J2 = str(UUID(int=0x101)), str(UUID(int=0x102))
@@ -139,8 +142,10 @@ def click(page, title):
     with page.expect_response(lambda r: "/api/demo/cases/" in r.url and r.request.method == "POST") as result:
         button(page, title).click()
     assert result.value.ok, (title, result.value.status)
+    sent = result.value.request.post_data_json
     expect(page.locator(".case-detail h2")).to_be_visible()
     expect(button(page, "刷新")).to_be_enabled()
+    return sent
 
 
 def screenshot(page, name):
@@ -176,7 +181,9 @@ def initial(browser, port, cs, op, west):
     button(first, "添加问候").click()
     click(first, "保存拟答")
     expect(first.locator(".case-status")).to_contain_text("已保存")
-    click(first, "采纳拟答")
+    adopted = click(first, "采纳拟答")
+    assert len(query(port, cs, J1, adopted)["history"]) == 2
+    query(port, cs, J1, adopted | {"kind": "DRAFT"}, 409)
     expect(first.locator(".case-status")).to_contain_text("已采纳")
     expect(first.locator(".case-status")).to_contain_text("发送未核实")
     click(first, "同步原工单改期")
@@ -196,6 +203,8 @@ def initial(browser, port, cs, op, west):
     click(second, "保存拟答")
     expect(second.locator(".case-status")).to_contain_text("已保存")
     screenshot(second, "pending")
+    second.locator(".case-reply").scroll_into_view_if_needed()
+    second.screenshot(path=OUT / "draft.png", animations="disabled")
     return first, second
 
 
@@ -205,7 +214,7 @@ def handoffs(browser, port, cs, op, project, tenant, first, second):
     private(port, op, J2)
     assert query(port, op)["queue"]["counts"] is None
     button(second, "刷新").click()
-    expect(second.locator(".case-desk")).to_contain_text("补充客服岗位配置")
+    expect(second.locator(".case-desk")).to_contain_text("核对岗位授权")
     expect(second.locator(".case-detail, .case-counts, .case-mail")).to_have_count(0)
     second.reload()
     expect(second.locator(".case-desk")).not_to_contain_text("JP-J2")
@@ -214,10 +223,13 @@ def handoffs(browser, port, cs, op, project, tenant, first, second):
     open_row(replacement, "JP-J2")
     expect(replacement.locator(".case-detail")).to_contain_text("仅追问")
     start = perf_counter()
-    click(replacement, "认领原工单")
+    claimed = click(replacement, "认领原工单")
     expect(replacement.locator(".case-detail")).to_contain_text("接替原负责人")
     print(f"从点击认领到新经办人回读原记录 {(perf_counter()-start)*1000:.0f} ms。", flush=True)
+    query(port, cs, J2 + "/assign/CLAIM", claimed)
+    query(port, cs, J2 + "/assign/CLAIM", claimed | {"reason": "ABSENCE"}, 409)
     reopened = query(port, cs, J2)
+    assert len(reopened["handoffs"]) == 2
     assert reopened["item"]["mine"] and not reopened["attachment"]
     assert "ラベル" in reopened["history"][0]["draft"]
     query(port, cs, J2 + "/attachment", expected=403)
@@ -225,6 +237,7 @@ def handoffs(browser, port, cs, op, project, tenant, first, second):
     click(replacement, "核对本单补充标签")
     expect(replacement.locator(".case-detail")).to_contain_text("实物标签/J2-1")
     result = query(port, cs, J2)
+    assert result["missingAtHandoff"]["2"] == "补实物款式与批次标签"
     assert result["advice"]["citations"] and "範囲外" in result["advice"]["publicText"]
     assert result["history"][0]["stale"] and result["history"][0]["draft"] is None
     assert query(port, cs)["queue"]["counts"]["verifiedB"] == 2
@@ -236,6 +249,14 @@ def handoffs(browser, port, cs, op, project, tenant, first, second):
     assert not query(port, cs, J1)["item"]["ended"]
     print("补证后已核 B 两单。仅第二单补证前追问标签，多余追问 0。第二单沟通结束，发送仍未核实。", flush=True)
 
+    provision(project, tenant, CS, f"""
+        DELETE FROM object_access WHERE store_id='{SHOP}' AND workspace='CASE' AND object_id='{J2}'
+            AND field_name='ORIGINAL' AND operation='READ';
+    """)
+    private(port, cs, J2)
+    limited = query(port, cs)["queue"]
+    assert limited["counts"]["orders"] == 1 and limited["counts"]["messages"] == 3
+    assert [item["id"] for item in limited["items"]] == [J1]
     revoke(project, tenant, CS)
     revoke(project, tenant, OP)
     for user in (cs, op):
@@ -247,9 +268,13 @@ def handoffs(browser, port, cs, op, project, tenant, first, second):
         button(page, "刷新").click()
         expect(page.locator(".case-desk")).to_contain_text("岗位")
         assert "JP-J" not in page.locator("body").inner_text()
+    expect(second.locator(".case-desk")).to_contain_text("补充客服岗位配置")
+    query(port, cs, J2 + "/assign/CLAIM", claimed, 403)
+    assert query(port, op)["needsStaff"] and not query(port, cs)["needsStaff"]
     screenshot(second, "unassigned")
     grant(project, tenant, OP, J1)
     grant(project, tenant, OP, J2)
+    assert not query(port, op)["needsStaff"]
     restored = login(browser, port, op)
     open_inbox(restored)
     open_row(restored, "JP-J1")
@@ -262,6 +287,36 @@ def handoffs(browser, port, cs, op, project, tenant, first, second):
     click(restored, "核对沟通结束记录")
     expect(restored.locator(".case-status")).to_contain_text("沟通已结束")
     screenshot(restored, "result")
+    grant(project, tenant, CS, J1)
+    button(restored, "刷新").click()
+    button(restored, "转交获权同事").wait_for()
+    click(restored, "转交获权同事")
+    assert query(port, cs, J1)["item"]["mine"]
+    delegated = login(browser, port, cs)
+    open_inbox(delegated)
+    open_row(delegated, "JP-J1")
+    delegated.get_by_label("交接原因").select_option("ABSENCE")
+    click(delegated, "退回待认领")
+    assert query(port, op, J1)["item"]["canClaim"]
+    claim = dict(requestKey=str(uuid4()), expectedRevision=4, reason="REASSIGNED")
+
+    def compete(user):
+        try:
+            query(port, user, J1 + "/assign/CLAIM", claim)
+            return True
+        except RuntimeError as error:
+            if "实际 HTTP 409" not in str(error):
+                raise
+            return False
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sum(pool.map(compete, [cs, op])) == 1
+    winner = query(port, cs, J1)
+    assert winner["assignment"] == 5 and winner["handoffs"][3]["reason"] == "ABSENCE"
+    if winner["item"]["mine"]:
+        query(port, cs, J1 + "/assign/TRANSFER", dict(requestKey=str(uuid4()), expectedRevision=5, reason="HANDOFF"))
+    revoke(project, tenant, CS)
+    print("显式转交、退回及两会话并发认领，只有一次认领生效。", flush=True)
     print("撤权与无人接手均回读零详情、原文、附件及统计。补权复用同一任务，改期、采纳和历史保留。", flush=True)
 
 
@@ -283,9 +338,52 @@ def restart(port, users):
     details = [query(port, op, key) for key in (J1, J2)]
     assert all(d["item"]["ended"] for d in details)
     assert [[e["kind"] for e in d["history"]].count("RECEIPT") for d in details] == [1, 0]
-    assert details[0]["item"]["mine"] and details[0]["assignment"] == 2
+    assert details[0]["item"]["mine"] and details[0]["assignment"] in (5, 6)
     assert details[0]["item"]["due"] != details[0]["originalDue"]
     print("重启后两单结果与独立发送状态、期限、经办人回读一致。", flush=True)
+
+
+def measure(port, op, project, tenant):
+    # Populate only the disposable database. 198 extra inbox rows plus the original two.
+    result = provision(project, tenant, OP, f"""
+        CREATE TEMP TABLE extra ON COMMIT DROP AS
+            SELECT gen_random_uuid() AS id, i::text AS ref FROM generate_series(1,198) i;
+        INSERT INTO object_access(merchant_id,subject_id,store_id,workspace,object_id,field_name,operation)
+            SELECT '{tenant}','{OP}','{SHOP}','CASE',id,f,op FROM extra CROSS JOIN
+            (VALUES ('SUMMARY','READ'),('SUMMARY','EDIT'),('ORIGINAL','READ')) grants(f,op);
+        INSERT INTO assignment(merchant_id,store_id,workspace,object_id,due_at,requires_original)
+            SELECT '{tenant}','{SHOP}','CASE',id,now(),true FROM extra;
+        INSERT INTO assignment_event(merchant_id,store_id,workspace,object_id,revision,actor_id,operation,reason,request_key)
+            SELECT '{tenant}','{SHOP}','CASE',id,1,'{OP}','INITIALIZE','MISSING_PROOF',gen_random_uuid() FROM extra;
+        INSERT INTO case_contact(merchant_id,store_id,object_id,source,ticket_key,order_key,messages,revision)
+            SELECT '{tenant}','{SHOP}',id,'负载',ref,ref,1,1 FROM extra;
+        INSERT INTO case_order_ref(merchant_id,store_id,object_id,ticket,order_ref,source_zone,due_at,deadline_ref)
+            SELECT '{tenant}','{SHOP}',id,'load-'||ref,ref,'Asia/Tokyo',now(),ref FROM extra;
+        INSERT INTO case_message_owner(merchant_id,store_id,object_id,source,external_message)
+            SELECT '{tenant}','{SHOP}',id,'负载',ref FROM extra;
+        INSERT INTO case_message(merchant_id,store_id,object_id,source,external_message,source_rev,excerpt,
+                digest,received_at)
+            SELECT '{tenant}','{SHOP}',id,'负载',ref,1,'合成摘要',ref,now() FROM extra;
+        INSERT INTO copy_action(merchant_id,store_id,workspace,object_id,mapping,version,id,actor_id,request_id,
+                parameter_digest,operation,draft_version,draft,report,created_at)
+            SELECT '{tenant}','{UUID(int=3)}','PRODUCT','{UUID(int=5)}','L-JP',i,gen_random_uuid(),'{OP}',
+                gen_random_uuid(),sha256(convert_to(i::text,'UTF8')),'SAVE',i,
+                jsonb_build_object('title','合成版本'||i,'feature','合成','spec','测试','condition','合成'),
+                jsonb_build_object('blocked',true,'lines','[]'::jsonb,'ruleVersion','load'),now()
+                FROM generate_series(1,1000) i;
+    """)
+    assert "INSERT 0 1000" in result.stdout
+    for path in ("", J1):
+        for _ in range(3):
+            body = query(port, op, path)
+        assert body["item"]["id"] == J1 if path else len(body["queue"]["items"]) == 200
+        elapsed = []
+        for _ in range(30):
+            start = perf_counter()
+            query(port, op, path)
+            elapsed.append((perf_counter() - start) * 1000)
+        print(f"200 问题、1000 内容版本，{'详情' if path else '列表'} HTTP 30 次，"
+              f"P95 {sorted(elapsed)[28]:.1f} ms，最慢 {max(elapsed):.1f} ms。", flush=True)
 
 
 if __name__ == "__main__":

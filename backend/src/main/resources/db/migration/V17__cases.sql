@@ -32,12 +32,23 @@ CREATE TABLE case_delivery (
 CREATE UNIQUE INDEX case_delivery_once ON case_delivery (merchant_id, store_id, source, delivery)
     WHERE disposition <> 'CONFLICT';
 
+-- A later revision must still belong to the original contact, even if the actor cannot see it.
+CREATE TABLE case_message_owner (
+    merchant_id uuid NOT NULL, store_id uuid NOT NULL, object_id uuid NOT NULL, source text NOT NULL,
+    external_message text NOT NULL,
+    PRIMARY KEY (merchant_id, store_id, source, external_message),
+    UNIQUE (merchant_id, store_id, object_id, source, external_message),
+    FOREIGN KEY (merchant_id, store_id, object_id, source) REFERENCES case_contact (merchant_id, store_id, object_id, source)
+);
+
 CREATE TABLE case_message (
     merchant_id uuid NOT NULL, store_id uuid NOT NULL, object_id uuid NOT NULL, source text NOT NULL,
     external_message text NOT NULL, source_rev int NOT NULL CHECK (source_rev > 0),
     excerpt text NOT NULL CHECK (length(excerpt) BETWEEN 1 AND 500), line_ref text,
     digest text NOT NULL, received_at timestamptz NOT NULL, recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     PRIMARY KEY (merchant_id, store_id, source, external_message, source_rev),
+    FOREIGN KEY (merchant_id, store_id, object_id, source, external_message)
+        REFERENCES case_message_owner (merchant_id, store_id, object_id, source, external_message),
     FOREIGN KEY (merchant_id, store_id, object_id, source) REFERENCES case_contact (merchant_id, store_id, object_id, source)
 );
 CREATE INDEX case_timeline ON case_message (merchant_id, store_id, object_id, received_at);
@@ -58,6 +69,16 @@ CREATE TABLE case_activity (
     CHECK ((kind = 'DEADLINE') = (due_at IS NOT NULL))
 );
 
+-- A change of owner freezes the missing item, even if later evidence resolves it.
+CREATE TABLE case_handoff (
+    merchant_id uuid NOT NULL, store_id uuid NOT NULL, object_id uuid NOT NULL,
+    workspace text NOT NULL DEFAULT 'CASE' CHECK (workspace='CASE'),
+    revision bigint NOT NULL, missing text NOT NULL,
+    PRIMARY KEY (merchant_id,store_id,object_id,revision),
+    FOREIGN KEY (merchant_id,store_id,workspace,object_id,revision) REFERENCES assignment_event,
+    FOREIGN KEY (merchant_id,store_id,object_id) REFERENCES case_contact
+);
+
 ALTER TABLE case_contact ENABLE ROW LEVEL SECURITY;
 ALTER TABLE case_contact FORCE ROW LEVEL SECURITY;
 CREATE POLICY case_scope ON case_contact USING (
@@ -70,7 +91,7 @@ DO $$
 DECLARE
     t text;
 BEGIN
-    FOREACH t IN ARRAY ARRAY['case_order_ref','case_delivery','case_message','case_activity'] LOOP
+    FOREACH t IN ARRAY ARRAY['case_order_ref','case_delivery','case_message_owner','case_message','case_activity','case_handoff'] LOOP
         EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
         EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', t);
         -- Assignments marked requires_original enforce both READ grants.
@@ -82,5 +103,5 @@ END;
 $$;
 CREATE POLICY case_actor ON case_activity AS RESTRICTIVE FOR INSERT
     WITH CHECK (actor_id = nullif(current_setting('workbench.subject', true), '')::uuid);
-GRANT SELECT, INSERT ON case_contact, case_order_ref, case_delivery, case_message, case_activity TO "${runtimeRole}";
-GRANT UPDATE (edition, messages, revision) ON case_contact TO "${runtimeRole}";
+GRANT SELECT, INSERT ON case_contact, case_order_ref, case_delivery, case_message_owner, case_message, case_activity, case_handoff TO "${runtimeRole}";
+GRANT UPDATE (buyer_key, edition, messages, revision) ON case_contact TO "${runtimeRole}";

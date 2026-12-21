@@ -4,6 +4,7 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.function.Function;
@@ -43,9 +44,10 @@ public class CaseDesk {
     public record Detail(Item item, String source, String line, String zone, String deadlineRef,
                          Instant originalDue, String originalDeadlineRef, String correctionReason,
                          long version, long assignment, boolean canTransfer, List<Assignments.Event> handoffs,
+                         Map<Long, String> missingAtHandoff,
                          List<Mail> mail, Label label, List<Match> policies, CaseIntake.Result intake,
                          CaseAdvice.Finding advice, List<Activity> history, String attachment,
-                         boolean canDownload, boolean canExport, boolean canModel, boolean conflict) {}
+                         boolean canDownload, boolean canExport, boolean canModel, boolean conflict, boolean receiptAvailable) {}
 
     private final CaseStore store;
     private final Assignments assignments;
@@ -152,13 +154,19 @@ public class CaseDesk {
         var policies = feed.policies(source.market()).stream().map(p -> lookup(p, source.market(), row)).toList();
         var attachment = authorized(key, Field.ATTACHMENT, Action.READ) ? checked(feed.attachment(key), row) : null;
         var correction = row.deadlineRef().equals(source.initial().proof().reference()) ? null : feed.correction(key);
+        var receipt = feed.receipt(key);
         return new Detail(item(row, task), row.source(), row.lineRef(), row.sourceZone(), row.deadlineRef(),
                 task.dueAt(), source.initial().proof().reference(), correction == null ? null : correction.reason(),
-                row.revision(), task.revision(), assignments.canReceive(key, peer), assignments.history(key),
+                row.revision(), task.revision(), assignments.canReceive(key, peer), assignments.history(key), store.missing(key),
                 mail, label, policies, intake, finding, events, attachment == null ? null : attachment.filename(),
                 attachment != null && authorized(key, Field.ATTACHMENT, Action.EXPORT),
-                authorized(key, Field.ORIGINAL, Action.EXPORT), model, row.conflict());
+                authorized(key, Field.ORIGINAL, Action.EXPORT), model, row.conflict(), valid(receipt, row.ticket()));
     }
+    private static boolean valid(Evidence proof, String ticket) {
+        return proof != null && ticket.equals(proof.ticket()) && proof.observed() != null
+                && proof.reference() != null && !proof.reference().isBlank();
+    }
+
     public Detail change(CaseFeed feed, ObjectKey key, ObjectKey ledger, UUID peer, Command change) {
         assignments.requireOwner(key);
         var actor = access.require(key, Field.ORIGINAL, Action.READ).subjectId();
@@ -198,20 +206,23 @@ public class CaseDesk {
             }
         }
         if (change.kind() != Kind.DRAFT && change.kind() != Kind.ADOPT && change.kind() != Kind.DISCARD
-                && (proof == null || !state.item().ticket().equals(proof.ticket()) || proof.observed() == null
-                || proof.reference() == null || proof.reference().isBlank())) throw new Conflict();
+                && !valid(proof, state.item().ticket())) throw new Conflict();
         store.append(key, actor, change, change.basis(), proof, due, edition);
         return detail(feed, key, ledger, peer);
     }
 
     public void assign(ObjectKey key, UUID peer, Assignments.Operation operation, Assignments.Change change) {
         store.read(key);
-        switch (operation) {
+        long revision = switch (operation) {
             case CLAIM -> assignments.claim(key, change);
             case RELEASE -> assignments.release(key, change);
             case TRANSFER -> assignments.transfer(key, peer, change);
             default -> throw new IllegalArgumentException();
-        }
+        };
+        var row = store.read(key);
+        String missing = row.conflict() ? "核对来源冲突" : row.lineRef() == null ? "核对订单行"
+                : row.edition() == null ? "补实物款式与批次标签" : row.ended() ? "沟通已结束" : "核对原工单结果";
+        store.handoff(key, revision, missing);
     }
 
     private static Attachment checked(Attachment attachment, CaseStore.Row row) {

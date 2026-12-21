@@ -15,7 +15,17 @@ public interface CaseFeed {
     record Deadline(Evidence proof, OffsetDateTime due, String reason) {}
     record Ticket(String source, String ticket, String buyer, String order, String line, String market,
                   OffsetDateTime ordered, OffsetDateTime applied, ZoneId zone, Deadline initial,
-                  UUID assignee, List<Mail> mail, Label initialLabel) {}
+                  UUID assignee, List<Mail> mail, Label initialLabel) {
+        public Ticket {
+            if (ticket == null || ticket.isBlank() || source == null || source.isBlank()) throw new IllegalArgumentException();
+            if (order != null && order.isBlank()) order = null;
+            mail = List.copyOf(mail);
+            String candidate = line;
+            if (order == null || line == null || line.isBlank() || mail.stream().anyMatch(m -> !candidate.equals(m.line()))) {
+                line = null;
+            }
+        }
+    }
     record Observation(String mapping, String position, String image, String body, OffsetDateTime observed) {}
     record Provision(String name, List<Policy.Rule> revisions) {}
     record Attachment(String ticket, String filename, String text) {}

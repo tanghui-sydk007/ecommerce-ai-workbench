@@ -20,7 +20,7 @@ import org.springframework.stereotype.Component;
 
 @Lazy
 @Component
-class CaseAdvice {
+public class CaseAdvice {
     public record Citation(UUID decision, long version, long evidenceRevision, String value, String unit) {}
     public record Finding(String next, String publicText, List<Citation> citations, String basis,
                           CaseFeed.Observation page) {}

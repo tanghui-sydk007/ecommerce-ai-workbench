@@ -116,7 +116,8 @@ const policyClock = { ORDER: '下单', APPLICATION: '申请', UNKNOWN: '事件�
       <p v-else lang="ja">{{ state.draft || data.advice.publicText || '待核实后再拟答' }}</p>
       <p>采纳只保存稿件。原渠道的发送记录与处理结果分别核实，发送记录不证明原文一致。</p>
       <div v-if="data.item.mine" class="case-actions">
-        <button v-if="!has('RECEIPT')" :disabled="busy" @click="emit('write','RECEIPT')">核对发送凭据</button>
+        <span v-if="!data.receiptAvailable && !has('RECEIPT')">原工单暂缺发送凭据，发送仍待核实。</span>
+        <button v-else-if="!has('RECEIPT')" :disabled="busy" @click="emit('write','RECEIPT')">核对发送凭据</button>
         <button v-if="!data.item.ended" :disabled="busy" @click="emit('write','END')">核对沟通结束记录</button>
       </div>
     </section>
@@ -131,6 +132,7 @@ const policyClock = { ORDER: '下单', APPLICATION: '申请', UNKNOWN: '事件�
       </div>
       <p v-for="a in data.handoffs" :key="'a'+a.revision">
         <small>{{ when(a.at) }}</small> {{ staff[a.actorId] }} · {{ labels[a.operation] }} → {{ a.ownerId ? staff[a.ownerId] : '待认领' }} · {{ reasons[a.reason] }}
+        <span v-if="data.missingAtHandoff[a.revision]"> · 当时进度 {{ data.missingAtHandoff[a.revision] }}</span>
       </p>
       <p v-for="e in data.history" :key="e.revision">
         <small>{{ when(e.at) }}</small> {{ staff[e.actor] }} · {{ labels[e.kind] }} {{ e.ref }}

@@ -90,9 +90,10 @@ watch(() => props.target, () => {
     <p v-if="message" role="status">{{ message }}</p>
     <p v-if="!inbox">正在核对权限与记录…</p>
     <p v-else-if="!inbox.queue.counts" class="case-muted">
-      {{ inbox.maintainer ? '请补充客服岗位配置。' : '请联系管理员核对岗位授权。' }}
+      {{ inbox.needsStaff ? '请补充客服岗位配置。' : '请联系管理员核对岗位授权。' }}
     </p>
     <template v-else>
+      <p v-if="inbox.needsStaff">请补充客服岗位配置。</p>
       <section class="case-counts" aria-label="获准范围统计">
         <span>来信 <b>{{ inbox.queue.counts.messages }}</b></span>
         <span>订单 <b>{{ inbox.queue.counts.orders }}</b></span>

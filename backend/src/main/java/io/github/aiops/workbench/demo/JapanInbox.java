@@ -10,6 +10,7 @@ import io.github.aiops.workbench.cases.Policy;
 import io.github.aiops.workbench.security.AccessControl.ObjectKey;
 import io.github.aiops.workbench.security.AccessControl.Workspace;
 import org.springframework.context.annotation.Profile;
+import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Component;
 
@@ -23,6 +24,16 @@ class JapanInbox implements CaseFeed {
     private static final OffsetDateTime ORDER = OffsetDateTime.parse("2026-12-01T09:00:00+09:00");
     private static final OffsetDateTime APPLICATION = ORDER.plusDays(11);
     private static final OffsetDateTime SWITCH = OffsetDateTime.parse("2026-12-10T00:00:00+09:00");
+
+    private final JdbcClient jdbc;
+
+    JapanInbox(JdbcClient jdbc) {
+        this.jdbc = jdbc;
+    }
+
+    boolean needsStaff() {
+        return jdbc.sql("select demo_case_staff_gap()").query(Boolean.class).single();
+    }
 
     public List<ObjectKey> inbox(UUID merchant) {
         return List.of(new ObjectKey(merchant, SHOP, Workspace.CASE, FIRST),
@@ -39,7 +50,7 @@ class JapanInbox implements CaseFeed {
                 APPLICATION.plusDays(2), "工单约定");
         var messages = first ? List.of(
                 new Mail("jp-1", "C1", 1, "トレーが取り付けられません。天板は40 mmです。", line, APPLICATION),
-                new Mail("jp-2", "C2", 1, "画像の説明と違いませんか。", line, APPLICATION.plusMinutes(20)),
+                new Mail("jp-2", "C2", 1, "画像は45 mmまでと書いてあります。説明と違いませんか。", line, APPLICATION.plusMinutes(20)),
                 new Mail("jp-3", "C3", 1, "もう一度ご確認ください。", line, APPLICATION.plusHours(1)))
                 : List.of(new Mail("jp-4", "C4", 1, "トレー取付の相談です。天板は40 mmです。", line, APPLICATION.plusHours(2)));
         return new Ticket("日店客服台", ticket, first ? "buyer-1" : "buyer-2", order, line, "JP",

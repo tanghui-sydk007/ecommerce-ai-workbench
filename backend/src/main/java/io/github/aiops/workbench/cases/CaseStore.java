@@ -5,6 +5,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -58,9 +59,11 @@ class CaseStore {
     }
 
     static boolean matches(Ticket ticket, Label label) {
-        return label != null && ticket.line() != null && ticket.order() != null
+        return label != null && label.proof() != null && ticket.line() != null && ticket.order() != null
                 && ticket.ticket().equals(label.proof().ticket()) && ticket.order().equals(label.order())
-                && ticket.line().equals(label.line()) && label.edition() != null && label.lot() != null;
+                && ticket.line().equals(label.line()) && label.edition() != null && !label.edition().isBlank()
+                && label.lot() != null && !label.lot().isBlank() && label.mapping() != null && !label.mapping().isBlank()
+                && label.proof().reference() != null && !label.proof().reference().isBlank() && label.proof().observed() != null;
     }
 
     private String scoped(ObjectKey key, String source, String value) {
@@ -89,10 +92,22 @@ class CaseStore {
                     .param("zone", ticket.zone().getId()).param("due", ticket.initial().due())
                     .param("ref", ticket.initial().proof().reference()).update();
         }
-        var active = sql(key, "select ticket_key from case_contact where " + KEY + " for update")
-                .query(String.class).optional().orElseThrow(CaseDesk.Conflict::new);
-        if (!ticketKey.equals(active)) throw new CaseDesk.Conflict();
+        record Identity(String ticketKey, String buyerKey) {}
+        var active = sql(key, "select ticket_key,buyer_key from case_contact where " + KEY + " for update")
+                .query(Identity.class).optional().orElseThrow(CaseDesk.Conflict::new);
+        var buyerKey = scoped(key, source, ticket.buyer());
+        if (!ticketKey.equals(active.ticketKey()) || active.buyerKey() != null && buyerKey != null
+                && !active.buyerKey().equals(buyerKey)) throw new CaseDesk.Conflict();
+        if (active.buyerKey() == null && buyerKey != null) {
+            sql(key, "update case_contact set buyer_key=:buyer,revision=revision+1 where " + KEY)
+                    .param("buyer", buyerKey).update();
+        }
         access.require(key, Field.ORIGINAL, Action.EDIT);
+        if (!created) {
+            var original = read(key);
+            if (!java.util.Objects.equals(original.orderRef(), ticket.order())
+                    || !java.util.Objects.equals(original.lineRef(), ticket.line())) throw new CaseDesk.Conflict();
+        }
         for (var mail : ticket.mail()) ingestMail(key, source, mail);
     }
 
@@ -106,14 +121,23 @@ class CaseStore {
                 " and source=:src and external_message=:msg and source_rev=:rev")
                 .param("src", source).param("msg", mail.message()).param("rev", mail.revision())
                 .query(String.class).optional();
-        var disposition = known.isPresent() ? "CONFLICT" : same.isEmpty() ? "ACCEPTED"
+        boolean acceptedOwner = false;
+        if (known.isEmpty()) {
+            int created = sql(key, """
+                    insert into case_message_owner(merchant_id,store_id,object_id,source,external_message)
+                    values (:m,:s,:id,:src,:msg) on conflict do nothing
+                    """).param("src", source).param("msg", mail.message()).update();
+            acceptedOwner = created == 1 || sql(key, "select exists(select from case_message_owner where "
+                    + KEY + " and source=:src and external_message=:msg)")
+                    .param("src", source).param("msg", mail.message()).query(Boolean.class).single();
+        }
+        var disposition = !acceptedOwner ? "CONFLICT" : same.isEmpty() ? "ACCEPTED"
                 : same.get().equals(digest) ? "DUPLICATE" : "CONFLICT";
-        int inserted = sql(key, """
-                insert into case_delivery(merchant_id,store_id,object_id,source,delivery,event_key,digest,
-                    disposition,received_at) values (:m,:s,:id,:src,:delivery,:event,:digest,:status,:at)
-                on conflict do nothing
-                """).param("src", source).param("delivery", mail.delivery()).param("event", mail.message())
-                .param("digest", digest).param("status", disposition).param("at", mail.received()).update();
+        int inserted = delivery(key, source, mail, digest, disposition);
+        if (inserted == 0 && !"CONFLICT".equals(disposition)) {
+            disposition = "CONFLICT";
+            inserted = delivery(key, source, mail, digest, disposition);
+        }
         if (inserted == 0 || "DUPLICATE".equals(disposition)) return;
         if ("ACCEPTED".equals(disposition)) {
             sql(key, """
@@ -128,8 +152,41 @@ class CaseStore {
                 messages=(select count(distinct external_message) from case_message where
                 """ + KEY + ") where " + KEY).update();
     }
+
+    private int delivery(ObjectKey key, String source, Mail mail, String digest, String disposition) {
+        return sql(key, """
+                insert into case_delivery(merchant_id,store_id,object_id,source,delivery,event_key,digest,
+                    disposition,received_at) values (:m,:s,:id,:src,:delivery,:event,:digest,:status,:at)
+                on conflict do nothing
+                """).param("src", source).param("delivery", mail.delivery()).param("event", mail.message())
+                .param("digest", digest).param("status", disposition).param("at", mail.received()).update();
+    }
+
+    void handoff(ObjectKey key, long revision, String missing) {
+        sql(key, """
+                insert into case_handoff(merchant_id,store_id,object_id,revision,missing)
+                values (:m,:s,:id,:rev,:missing) on conflict do nothing
+                """).param("rev", revision).param("missing", missing).update();
+    }
+
+    Map<Long, String> missing(ObjectKey key) {
+        var items = new HashMap<Long, String>();
+        sql(key, "select revision,missing from case_handoff where " + KEY)
+                .query((org.springframework.jdbc.core.RowCallbackHandler) rs -> items.put(rs.getLong(1), rs.getString(2)));
+        return items;
+    }
+
     List<CaseRules.Scope> scopes(UUID store) {
-        return jdbc.sql("select source,order_key,buyer_key,edition,messages from case_contact where store_id=?")
+        // Shared summary-only rows remain countable. A former handler who lost original READ
+        // must also lose the corresponding counts, even while handling a different ticket.
+        return jdbc.sql("""
+                select source,order_key,buyer_key,edition,messages from case_contact c where store_id=?
+                and not exists (select from object_access g where g.workspace='CASE'
+                    and (g.merchant_id,g.store_id,g.object_id)=(c.merchant_id,c.store_id,c.object_id)
+                    and g.field_name='SUMMARY' and g.operation='EDIT'
+                    and not exists (select from case_order_ref r where
+                        (r.merchant_id,r.store_id,r.object_id)=(c.merchant_id,c.store_id,c.object_id)))
+                """)
                 .param(store).query((rs, n) -> new CaseRules.Scope(rs.getString(1), rs.getString(2),
                         rs.getString(3), rs.getString(4), rs.getInt(5))).list();
     }
