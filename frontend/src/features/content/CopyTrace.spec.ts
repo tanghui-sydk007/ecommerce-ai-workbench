@@ -27,7 +27,7 @@ function state(): State {
   return {
     mapping: 'L-US', version: 8, draftVersion: 2, draft: { ...copy(null), title: '不展示稿件原文' },
     savedReport: original, report: report(line('spec', 'new', 'BLOCK'), line('feature', 'another')),
-    confirmed: false, runs: [], deliveries: [file,
+    confirmed: false, exportReady: false, runs: [], deliveries: [file,
       { ...file, id: 'different', name: '无关稿.txt', report: report(line('spec', 'd1', 'PASS', 'L-JP')) }],
     listings: [{ mapping: 'L-US', sku: 'CABLE-01', variant: 'B', market: 'US' }],
   }

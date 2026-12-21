@@ -35,7 +35,7 @@ function snapshot(overrides: Partial<State> = {}): State {
   return {
     mapping: 'L-US', version: 1, draftVersion: 1, draft: { ...english }, report: readyReport,
     staff: { writer: '林夏', customerService: '陈默' }, savedReport: readyReport,
-    confirmed: false, runs: [], deliveries: [],
+    confirmed: false, exportReady: overrides.confirmed ?? false, runs: [], deliveries: [],
     listings: ['US', 'JP'].map(market => ({ mapping: 'L-' + market, sku: 'CABLE-01', variant: 'B', market })),
     ...overrides,
   }

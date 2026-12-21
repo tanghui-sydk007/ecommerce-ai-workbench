@@ -55,6 +55,7 @@ export interface State {
   savedReport: Report | null
   staff?: Record<string, string>
   confirmed: boolean
+  exportReady: boolean
   runs: Run[]
   deliveries: Delivery[]
   listings: { mapping: string, sku: string, variant: string, market: string }[]

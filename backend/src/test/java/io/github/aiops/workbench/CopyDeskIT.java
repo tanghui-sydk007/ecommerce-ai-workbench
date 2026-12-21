@@ -128,7 +128,9 @@ class CopyDeskIT {
         var saved = save(mapping, version, draft, null);
         assertFalse(saved.report().blocked());
         assertFalse(saved.confirmed());
-        assertTrue(apply(mapping, version + 1, Operation.CONFIRM).confirmed());
+        var confirmed = apply(mapping, version + 1, Operation.CONFIRM);
+        assertTrue(confirmed.confirmed());
+        assertTrue(confirmed.exportReady());
         return apply(mapping, version + 2, Operation.EXPORT);
     }
 
@@ -241,7 +243,11 @@ class CopyDeskIT {
         copies.apply(target, run);
         var shop = catalog.scope(target, US, Action.READ);
         revoke(shop, Action.EXPORT);
-        assertFalse(copies.read(target, US).deliveries().getFirst().available());
+        var restricted = copies.read(target, US);
+        assertTrue(restricted.confirmed());
+        assertFalse(restricted.exportReady());
+        assertFalse(restricted.deliveries().getFirst().available());
+        assertThrows(AccessDeniedException.class, () -> apply(US, restricted.version(), Operation.EXPORT));
         assertThrows(AccessDeniedException.class, () -> copies.download(target, US, id));
         revoke(shop, Action.MODEL_INPUT);
         assertThrows(AccessDeniedException.class, () -> copies.apply(target, run));

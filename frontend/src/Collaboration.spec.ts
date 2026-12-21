@@ -119,7 +119,7 @@ it.each([403, 409])('文件返回 %i 后只重查稿件，保留获权店铺未�
   const file = { id: 'test-file', draftVersion: 1, name: 'JP.txt', at, actorId: 'author',
     affectedFields: [], readers: [], report }
   const page = (mapping: string, available = false) => Response.json({
-    mapping, version: 3, draftVersion: 1, runs: [], report, savedReport: report, confirmed: true,
+    mapping, version: 3, draftVersion: 1, runs: [], report, savedReport: report, confirmed: true, exportReady: available,
     listings: ['L-US', 'L-JP'].map(mapping => ({ mapping, sku: 'CABLE-01', variant: 'B' })),
     draft: { title: mapping + ' 已保存', feature: '', spec: '', condition: '' },
     deliveries: mapping === 'L-JP' ? [{ ...file, available }] : [],
@@ -147,6 +147,8 @@ it.each([403, 409])('文件返回 %i 后只重查稿件，保留获权店铺未�
   ])
   expect(find<HTMLTextAreaElement>('textarea').value).toBe('L-JP 已保存')
   expect(button('下载文件')).toBeUndefined()
+  expect(button('生成本地文件')).toBeUndefined()
+  expect(find('.assessment').textContent).toContain('无本站导出权限')
   await select('L-US')
   expect(find<HTMLTextAreaElement>('textarea').value).toBe('美店未保存标题')
   await select('L-JP')

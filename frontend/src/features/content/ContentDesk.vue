@@ -140,7 +140,7 @@ async function submit(operation: Change['operation'], runId?: string) {
   if (operation === 'SAVE' && (!dirty.value || stale.value || !local.draft.title.trim() ||
     !positions.every(key => validLine(local.draft[key])))) return
   if (operation === 'CONFIRM' && (!confirmation.value?.open || !current.value || snapshot.confirmed)) return
-  if (operation === 'EXPORT' && (!current.value || !snapshot.confirmed)) return
+  if (operation === 'EXPORT' && (!current.value || !snapshot.confirmed || !snapshot.exportReady)) return
   if (operation === 'LATE' && !snapshot.runs.some(r => r.id === runId && r.status === 'TIMEOUT')) return
   const request = ++turn
   const saving = operation === 'SAVE'
@@ -227,8 +227,9 @@ async function downloadFile(item: Delivery) {
             <CheckReport :state="state" :dirty="dirty">
               <div v-if="editable && state.draft" class="group">
                 <button v-if="!state.confirmed" type="button" class="primary" :disabled="busy || !current" @click="review">复核此版</button>
-                <button v-else type="button" class="primary" :disabled="busy || !current" @click="submit('EXPORT')">生成本地文件</button>
-                <span class="muted">需人工转录</span>
+                <button v-else-if="state.exportReady" type="button" class="primary" :disabled="busy || !current" @click="submit('EXPORT')">生成本地文件</button>
+                <span v-else class="muted">稿件已确认，当前账号无本站导出权限。</span>
+                <span v-if="state.exportReady" class="muted">需人工转录</span>
               </div>
             </CheckReport>
             <section class="deliveries">

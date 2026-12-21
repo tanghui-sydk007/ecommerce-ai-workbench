@@ -47,7 +47,8 @@ public class CopyDesk {
     }
 
     public record State(String mapping, long version, long draftVersion, Draft draft, Report report, boolean confirmed,
-                        List<Run> runs, List<Delivery> deliveries, List<Listing> listings, Report savedReport) {}
+                        boolean exportReady, List<Run> runs, List<Delivery> deliveries, List<Listing> listings,
+                        Report savedReport) {}
     public record Run(UUID id, String status, Draft draft, Instant at) {}
     public record Delivery(UUID id, long draftVersion, String name, Instant at, boolean available, UUID actorId,
                            List<String> affectedFields, List<UUID> readers, Report report) {}
@@ -142,14 +143,14 @@ public class CopyDesk {
                 .map(Event::id).findFirst().orElse(null);
         boolean hasFiles = events.stream().anyMatch(e -> e.operation() == Operation.EXPORT);
         var readers = hasFiles ? readers(target, mapping) : Map.<UUID, List<UUID>>of();
-        boolean canDownload = hasFiles && confirmation != null && canExport(target, mapping);
+        boolean exportReady = confirmation != null && canExport(target, mapping);
         var delivered = new ArrayList<Delivery>();
         var runs = new ArrayList<Run>();
         var arrived = events.stream().filter(e -> e.operation() == Operation.LATE)
                 .map(Event::runId).collect(Collectors.toSet());
         for (var event : events) {
             if (event.operation() == Operation.EXPORT) {
-                boolean available = canDownload && event.draftVersion() == saved && event.report().equals(current);
+                boolean available = exportReady && event.draftVersion() == saved && event.report().equals(current);
                 // Check the exported revision itself, even after a later correction to the working draft.
                 var checked = event.draftVersion() == saved ? current
                         : rules.assess(basis, drafts.get(event.draftVersion()).draft());
@@ -170,7 +171,7 @@ public class CopyDesk {
             else status = runs.isEmpty() && event.draftVersion() == saved ? "READY" : "STALE";
             runs.add(new Run(event.id(), status, active ? event.draft() : null, event.at()));
         }
-        var state = new State(mapping, version, saved, draft, current, confirmation != null,
+        var state = new State(mapping, version, saved, draft, current, confirmation != null, exportReady,
                 List.copyOf(runs), List.copyOf(delivered), visible, savedReport);
         return new View(state, confirmation);
     }
@@ -256,6 +257,7 @@ public class CopyDesk {
             }
             case EXPORT -> {
                 if (!state.confirmed()) throw new Conflict();
+                if (!state.exportReady()) throw new AccessDeniedException("Unavailable");
                 report = state.report();
                 file = render(state, now);
             }
