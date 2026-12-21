@@ -1,0 +1,27 @@
+package io.github.aiops.workbench.cases;
+
+import java.time.OffsetDateTime;
+import java.util.List;
+
+/** The policy source supplies revisions of one provision. Never infer its clock from receipt time. */
+public final class Policy {
+    private Policy() {}
+
+    public enum Event { ORDER, APPLICATION, UNKNOWN }
+    public record Rule(String market, String version, Event event, OffsetDateTime from, OffsetDateTime until,
+                       String basis) {}
+
+    public static Rule select(String market, List<Rule> versions, OffsetDateTime ordered, OffsetDateTime applied) {
+        var candidates = versions.stream().filter(rule -> market.equals(rule.market())).toList();
+        if (candidates.isEmpty() || candidates.stream().map(Rule::event).distinct().count() != 1) return null;
+        var at = switch (candidates.getFirst().event()) {
+            case ORDER -> ordered;
+            case APPLICATION -> applied;
+            case UNKNOWN -> null;
+        };
+        if (at == null) return null;
+        var matches = candidates.stream().filter(rule -> !at.isBefore(rule.from())
+                && (rule.until() == null || at.isBefore(rule.until()))).toList();
+        return matches.size() == 1 ? matches.getFirst() : null;
+    }
+}
