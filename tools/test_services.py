@@ -119,6 +119,19 @@ class LocalServicesTest(unittest.TestCase):
             self.assertNotEqual(project, development)
             self.assertEqual(self.commands[-1], (project, "down", "--volumes"))
 
+    def test_service_interruption_is_local_to_the_temporary_project(self):
+        with services.connection({}, verify=False, external=False):
+            development = self.commands[-1][0]
+            with services.local_project({}, temporary=True) as (project, db):
+                self.assertTrue(project.temporary)
+                self.assertNotEqual(project.name, development)
+                self.assertEqual(db["SPRING_DATA_REDIS_PORT"], "38011")
+                project.compose("stop", "redis")
+            self.assertEqual(self.commands[-2:], [
+                (project.name, "stop", "redis"), (project.name, "down", "--volumes")
+            ])
+            self.assertFalse(any(cmd[0] == development and cmd[1] != "up" for cmd in self.commands))
+
     def test_invalid_or_conflicting_development_port_prevents_start(self):
         for value in ("0", "65536", "8\n", "１２", "abc", "16379"):
             os.environ["WORKBENCH_PG_PORT"] = value
