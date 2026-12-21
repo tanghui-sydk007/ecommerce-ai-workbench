@@ -1,0 +1,64 @@
+package io.github.aiops.workbench.cases;
+
+import java.time.OffsetDateTime;
+import java.util.List;
+
+import io.github.aiops.workbench.cases.CaseRules.Scope;
+import io.github.aiops.workbench.cases.Policy.Event;
+import io.github.aiops.workbench.cases.Policy.Rule;
+import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class CaseRulesTest {
+    private final OffsetDateTime order = OffsetDateTime.parse("2026-12-01T09:00:00+09:00");
+    private final OffsetDateTime application = order.plusDays(11);
+    private final OffsetDateTime boundary = OffsetDateTime.parse("2026-12-10T00:00:00+09:00");
+
+    @Test
+    void policyUsesItsOwnEventAndMarket() {
+        for (Event event : Event.values()) {
+            var rules = List.of(new Rule("JP", "旧", event, order, boundary, "原规则"),
+                    new Rule("JP", "新", event, boundary, null, "修订"),
+                    new Rule("US", "其他市场", event, order, null, "不适用"));
+            var hit = Policy.select("JP", rules, order, application);
+            if (event == Event.UNKNOWN) assertNull(hit);
+            else assertEquals(event == Event.ORDER ? "旧" : "新", hit.version());
+            assertNull(Policy.select("JP", rules, null, null));
+        }
+    }
+
+    @Test
+    void noFallbackAcrossGapOverlapOrZoneBoundary() {
+        var next = new Rule("JP", "新", Event.ORDER, boundary, null, "修订");
+        assertNull(Policy.select("JP", List.of(next), order, application));
+        assertNull(Policy.select("JP", List.of(next, next), application, order));
+        assertEquals(next, Policy.select("JP", List.of(next), boundary
+                .withOffsetSameInstant(java.time.ZoneOffset.UTC), order));
+        assertNull(Policy.select("JP", List.of(next), boundary.minusNanos(1), order));
+    }
+
+    @Test
+    void twoOrdersDoNotImplyTwoBuyers() {
+        var counts = CaseRules.count(List.of(new Scope("shop", "a", "same", "B", 3),
+                new Scope("shop", "b", "same", null, 1),
+                new Scope("shop", null, null, null, 1)));
+        assertEquals(new CaseRules.Counts(5, 2, 1, 1, 1, 1, 1), counts);
+    }
+
+    @Test
+    void separateTicketsForOneOrderAndDifferentSources() {
+        var counts = CaseRules.count(List.of(new Scope("shop", "a", "x", "B", 3),
+                new Scope("shop", "a", "x", null, 1), new Scope("other", "a", "x", "B", 1)));
+        assertEquals(new CaseRules.Counts(5, 2, 2, 0, 0, 2, 0), counts);
+    }
+
+    @Test
+    void publicRewriteCannotAppendPrivateAdviceOrPromises() {
+        String core = "天板の厚さをご確認ください。";
+        assertTrue(CaseRules.publishable("お問い合わせありがとうございます。" + core, core));
+        for (String addition : List.of("内部建议", "明日返金します", "12月25日", "att2", "旧图 45 mm")) {
+            assertFalse(CaseRules.publishable(core + addition, core));
+        }
+    }
+}
