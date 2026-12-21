@@ -1,0 +1,74 @@
+package io.github.aiops.workbench.cases;
+
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.util.List;
+import java.util.UUID;
+import java.util.stream.Stream;
+
+import io.github.aiops.workbench.advice.AnswerPreview;
+import io.github.aiops.workbench.cases.CaseFeed.Label;
+import io.github.aiops.workbench.facts.Catalog;
+import io.github.aiops.workbench.facts.FactQuery;
+import io.github.aiops.workbench.security.AccessControl;
+import io.github.aiops.workbench.security.AccessControl.Action;
+import io.github.aiops.workbench.security.AccessControl.Field;
+import io.github.aiops.workbench.security.AccessControl.ObjectKey;
+import io.github.aiops.workbench.security.AccessControl.Workspace;
+import org.springframework.context.annotation.Lazy;
+import org.springframework.stereotype.Component;
+
+@Lazy
+@Component
+class CaseAdvice {
+    public record Citation(UUID decision, long version, long evidenceRevision, String value, String unit) {}
+    public record Finding(String next, String publicText, List<Citation> citations, String basis,
+                          CaseFeed.Observation page) {}
+
+    private final Catalog catalog;
+    private final AnswerPreview answers;
+    private final AccessControl access;
+
+    CaseAdvice(Catalog catalog, AnswerPreview answers, AccessControl access) {
+        this.catalog = catalog;
+        this.answers = answers;
+        this.access = access;
+    }
+
+    private static Finding pending(String reason) {
+        return new Finding(reason, null, List.of(), null, null);
+    }
+
+    Finding check(ObjectKey ledger, CaseFeed feed, CaseStore.Row row, Label label, CaseIntake.Result intake) {
+        if (row.conflict()) return pending("同一来源修订出现异文，先回原工单核对");
+        if (row.orderRef() == null || row.lineRef() == null) return pending("先关联订单行，不推断款式");
+        if (intake == null || !"ja-JP".equals(intake.language()) || !"安装适配".equals(intake.intent())) {
+            return pending("未识别语言或意图，转人工核对");
+        }
+        if (label == null) {
+            if (row.edition() != null) return pending("原标签依据不可用，请复核");
+            return new Finding("仅追问实物标签上的款式和批次", "型番とロット番号が分かるラベルの写真をいただけますか。",
+                    List.of(), CaseStore.digest("label-request-v1", row.objectId(), row.lineRef()), null);
+        }
+        if (!access.visible(Workspace.PRODUCT, Field.SUMMARY, Action.READ).contains(ledger)
+                || !access.visible(Workspace.PRODUCT, Field.ORIGINAL, Action.READ).contains(ledger)
+                || catalog.visible(ledger).stream().noneMatch(l -> l.mapping().equals(label.mapping())
+                    && l.variant().equals(label.edition()))) return pending("商品依据待获权同事核实");
+        var proof = catalog.proofs(ledger).stream().filter(p -> p.mapping().equals(label.mapping())
+                && p.lot().equals(label.lot())).findFirst().orElse(null);
+        if (proof == null) return pending("先核标签批次与商品映射");
+        var result = answers.ask(ledger, new AnswerPreview.Question(label.mapping(), FactQuery.Use.OWNED, proof.id(),
+                OffsetDateTime.now(ZoneOffset.UTC), intake.language(), intake.measurement()));
+        var page = feed.currentPage(label.mapping());
+        if (!result.basis().pending().isEmpty() || result.basis().decisions().isEmpty()) {
+            return new Finding("等候可对外答复的审核依据，无需再次索取标签", null, List.of(), null, page);
+        }
+        var citations = result.basis().decisions().stream().map(d -> new Citation(d.id(), d.version(),
+                d.evidenceRevision(), d.value(), d.unit())).toList();
+        var reply = result.reply();
+        var text = String.join(" ", Stream.of(List.of(reply.text()), reply.excerpts(), reply.conditions(),
+                List.of(reply.followUp())).flatMap(List::stream).filter(s -> !s.isBlank()).toList());
+        return new Finding(reply.followUp().isBlank() ? "只说明已核厚度条件，购买时页面与责任待查" : intake.missing(),
+                text, citations, CaseStore.digest(result.ruleVersion(), proof.id(), citations, text), page);
+    }
+}

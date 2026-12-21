@@ -1,0 +1,32 @@
+package io.github.aiops.workbench.cases;
+
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
+import java.util.List;
+import java.util.UUID;
+
+import io.github.aiops.workbench.security.AccessControl.ObjectKey;
+
+/** Read-only source port. Keys come from the authenticated scope, never from model output. */
+public interface CaseFeed {
+    record Mail(String delivery, String message, int revision, String excerpt, String line, OffsetDateTime received) {}
+    record Evidence(String ticket, String reference, OffsetDateTime observed) {}
+    record Label(String order, String line, String edition, String mapping, String lot, Evidence proof) {}
+    record Deadline(Evidence proof, OffsetDateTime due, String reason) {}
+    record Ticket(String source, String ticket, String buyer, String order, String line, String market,
+                  OffsetDateTime ordered, OffsetDateTime applied, ZoneId zone, Deadline initial,
+                  UUID assignee, List<Mail> mail, Label initialLabel) {}
+    record Observation(String mapping, String position, String image, String body, OffsetDateTime observed) {}
+    record Provision(String name, List<Policy.Rule> revisions) {}
+    record Attachment(String ticket, String filename, String text) {}
+
+    List<ObjectKey> inbox(UUID merchant);
+    Ticket ticket(ObjectKey key);
+    List<Provision> policies(String market);
+    Observation currentPage(String mapping);
+    Label label(ObjectKey key);
+    Deadline correction(ObjectKey key);
+    Evidence receipt(ObjectKey key);
+    Evidence outcome(ObjectKey key);
+    Attachment attachment(ObjectKey key);
+}
