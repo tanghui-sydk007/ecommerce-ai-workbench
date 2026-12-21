@@ -1363,7 +1363,7 @@ return '<div class="counters">'+counts.map(([l,v])=>panel(stack('<small>'+l+'</s
 function viewRun(id){
 const x=model.runs.find(i=>i.id===id)
 if(!x||(!admin()&&(!current()||current().id!==x.business||x.actor!==model.role||runSnapshot(current(),x.chain[0].id)?.stamp!==x.stamp)))return toast('这次查证已超出可见范围')
-pop(x.id+' · '+x.business,pair([['查证结论',x.state],['使用者',profiles[x.actor][0]+' · '+markets[x.market]],['查证时间',x.time],['耗时',x.ms+' ms · 本机规则'],['模型策略',engines[x.engine]],['模型调用','0 次 · 第三方费用未接入'],['处理结果',x.adopted?x.edited?'人工修改后带回':'已带回待办':'尚未采用']])+notice(x.reason)+'<h4>引用的版本</h4>'+pathEvidence(x)+'<h4>关联事件</h4>'+model.logs.filter(l=>l.ticket===id).map(l=>'<span>'+l.stamp+' · '+esc(l.action)+'</span>').join(''),btn('close','关闭','line')+(admin()?btn('batchFor:8','回放相关样例','solid','play'):''),true)
+pop(x.id+' · '+x.business,pair([['查证结论',x.state],['使用者',profiles[x.actor][0]+' · '+markets[x.market]],['查证时间',x.time],['耗时',x.ms+' ms · 本机规则'],['模型策略',engines[x.engine]],['模型调用','0 次 · 第三方费用未接入'],['处理结果',x.adopted?x.edited?'人工修改后带回':'已带回待办':'尚未采用']])+notice(x.reason)+'<h4>引用的版本</h4>'+pathEvidence(x)+'<h4>关联事件</h4>'+model.logs.filter(l=>l.ticket===id).map(l=>'<span>'+l.stamp+' · '+esc(l.action)+'</span>').join(''),btn('close','关闭','line')+(admin()?btn('batchFor:'+x.chain[0].id,'回放相关样例','solid','play'):''),true)
 }
 
 

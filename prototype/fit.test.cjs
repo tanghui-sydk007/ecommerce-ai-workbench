@@ -80,6 +80,14 @@ test('同类查证技能改编号后复用评测与入口，运行和撤权仍�
   assert.match(run('resultFor(current())'), /待复核草稿/)
   run('model.grants[1]=model.grants[1].filter(id=>id!==108)')
   assert.match(run('resultFor(current())'), /重新核实/)
+  // Only the copy is granted. Replaying the original would fail the normal cases.
+  run('model.grants[1]=model.grants[1].filter(id=>id!==8); model.grants[1].push(copy.id)')
+  run('viewRun(model.runs[0].id)')
+  run('modal.querySelector("[data-a^=batchFor]").click()')
+  assert.equal(run('focusTool().id'), 108)
+  run('document.querySelector("[data-a=runBatch]").click()')
+  assert.equal(run('lastBatch.id'), 108)
+  assert.ok(run('lastBatch.results.every(row=>row.pass)'))
 })
 
 test('库存简报仍按实际候选版本评测，回放完成后保留原版本', t => {
