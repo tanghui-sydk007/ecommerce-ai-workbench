@@ -143,3 +143,23 @@
   .merchant svg:first-child { display: none; }
   .workbench nav a { font-size: 13px; }
 }
+.shared .identity button { margin-left: 6px; color: var(--brand); }
+.shared button:disabled { opacity: .52; cursor: not-allowed; }
+.shared .notice {
+  position: fixed; top: 12px; z-index: 2; left: 50%; transform: translateX(-50%);
+  display: flex; align-items: center; gap: 12px; padding: 12px 18px; width: max-content;
+  max-width: 94%; color: #943f0a; background: #fff5e4; border: 1px solid #f2c68e; border-radius: 9px;
+}
+.shared .brief { min-width: 0; }
+.shared .meta { flex-wrap: wrap; }
+@media (max-width: 1200px) {
+  .shared .search-trigger { width: auto; }
+  .shared .search-trigger kbd { display: none; }
+}
+@media (max-width: 940px) {
+  .shared .search-trigger span { display: none; }
+}
+@media (max-width: 760px) {
+  .shared .identity button { margin-left: 2px; }
+  .shared .identity .avatar { display: none; }
+}

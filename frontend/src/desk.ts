@@ -1,0 +1,183 @@
+import { onMounted, onUnmounted, ref, shallowRef } from 'vue'
+import type { Task } from './demo'
+
+type Operator = 'op' | 'cs'
+type Reason = 'HANDOFF' | 'CORRECTION' | 'ABSENCE' | 'REASSIGNED'
+type Mode = 'NORMAL' | 'DISABLED' | 'TIMEOUT'
+
+interface Assignment {
+  revision: number
+  actor: Operator
+  owner: Operator | null
+  operation: 'INITIALIZE' | 'CLAIM' | 'RELEASE' | 'TRANSFER'
+  reason: Reason | 'SPEC_REVIEW' | 'MISSING_PROOF'
+  at: string
+}
+
+interface Run {
+  id: string
+  evidenceRevision: number
+  draftVersion: number
+  template: string
+  status: 'READY' | 'DISABLED' | 'PAUSED' | 'NO_BUDGET' | 'UNKNOWN' | 'LATE' | 'STALE'
+  candidate: string | null
+  evidence: string | null
+  unresolved: string | null
+  nextStep: string | null
+  calls: number
+  cost: number | null
+  createdAt: string
+}
+
+export interface Ticket extends Task {
+  owner: Operator | null
+  revision: number
+  evidenceRevision: number
+  canClaim: boolean
+  recipient: Operator | null
+  history: Assignment[]
+  generation: {
+    version: number
+    draft: string
+    adoptedRunId: string | null
+    runs: Run[]
+  }
+}
+
+export interface Desk {
+  merchant: string
+  actor: Operator
+  tasks: Ticket[]
+}
+
+export type Command =
+  | { action: 'claim' | 'transfer' | 'release', reason: Reason }
+  | { action: 'start', mode: Mode }
+  | { action: 'save', draft: string, adoptedRunId: string | null }
+  | { action: 'late', runId: string }
+
+function payload(task: Ticket, command: Command) {
+  if (command.action === 'late') return { runId: command.runId }
+  const requestId = crypto.randomUUID()
+  const version = task.generation.version
+  switch (command.action) {
+    case 'start': return { requestId, version, evidenceRevision: task.evidenceRevision, mode: command.mode }
+    case 'save': return { requestId, version, draft: command.draft, adoptedRunId: command.adoptedRunId }
+    default: return { requestId, revision: task.revision, reason: command.reason }
+  }
+}
+
+const sessionKey = 'workbench.collaboration'
+
+export function useDesk() {
+  const enabled = new URLSearchParams(location.search).get('demo') === '1'
+  const desk = shallowRef<Desk>()
+  const busy = ref(false)
+  const notice = ref('')
+  let credential = ''
+  let latest: AbortController | undefined
+  let writing = false
+
+  function remember(value: string) {
+    credential = value
+    try {
+      if (value) sessionStorage.setItem(sessionKey, value)
+      else sessionStorage.removeItem(sessionKey)
+    } catch { /* The current page can still use its in-memory session. */ }
+  }
+
+  function signOut(message = '') {
+    latest?.abort()
+    latest = undefined
+    writing = false
+    busy.value = false
+    desk.value = undefined
+    notice.value = message
+    remember('')
+  }
+
+  // Reads may supersede reads. A pending write must settle before another request.
+  async function request(path: string, body?: object): Promise<boolean> {
+    if (!enabled || !credential || writing || (body && busy.value)) return false
+    latest?.abort()
+    const controller = latest = new AbortController()
+    busy.value = true
+    writing = !!body
+    const timeout = window.setTimeout(() => controller.abort(), 15000)
+    try {
+      const response = await fetch(path, {
+        method: body ? 'POST' : 'GET',
+        headers: {
+          Authorization: 'Bearer ' + credential,
+          ...(body && { 'Content-Type': 'application/json' }),
+        },
+        credentials: 'omit', cache: 'no-store', redirect: 'error', mode: 'same-origin',
+        signal: controller.signal, body: body && JSON.stringify(body),
+      })
+      if (latest !== controller) return false
+      if (response.status === 401) {
+        signOut('临时口令无效或已过期，请重新输入。')
+        return false
+      }
+      if (body && [400, 403, 409].includes(response.status)) {
+        notice.value = response.status === 403 ? '办理权限已变更，请核对当前授权。'
+          : response.status === 409 ? '事项已变更或有调用待核实，请核对最新记录。' : '本次操作未保存，请检查输入。'
+        writing = false
+        await reload()
+        return false
+      }
+      if (!response.ok) throw new Error()
+      const result: Desk = await response.json()
+      if (latest !== controller) return false
+      if (!['op', 'cs'].includes(result.actor) || !result.merchant || !Array.isArray(result.tasks)) throw new Error()
+      desk.value = result
+      return true
+    } catch {
+      if (latest === controller) {
+        signOut(body ? '本次提交结果未知。请重新进入并核对记录，勿重复提交。' : '无法读取协作记录，请确认本机演示服务已启动。')
+      }
+      return false
+    } finally {
+      clearTimeout(timeout)
+      if (latest === controller) {
+        busy.value = false
+        writing = false
+      }
+    }
+  }
+
+  function reload() {
+    return request('/api/demo/desk')
+  }
+
+  async function signIn(code: string) {
+    if (busy.value || !code.trim()) return
+    credential = code.trim()
+    notice.value = ''
+    if (await reload()) remember(credential)
+  }
+
+  function submit(task: Ticket, command: Command) {
+    if (busy.value || !desk.value?.tasks.includes(task)) return
+    notice.value = ''
+    return request('/api/demo/tasks/' + encodeURIComponent(task.id) + '/' + command.action, payload(task, command))
+  }
+
+  function resume() {
+    if (desk.value && !busy.value) void reload()
+  }
+
+  if (enabled) {
+    onMounted(() => {
+      try { credential = sessionStorage.getItem(sessionKey) || '' } catch { /* Enter a code manually. */ }
+      if (credential) void reload()
+      window.addEventListener('focus', resume)
+    })
+    onUnmounted(() => {
+      window.removeEventListener('focus', resume)
+      latest?.abort()
+      latest = undefined
+    })
+  }
+  return { enabled, desk, busy, notice, signIn, signOut, reload, submit }
+}

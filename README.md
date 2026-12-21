@@ -6,11 +6,11 @@
 
 ## 现在做到哪一步
 
-**工程首页已能从待办或搜索打开商品规格和客服来信。页面使用合成演示资料。后端已实现授权、来源修订和操作记录，目前通过数据库集成测试验证。**
+**运营和客服可以在[本机协作演示](#demo)里查原文、取回固定候选、保存草稿并转给同事。两个工作区共用待办、授权、修订和执行记录。全部资料均为合成样例。**
 
 [启动工程](#run)后试用「我的待办」「商品与内容」「问题处理」「管理设置」。从「我负责」打开 US-103，对照两版说明书。按 Ctrl K 搜索 CS-204，查看缺少的批次证明，再返回筛选列表。手机先选事项，再从详情返回。查看[布局比选和操作截图](./docs/工作台入口.md)。
 
-切换右上角的演示身份只改变当前标签页可见的样例，不能登录或获得后端权限。页面没有业务写入。服务状态页读取 Java、PostgreSQL 和 Redis 的实际状态。查看早期设计时，打开[AI 能力中心](./prototype/capabilities/index.html)或[商品业务原型](./prototype/index.html)。两份原型都使用合成资料，操作只保存在当前浏览器，与正式工程不共享数据。
+默认启动保留只读预览。切换右上角的身份只改变当前标签页可见的样例，不能登录或获得后端权限。服务状态页读取 Java、PostgreSQL 和 Redis 的实际状态。查看早期设计时，打开[AI 能力中心](./prototype/capabilities/index.html)或[商品业务原型](./prototype/index.html)。两份原型都使用合成资料，操作只保存在当前浏览器，与正式工程不共享数据。
 
 ### 继续打磨 AI 能力中心
 
@@ -30,10 +30,27 @@ python3 -m http.server 3000 --bind 127.0.0.1 --directory prototype
 
 | 进度 | 结果 |
 | --- | --- |
-| 已做 | 工程已有四个入口、数据库迁移、健康检查、[服务端权限](#access)和[来源与修订](#revisions)。 |
-| 还缺 | 演示页面还未连接业务数据库。生产身份源尚未对接，商品、审核与供货记录尚未入库。原型的换批预演不会改变答复或下载。 |
-| 当前目标 | 把两种事项接到同一套[待办交接](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/6)和[固定响应任务](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/7)，再按[共用骨架验收](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/8)验证换人、撤权、重启和手工处理。 |
+| 已做 | 四个入口、健康检查、[服务端权限](#access)、[来源与修订](#revisions)、[待办交接和固定响应任务](#demo)。协作演示使用独立 PostgreSQL 和 Redis。 |
+| 还缺 | 生产身份源、正式模型、真实渠道和商家效果未验证。商品审定、供货切换和导出尚未实现。 |
+| 当前目标 | 按[共用骨架验收](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/8)实测两个工作区的换人、撤权、重启和手工处理。 |
 | 以后再做 | 先补齐商品路径的完整验收，再做问题交接与重开。数字人、真实渠道和其他扩展按[阶段计划](./AI运营工作台-PRD.md#acceptance)另行决定。 |
+
+<a id="demo"></a>
+
+### 本机协作演示（#6、#7）
+
+备好[工程环境](#run)，在仓库根目录运行 `python -I -B -X utf8 tools/dev.py demo`。已有最新合包可加 `--skip-build`。分别在两个独立标签页打开[协作工作台](http://127.0.0.1:18080/?demo=1#/inbox)，使用终端里海岬家居的两份临时口令。改过端口时以终端地址为准。
+
+1. 林夏从「我负责」打开 US-103，核对 B2 说明书，点「提取规格」，检查 15–32 mm 和换批缺口。将候选带入草稿，核对后确认采纳，转交给陈默。
+2. 陈默刷新待办，查看交接原因、期限、依据和已保存的草稿。退回后同事可以重新认领。打开 CS-204，点「拟写答复」，确认先追问包装批次。
+3. 将本次运行改成「模拟超时」再拟答，手工保存内部稿。点「模拟迟到结果」，比较两版。也可以选「关闭模型」，直接手工处理。不会发送、发布或审批。
+4. 退出后用青屿家居口令复查。商家之间不共享记录。协作模式下口令暂存在标签页，退出即清除。停止启动脚本会清理本次服务和数据。请勿保存终端日志或输入真实资料。
+
+默认 `dev`、`run` 和普通 JAR 关闭协作接口。仅本机 `demo` 在回环地址启用[临时账号](./backend/src/main/java/io/github/aiops/workbench/demo/DemoAccounts.java)和[独立授权迁移](./backend/src/main/resources/demo/V1000__local_accounts.sql)。口令对应服务端确定的商家和用户。链接、预览身份和请求参数不能授予权限。`demo` 不接受外部库。
+
+[待办](./backend/src/main/java/io/github/aiops/workbench/assignment/Assignments.java)按原对象保留唯一位置和交接历史。认领与变更按当前授权、预期修订和请求号核对。失去办理权后，同事可重新认领。[共用执行器](./backend/src/main/java/io/github/aiops/workbench/generation/Generations.java)只在当前处理人发起时运行两种[固定响应](./backend/src/main/java/io/github/aiops/workbench/generation/FixedCapability.java)。Redis 负责限流，PostgreSQL 保存任务、尝试、预算和人工版本。每个商家每天按 UTC 分配 100 个模拟单位。结果未知先保留额度，核对回执前不能重发。候选和手工稿分开保存，迟到结果仅供对比。
+
+执行 `python -I -B -X utf8 tools/dev.py verify` 检查成品默认拒绝访问和隔离演示下的两条交接路径。外部测试库跳过演示专用迁移和演示 HTTP 场景。对照 `57fb098` 尚无可比的交接或生成耗时。查找 `Assignment list + detail P95`、`Generation P95` 查看服务实测，固定响应无法评估真实模型质量、耗时或费用。
 
 <a id="access"></a>
 
@@ -41,7 +58,7 @@ python3 -m http.server 3000 --bind 127.0.0.1 --directory prototype
 
 [共用授权](./backend/src/main/java/io/github/aiops/workbench/security/AccessControl.java)只接受 Spring Security 已认证的 `Identity`。身份提供方须先验证商家成员关系。业务事务内用 `require` 检查单个对象，用 `visible` 限定待办、搜索和计数，按返回的商家、店铺、工作区和对象组合键取数。服务端按用途指定字段和动作，管理角色没有隐含业务权限。授权结果不能跨请求复用。
 
-[V2](./backend/src/main/resources/db/migration/V2__object_access.sql) 在授权表强制执行 PostgreSQL 行级安全，运行账号只有查询权。商家和用户设置只在当前事务有效。撤销指定用户的店铺授权后，下次读取重新检查。正式应用仍拒绝未开放的路径，测试会话和合成入口仅在 [AccessControlIT](./backend/src/test/java/io/github/aiops/workbench/AccessControlIT.java) 中创建。
+[V2](./backend/src/main/resources/db/migration/V2__object_access.sql) 在授权表强制执行 PostgreSQL 行级安全，运行账号只有查询权。商家和用户设置只在当前事务有效。撤销指定用户的店铺授权后，下次读取重新检查。默认应用拒绝未开放的路径。[AccessControlIT](./backend/src/test/java/io/github/aiops/workbench/AccessControlIT.java) 使用独立的测试会话。
 
 运行 `python3 -I -B -X utf8 tools/dev.py verify`，查找 `Access MockMvc P95`。每商家日店 1,000 条商品和 200 条问题授权，甲另有一条美店授权。两个会话复用同一数据库连接，预热 10 轮后交替测甲读摘要、乙读无权原文各 30 次。取成功读取耗时排序第 29 项，含 MockMvc 与数据库往返，不含网络和真实登录。基线 `bb70129` 没有业务读取，三项指标均无可比值。实测见关联 PR。
 
@@ -83,6 +100,7 @@ python -I -B -X utf8 tools/dev.py dev
 | `python tools/dev.py setup` | 可选。检查工具链、安装依赖、编译后端，不启动服务。没有 Docker 时加 `--no-docker`。 |
 | `python tools/dev.py build` | 在当前目录干净安装、检查、测试并打包成 `backend/target/workbench.jar`。无需 Docker。会重建依赖和产物，先退出当前目录的开发进程。 |
 | `python tools/dev.py run` | 完整构建后启动[同源应用](http://127.0.0.1:18080)。已有最新 JAR 时加 `--skip-build`。 |
+| `python tools/dev.py demo` | 构建并启动[本机协作演示](#demo)。需要 Docker。每次使用临时服务，支持 `--skip-build`。 |
 | `python tools/dev.py verify` | 在临时目录独立构建。用全新的 PostgreSQL、Redis 做集成测试，启动成品 JAR 验收首页、资源和接口。可和 `dev` 同时运行，结束时回收临时项目、卷和目录。不会更新开发目录的 JAR。 |
 | `python tools/dev.py stop` | 停止本工作区的开发数据库和缓存，保留数据库卷。 |
 

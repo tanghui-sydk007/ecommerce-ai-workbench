@@ -17,6 +17,7 @@ sys.path.insert(0, str(ROOT / "tools"))  # python -I 不会把脚本目录加入
 import services
 import smoke
 import toolchain
+import demo
 
 HOST = "127.0.0.1"
 JAR = Path("backend/target/workbench.jar")
@@ -31,6 +32,9 @@ def parse_args(argv):
     commands.add_parser("build", help="干净构建同源 JAR，不依赖 Docker")
     run = commands.add_parser("run", help="构建并运行同源 JAR")
     run.add_argument("--skip-build", action="store_true", help="运行已构建的同源 JAR")
+    local = commands.add_parser("demo", help="在一次性数据库中演示交接、固定响应和手工处理")
+    local.add_argument("--skip-build", action="store_true", help="使用已构建的同源 JAR")
+    local.set_defaults(external=False)
     verify = commands.add_parser("verify", help="独立构建、集成测试并启动成品 JAR 验收")
     commands.add_parser("stop", help="停止本工作区的开发数据库和缓存，保留数据")
     for cmd in (run, dev, verify):
@@ -122,6 +126,14 @@ def launch(jar, runtime):
         wait_for_exit(("应用", app))
 
 
+def require_free(name, port):
+    try:
+        with socket.socket() as probe:
+            probe.bind((HOST, int(port)))
+    except OSError as error:
+        raise RuntimeError(f"端口 {port} 不可用，请调整 {name}") from error
+
+
 def develop(env, runtime, classpath, web):
     http = runtime["SERVER_PORT"]
     java = [toolchain.java(env), "-cp", classpath, "io.github.aiops.workbench.WorkbenchApplication"]
@@ -158,7 +170,7 @@ def main(argv=None):
         build(ROOT, env)
         return
 
-    skip = args.command == "run" and args.skip_build
+    skip = args.command in ("run", "demo") and args.skip_build
     toolchain.check(env, docker=not args.external, runtime_only=skip)
     if args.command == "verify":
         with services.connection(env, verify=True, external=args.external) as db:
@@ -167,30 +179,37 @@ def main(argv=None):
                 copy_sources(ROOT, root)
                 jar = build(root, env, db)
                 smoke.verify(jar, toolchain.java(env), env | db)
+                if not args.external:
+                    demo.verify(jar, toolchain.java(env), env | db)
         print("独立构建、集成测试和成品验收通过，验证目录已清理")
         return
 
     port = services.port("SERVER_PORT", "18080")
+    if args.command == "demo":
+        require_free("SERVER_PORT", port)
     if args.command == "dev":
         web = services.port("WORKBENCH_WEB_PORT", "5173")
         if web == port:
             raise ValueError("前端和 Java 服务不能使用相同端口")
         for name, selected in (("SERVER_PORT", port), ("WORKBENCH_WEB_PORT", web)):
-            try:
-                with socket.socket() as probe:
-                    probe.bind((HOST, int(selected)))
-            except OSError as error:
-                raise RuntimeError(f"端口 {selected} 不可用，请调整 {name}") from error
+            require_free(name, selected)
         toolchain.install(env, ROOT, clean=False)
         classpath = compile_backend(env)
     elif skip:
         check_jar(ROOT / JAR)
     else:
         build(ROOT, env)
-    with services.connection(env, verify=False, external=args.external) as db:
+    with services.connection(env, verify=args.command == "demo", external=args.external) as db:
         runtime = env | db | {"SERVER_ADDRESS": HOST, "SERVER_PORT": port}
         if args.command == "dev":
             develop(env, runtime, classpath, web)
+        elif args.command == "demo":
+            runtime.update(demo.settings())
+            with child([toolchain.java(env), "-jar", str(ROOT / JAR)], runtime, ROOT) as app:
+                smoke._wait_for_readiness(app, int(port))
+                smoke._get(int(port), "/api/demo/desk", expected=401)
+                demo.instructions(runtime)
+                wait_for_exit(("应用", app))
         else:
             launch(ROOT / JAR, runtime)
 

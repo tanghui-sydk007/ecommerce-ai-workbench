@@ -2,6 +2,9 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ArrowDown, ArrowRight, Box, ChatLineRound, Close, Files, House, Lock,
   Monitor, Picture, Search, Setting, Shop as ShopIcon, Sort, Switch, Tickets } from '@element-plus/icons-vue'
+import DemoLogin from './DemoLogin.vue'
+import TaskCollaboration from './TaskCollaboration.vue'
+import { useDesk } from './desk'
 import HealthPage from './HealthPage.vue'
 import TaskDetail from './TaskDetail.vue'
 import { pages, people, searchTasks, shops, visibleTasks, type Actor, type Market } from './demo'
@@ -18,19 +21,23 @@ function preference<T extends string>(key: string, options: readonly T[], fallba
   } catch { return fallback }
 }
 
+const { enabled: shared, desk, busy, notice, signIn, signOut, reload, submit } = useDesk()
 const actor = ref(preference('actor', Object.keys(people) as Actor[], 'op'))
-const profile = computed(() => people[actor.value])
+const member = computed(() => desk.value?.actor ?? actor.value)
+const merchant = computed(() => desk.value?.merchant ?? '海岬家居')
+const granted = computed(() => shared ? [...new Set(desk.value?.tasks.map(t => t.shop))] : people[actor.value].shops)
+const profile = computed(() => people[member.value])
 const markets = computed<Market[]>(() => {
-  const allowed = profile.value.shops
+  const allowed = granted.value
   return allowed.length > 1 ? ['all', ...allowed] : [...allowed]
 })
-const market = ref(preference('market', markets.value, markets.value[0] ?? 'all'))
+const market = ref<Market>(shared ? 'all' : preference('market', markets.value, markets.value[0] ?? 'all'))
 const route = ref(readRoute(location.hash))
 const page = computed(() => route.value.page)
 const heading = computed(() => page.value === 'health' ? '服务状态' : pages[page.value])
-const visible = computed(() => visibleTasks(actor.value, market.value))
+const visible = computed(() => shared ? desk.value?.tasks ?? [] : visibleTasks(actor.value, market.value))
 const scoped = computed(() => visible.value.filter(t => page.value === 'inbox' || page.value === t.workspace))
-const mine = computed(() => scoped.value.filter(t => t.owner === actor.value))
+const mine = computed(() => scoped.value.filter(t => t.owner === member.value))
 const reverse = ref(false)
 const queue = computed(() => {
   const items = route.value.mine ? mine.value : scoped.value
@@ -41,6 +48,7 @@ const current = computed(() => {
   if (target) return visible.value.find(t => t.workspace === target.workspace && t.id === target.id)
   return queue.value[0]
 })
+const ticket = computed(() => desk.value?.tasks.find(t => t === current.value))
 const query = ref('')
 const search = ref<HTMLDialogElement>()
 const matches = computed(() => searchTasks(visible.value, query.value))
@@ -48,11 +56,12 @@ const matches = computed(() => searchTasks(visible.value, query.value))
 function refresh() {
   if (search.value?.open) search.value.close()
   route.value = readRoute(location.hash)
+  if (desk.value) void reload()
 }
 
-function openSearch() {
+async function openSearch() {
   query.value = ''
-  search.value?.showModal()
+  if (!shared || (await reload() && desk.value?.tasks.length)) search.value?.showModal()
 }
 
 function keyboard(event: KeyboardEvent) {
@@ -63,6 +72,13 @@ function keyboard(event: KeyboardEvent) {
   }
 }
 
+watch(desk, (value, previous) => {
+  if (!value || previous?.tasks.some(old => !value.tasks.some(t => t.id === old.id))) {
+    if (search.value?.open) search.value.close()
+    query.value = ''
+    reverse.value = false
+  }
+})
 watch(heading, title => { document.title = title + ' · AI 运营工作台' }, { immediate: true })
 watch(actor, () => { market.value = markets.value[0] ?? 'all' })
 watch([actor, market], () => {
@@ -88,13 +104,15 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <HealthPage v-if="page === 'health'" />
-  <div v-else class="workbench">
+  <DemoLogin v-if="shared && !desk" :busy="busy" :notice="notice" @enter="signIn" />
+  <HealthPage v-else-if="page === 'health'" />
+  <div v-else class="workbench" :class="{ shared }">
     <header class="topbar">
       <a href="#/inbox" class="logo"><img src="./mark.svg?no-inline" alt="" width="32" height="32" />AI 运营工作台</a>
       <div class="context">
-        <span class="merchant"><ShopIcon />海岬家居<ArrowRight /></span>
-        <label v-if="markets.length" class="choice">
+        <span class="merchant"><ShopIcon />{{ merchant }}<ArrowRight /></span>
+        <span v-if="desk && granted.length">{{ granted.map(s => shops[s]).join('、') }}</span>
+        <label v-else-if="markets.length" class="choice">
           {{ shops[market] }}<ArrowDown v-if="markets.length > 1" />
           <select v-model="market" aria-label="店铺范围" :disabled="markets.length === 1">
             <option v-for="shop in markets" :key="shop" :value="shop">{{ shops[shop] }}</option>
@@ -102,11 +120,16 @@ onUnmounted(() => {
         </label>
         <span v-else>无店铺权限</span>
       </div>
-      <span class="demo-label">演示数据</span>
-      <button class="search-trigger" aria-label="搜索工作台" @click="openSearch">
+      <span class="demo-label">{{ desk ? '协作演示' : '演示数据' }}</span>
+      <button class="search-trigger" :disabled="shared && !visible.length" aria-label="搜索工作台" @click="openSearch">
         <Search /><span>搜索任务、SKU 或编号</span><kbd>Ctrl K</kbd>
       </button>
-      <label class="choice identity">
+      <div v-if="desk" class="identity choice">
+        <b class="avatar">{{ profile.name[0] }}</b>{{ profile.name }}
+        <button :disabled="busy" @click="reload">刷新</button>
+        <button @click="signOut()">退出</button>
+      </div>
+      <label v-else class="choice identity">
         <b class="avatar">{{ profile.name[0] }}</b><span>{{ profile.name }} · </span>{{ profile.role }}<ArrowDown />
         <select v-model="actor" aria-label="切换演示身份">
           <option v-for="(person, key) in people" :key="key" :value="key">{{ person.name }} · {{ person.role }}</option>
@@ -124,25 +147,30 @@ onUnmounted(() => {
       <a class="health-link" href="#/health"><Monitor />服务状态</a>
     </nav>
 
+    <div v-if="desk && notice" role="alert" class="notice">
+      {{ notice }}<button aria-label="关闭提示" @click="notice = ''"><Close /></button>
+    </div>
+
     <main v-if="page === 'settings' && !route.target" class="settings">
       <h1>管理设置</h1>
       <section>
-        <h2><House />海岬家居</h2>
+        <h2><House />{{ merchant }}</h2>
         <dl>
           <dt>当前身份</dt><dd>{{ profile.name }} · {{ profile.role }}</dd>
-          <dt>可见店铺</dt><dd>{{ profile.shops.map(s => shops[s]).join('、') || '未授权' }}</dd>
-          <dt>资料来源</dt><dd>合成演示资料，仅供内部预览</dd>
+          <dt>可见店铺</dt><dd>{{ granted.map(s => shops[s]).join('、') || '未授权' }}</dd>
+          <dt>资料来源</dt><dd>{{ desk ? '本机演示库，共享记录' : '合成演示资料，仅供内部预览' }}</dd>
           <dt>真实身份源</dt><dd>未接入</dd>
           <dt>AI 模型及店铺渠道</dt><dd>未接入</dd>
         </dl>
-        <p>演示身份只影响本页样例。正式店铺权限由服务端核验。</p>
+        <p v-if="desk">固定响应仅用于流程演示。请在事项详情选择本次运行方式。草稿仅内部保存。</p>
+        <p v-else>演示身份只影响本页样例。正式店铺权限由服务端核验。</p>
         <a class="primary" href="#/health"><Monitor />检查服务状态</a>
       </section>
     </main>
 
     <main v-else-if="!markets.length" class="empty">
       <Lock /><h1>当前身份没有业务权限</h1>
-      <p>请联系管理员授权，或切换演示身份。</p><a href="#/settings">查看管理设置</a>
+      <p>{{ desk ? '请联系管理员补充授权。' : '请联系管理员授权，或切换演示身份。' }}</p><a href="#/settings">查看管理设置</a>
     </main>
 
     <main v-else class="workspace" :class="{ opened: route.target, standalone: page === 'settings' }">
@@ -162,7 +190,11 @@ onUnmounted(() => {
             <span class="brief">
               <strong>{{ task.title }}</strong>
               <span>{{ task.summary }}</span>
-              <span class="meta"><b class="tag">{{ task.state }}</b>{{ shops[task.shop] }}<time>{{ task.due }}</time></span>
+              <span class="meta">
+                <b class="tag">{{ task.owner ? task.state : '待认领' }}</b>{{ shops[task.shop] }}
+                <span v-if="shared && task.owner">{{ people[task.owner].name }}</span>
+                <time>{{ task.due }}</time>
+              </span>
             </span>
           </a>
           <div v-if="!queue.length" class="empty">
@@ -172,8 +204,12 @@ onUnmounted(() => {
           </div>
         </div>
       </section>
-      <TaskDetail v-if="current" :key="[actor, market, current.id].join('-')" :task="current"
-                  :return-url="listLink(page, route.mine)" :origin="heading" :explicit="!!route.target" />
+      <TaskDetail v-if="current" :key="[member, market, current.id, ticket?.evidenceRevision].join('-')" :task="current"
+                  :shared="shared" :recheck="shared ? reload : undefined"
+                  :return-url="listLink(page, route.mine)" :origin="heading" :explicit="!!route.target">
+        <TaskCollaboration v-if="ticket && desk" :ticket="ticket" :actor="desk.actor" :busy="busy"
+                       @submit="submit(ticket, $event)" />
+      </TaskDetail>
       <div v-else-if="route.target" class="empty">
         <Lock /><h2>当前范围无法打开这条记录</h2>
         <p>请检查链接、店铺或身份权限。</p>
@@ -181,7 +217,7 @@ onUnmounted(() => {
       </div>
     </main>
 
-    <dialog ref="search" aria-label="搜索工作台" @click.self="search?.close()">
+    <dialog v-if="!shared || visible.length" ref="search" aria-label="搜索工作台" @click.self="search?.close()">
       <section>
         <div class="dialog-head">
           <Search />

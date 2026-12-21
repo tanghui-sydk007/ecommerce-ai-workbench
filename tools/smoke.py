@@ -1,6 +1,6 @@
 """在临时回环端口验证打包后的可执行 JAR。"""
 
-from contextlib import closing
+from contextlib import closing, contextmanager
 from html.parser import HTMLParser
 from http.client import HTTPConnection, HTTPException
 import json
@@ -78,7 +78,8 @@ def _check_home(port):
             raise RuntimeError(f"JAR 首页资源为空或类型错误，路径为 {path.partition('?')[0]}")
 
 
-def verify(jar: Path, java: str, env: dict[str, str]) -> None:
+@contextmanager
+def running(jar: Path, java: str, env: dict[str, str]):
     jar = jar.resolve()
     with socket.socket() as listener:
         listener.bind((HOST, 0))
@@ -87,11 +88,7 @@ def verify(jar: Path, java: str, env: dict[str, str]) -> None:
     process = subprocess.Popen(command, cwd=jar.parent, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         _wait_for_readiness(process, port)
-        _check_home(port)
-        _probe(port, "liveness")
-        _probe(port, "cache")
-        for path in ("/actuator/health", "/actuator/env", "/api/private"):
-            _get(port, path, expected=403)
+        yield port
     finally:
         if process.poll() is None:
             process.terminate()
@@ -100,4 +97,13 @@ def verify(jar: Path, java: str, env: dict[str, str]) -> None:
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait()
+
+
+def verify(jar: Path, java: str, env: dict[str, str]) -> None:
+    with running(jar, java, env) as port:
+        _check_home(port)
+        _probe(port, "liveness")
+        _probe(port, "cache")
+        for path in ("/actuator/health", "/actuator/env", "/api/private", "/api/demo/desk"):
+            _get(port, path, expected=403)
     print("JAR 冒烟通过，已检查首页、静态资源、三项健康探针和受限路径。", flush=True)

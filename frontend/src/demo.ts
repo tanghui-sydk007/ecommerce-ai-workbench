@@ -24,7 +24,7 @@ export interface Task {
   id: string
   workspace: 'goods' | 'cases'
   shop: Shop
-  owner: Actor
+  owner: Actor | null
   kind: '规格差异' | '客户来信' | '图片纠正' | '多语文案'
   title: string
   summary: string
@@ -43,7 +43,7 @@ const newBatch = {
   text: 'B2 批次适用于厚度 15–32 mm 的平直桌板，切换前订单须查实际批次。',
 }
 
-const tasks: Task[] = [
+const tasks = [
   {
     id: 'US-103', workspace: 'goods', shop: 'us', owner: 'op', kind: '规格差异',
     title: '美国站 B 款夹持上限变更', summary: '新批次从 35 mm 调整为 32 mm', due: '10:30', state: '待核对',
@@ -86,7 +86,7 @@ const tasks: Task[] = [
       oldBatch,
     ],
   },
-]
+] satisfies Task[]
 
 export function visibleTasks(actor: Actor, market: Market) {
   const allowed: readonly Shop[] = people[actor].shops
@@ -95,6 +95,6 @@ export function visibleTasks(actor: Actor, market: Market) {
 
 export function searchTasks(rows: Task[], query: string) {
   const key = query.trim().toLowerCase()
-  return rows.filter(t => [t.id, t.title, t.summary, t.kind, shops[t.shop], people[t.owner].name,
+  return rows.filter(t => [t.id, t.title, t.summary, t.kind, shops[t.shop], t.owner ? people[t.owner].name : '待认领',
     'CABLE-01 桌下理线架 B 款'].some(term => term.toLowerCase().includes(key)))
 }

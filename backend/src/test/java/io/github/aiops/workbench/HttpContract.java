@@ -20,7 +20,7 @@ abstract class HttpContract {
     @ParameterizedTest
     @ValueSource(strings = {"/actuator", "/actuator/env", "/actuator/health",
             "/actuator/health/readiness/db", "/actuator/health/cache/redis",
-            "/login", "/api/private", "/history/JP/1?role=ADMIN", "/search", "/todo"})
+            "/login", "/api/private", "/api/demo/desk", "/history/JP/1?role=ADMIN", "/search", "/todo"})
     void deniesUnlistedPaths(String path) throws Exception {
         assertEquals(403, request("GET", path).statusCode());
     }
