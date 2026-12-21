@@ -26,6 +26,7 @@ const edits = reactive(new Map<string, Edit>())
 const state = shallowRef<State>()
 const display = inject(displayKey, null)
 const inspecting = ref(false)
+const inspectedShop = ref('')
 const edit = computed(() => state.value && edits.get(state.value.mapping))
 const dirty = computed(() => !!edit.value && !same(edit.value.base, edit.value.draft))
 const stale = computed(() => !!edit.value && edit.value.version !== state.value?.draftVersion)
@@ -37,7 +38,8 @@ function name(id: string) {
   return state.value ? actorName(state.value, id) : '经授权人员'
 }
 const historyLink = computed(() => props.reviewUrl && state.value
-  ? props.reviewUrl + '&mapping=' + encodeURIComponent(state.value.mapping) + '&history=1'
+  ? props.reviewUrl + '&mapping=' + encodeURIComponent(inspecting.value && inspectedShop.value
+    ? inspectedShop.value : state.value.mapping) + '&history=1'
   : props.reviewUrl)
 const confirmation = ref<HTMLDialogElement>()
 const eligible = computed(() => !!state.value?.draft && !!state.value.report && !state.value.report.blocked
@@ -216,7 +218,7 @@ async function downloadFile(item: Delivery) {
         <span>{{ task.id }} · {{ task.title }}</span>
       </header>
       <DisplayDesk v-if="inspecting && display && reviewUrl && state" :task="task" :editable="editable"
-                   :busy="busy" :initial="state.mapping" :load="display" />
+                   :busy="busy" :initial="state.mapping" :load="display" @shop="inspectedShop = $event" />
       <template v-else>
       <div class="heading group">
         <h1>商品文案与交付</h1>

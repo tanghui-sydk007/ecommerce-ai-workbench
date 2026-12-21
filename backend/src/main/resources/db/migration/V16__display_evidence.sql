@@ -19,7 +19,8 @@ CREATE TABLE display_record (
         REFERENCES product_listing (merchant_id,store_id,workspace,object_id,mapping),
     FOREIGN KEY (merchant_id,store_id,workspace,object_id,mapping,target_id)
         REFERENCES display_record (merchant_id,store_id,workspace,object_id,mapping,request_id),
-    CHECK ((command = 'CREATE') = (request_id = target_id))
+    CHECK ((command = 'CREATE') = (request_id = target_id)),
+    CHECK (command <> 'RECORD' OR (body #>> '{evidence,mapping}') IS NOT DISTINCT FROM mapping)
 );
 
 ALTER TABLE display_record ENABLE ROW LEVEL SECURITY;

@@ -108,6 +108,41 @@ class DisplayDeskIT extends R1aFixture {
     }
 
     @Test
+    void originalArrivalOrderDoesNotInventAClosureOrARevision() {
+        var first = create(JP, plan(DAY.required("target").required("version").asString(),
+                "submitted", DAY.required("submitted").asString()));
+        var snapshots = DAY.required("observations");
+        var correct = record(first, observed(snapshots.get(0), null));
+        var late = record(correct, observed(snapshots.get(1), null));
+        var rollback = record(late, observed(snapshots.get(2), null));
+        var found = rollback.items().getFirst().finding();
+        assertEquals(Status.MATCH, late.items().getFirst().finding().current());
+        assertEquals(Status.MISMATCH, found.current());
+        assertEquals(Status.UNVERIFIED, found.display());
+        assertEquals(Kind.UNKNOWN, found.delivery());
+        assertEquals(0, found.reopened());
+        assertTrue(record(rollback, observed(snapshots.get(3), null)).duplicate());
+    }
+
+    @Test
+    void identifiableRevisionAndConflictingProofsInTheSecondWindow() {
+        var fixture = input("F34").required("fixture");
+        var actions = fixture.required("actions");
+        var snapshots = fixture.required("observations");
+        create(JP, plan("V1", actions.get(0).get(0).asString(), actions.get(0).get(1).asString()));
+        var second = create(JP, plan("V2", actions.get(1).get(0).asString(), actions.get(1).get(1).asString()));
+        var late = record(second, observed(snapshots.get(0), "V1"));
+        assertEquals(Status.MATCH, late.items().getFirst().finding().display());
+        assertEquals(Status.UNVERIFIED, late.items().getLast().finding().display());
+        assertTrue(record(late, observed(snapshots.get(1), "V1")).duplicate());
+        var one = record(late, observed(snapshots.get(2), "V2"));
+        assertEquals(Status.MATCH, one.items().getLast().finding().display());
+        var both = record(one, observed(snapshots.get(3), "V2"));
+        assertEquals(Status.CONFLICT, both.items().getLast().finding().display());
+        assertEquals(Status.MATCH, both.items().getFirst().finding().display());
+    }
+
+    @Test
     void twoWindowsAreNotRevisionProofAndContradictionsPreserveBothDecisions() {
         var input = input("F34").required("fixture");
         var actions = input.required("actions");
@@ -178,6 +213,67 @@ class DisplayDeskIT extends R1aFixture {
         assertEquals(1, state.coverage().stream().mapToInt(DisplayDesk.CoverageRow::pending).sum());
         assertEquals(List.of("L-BOX"), state.coverage().stream().filter(r -> r.missing() > 0)
                 .map(r -> r.listing().mapping()).toList());
+    }
+
+    @Test
+    void noForeignOriginalInLocalHistoryOrDedupIndex() {
+        var state = create("L-US", plan("US", null, null));
+        var foreign = observed(DAY.required("observations").get(0), "JP");
+        assertThrows(IllegalArgumentException.class, () -> record(state, foreign));
+        assertEquals(state, desk.read(target, "L-US"));
+    }
+
+    @Test
+    void existingProofIsReusedButOldImagesCannotCloseCurrentAfterAReplacement() {
+        var scope = create(JP, plan("check", null, null));
+        var evidence = observed(DAY.required("observations").get(0), "V2");
+        close(record(scope, evidence));
+        var changed = create(JP, plan("V2", "one", "10:00"));
+        assertEquals(Status.MATCH, changed.items().getLast().finding().display());
+        assertTrue(record(changed, evidence).duplicate());
+        var replaced = create(JP, plan("V3", "two", "11:30"));
+        assertFalse(replaced.items().getFirst().finding().closed());
+        assertEquals(Status.UNVERIFIED, replaced.items().getFirst().finding().current());
+        var newer = create(JP, plan("new-check", null, null));
+        assertFalse(newer.items().getLast().finding().eligible());
+        assertEquals(Status.MATCH, newer.items().get(1).finding().display());
+        assertEquals(newer, desk.read(target, JP));
+    }
+
+    @Test
+    void oldEvidenceCannotBypassTheLastChangeByChoosingCurrentOnly() {
+        create(JP, plan("V3", "two", "11:30"));
+        var scope = create(JP, plan("check", null, null));
+        var late = record(scope, observed(DAY.required("observations").get(0), "V2"));
+        assertThrows(IllegalArgumentException.class, () -> close(late));
+    }
+
+    @Test
+    void sameSourceDifferentContentRequiresReviewEvenWhenTheSecondTimeIsEarlier() {
+        var scope = create(JP, plan("check", null, null));
+        var evidence = observed(DAY.required("observations").get(0), "V2");
+        var saved = close(record(scope, evidence));
+        var altered = new Evidence(Kind.OBSERVATION, Method.MANUAL, evidence.source(), evidence.event(), "1",
+                evidence.reference(), JP, "JP", "ja-JP", "CABLE-01", "B", IMAGE, "V2", at("10:59"), at("12:00"),
+                "45 mm", Coverage.CLEAR, null);
+        var result = record(saved, altered);
+        var finding = result.items().getFirst().finding();
+        assertEquals(Status.CONFLICT, finding.current());
+        assertFalse(finding.closed());
+        assertEquals(1, finding.reopened());
+        assertTrue(record(result, altered).duplicate());
+        assertEquals(result, desk.read(target, JP));
+    }
+
+    @Test
+    void afterClosureContradictionsReturnToReviewOnce() {
+        var scope = create(JP, plan("check", null, null));
+        var pair = input("F34").required("fixture").required("observations");
+        var first = close(record(scope, observed(pair.get(2), null)));
+        var both = record(first, observed(pair.get(3), null)).items().getFirst();
+        assertEquals(Status.CONFLICT, both.finding().current());
+        assertFalse(both.finding().closed());
+        assertEquals(1, both.finding().reopened());
     }
 
     @Test

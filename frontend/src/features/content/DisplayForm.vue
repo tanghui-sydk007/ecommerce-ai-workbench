@@ -12,6 +12,16 @@ const imported = shallowRef<Evidence>()
 const fileError = ref('')
 const reading = ref(false)
 const checked = ref(false)
+const mismatch = computed(() => {
+  if (!props.item) return ''
+  const row = imported.value ?? proof.value
+  const item = props.item.target
+  if (row.mapping !== props.shop.mapping || row.market !== props.shop.market) return '店铺或市场不符'
+  if (row.sku !== props.shop.sku || row.variant !== props.shop.variant) return '商品或款式不符'
+  if (row.locale !== item.locale || row.location.kind !== item.location.kind || row.location.slot !== item.location.slot
+      || (row.location.region ?? '') !== (item.location.region ?? '')) return '语言或位置不符'
+  return ''
+})
 const timeHint = '2026-12-12T11:00:00+09:00'
 const timePattern = '[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(:[0-9]{2})?(Z|[+\\-][0-9]{2}:[0-9]{2})'
 
@@ -32,7 +42,7 @@ async function readFile(event: Event) {
 }
 
 function submit() {
-  if (props.busy || reading.value || fileError.value || !checked.value) return
+  if (props.busy || reading.value || fileError.value || mismatch.value || !checked.value) return
   if (!props.item) {
     const target = { ...goal.value }
     if (target.goal === 'CURRENT') {
@@ -128,6 +138,9 @@ function submit() {
       </label>
     </div>
     <label class="group"><input v-model="checked" type="checkbox" required>已核对来源、适用范围和位置</label>
-    <button class="primary" :disabled="busy || reading || !!fileError || !checked">{{ item ? '保存证据' : '保存核验位置' }}</button>
+    <p v-if="mismatch" role="alert">{{ mismatch }}，请切换到对应的核验位置，原件不会存入这里。</p>
+    <button class="primary" :disabled="busy || reading || !!fileError || !!mismatch || !checked">
+      {{ item ? '保存证据' : '保存核验位置' }}
+    </button>
   </form>
 </template>

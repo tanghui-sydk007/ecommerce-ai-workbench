@@ -26,9 +26,13 @@ public final class DisplayReview {
     private int reopened;
 
     DisplayReview(Listing listing, Target target, Instant end) {
+        this(listing, target, instant(target.changedAt()), end);
+    }
+
+    DisplayReview(Listing listing, Target target, Instant start, Instant end) {
         this.listing = listing;
         this.target = target;
-        this.start = instant(target.changedAt());
+        this.start = start;
         this.end = end;
     }
 
@@ -59,6 +63,20 @@ public final class DisplayReview {
     }
 
     String record(Evidence item, boolean disputed) {
+        // A conflicting revision of the proof in use invalidates it even when it claims an earlier time.
+        if (disputed) {
+            if (observation != null && item.key().equals(observation.key())) conflict = true;
+            if (receipt != null && item.key().equals(receipt.key())) receiptConflict = true;
+        }
+        String note = consider(item, disputed);
+        if (closed && !finding().eligible()) {
+            closed = false;
+            reopened++;
+        }
+        return note;
+    }
+
+    private String consider(Evidence item, boolean disputed) {
         String exclusion = item.excluded(listing, target);
         if (exclusion != null) return exclusion;
         var at = instant(item.observedAt());
@@ -73,7 +91,6 @@ public final class DisplayReview {
             receiptConflict |= disputed || order == 0 && receipt.kind() != item.kind();
             receipt = item;
             if (receiptConflict) return "回执矛盾，待复核";
-            if (item.kind() == Kind.REJECTED && target.goal() == Goal.BOTH) reopen();
             return "仅记录交付与提交";
         }
         if (start != null && !at.isAfter(start)) return "未晚于变更，仅补历史";
@@ -95,14 +112,6 @@ public final class DisplayReview {
                 && supplied(observation.observedRevision()) && !item.observedRevision().equals(observation.observedRevision()));
         if (order > 0 || linked(item)) observation = item;
         if (conflict) return "证据矛盾，待复核";
-        if (current() == Status.MISMATCH) reopen();
         return linked(item) ? "已核对目标位置" : "仅能说明当时现状，不能指认本次修订";
-    }
-
-    private void reopen() {
-        if (closed) {
-            closed = false;
-            reopened++;
-        }
     }
 }

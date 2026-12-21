@@ -8,6 +8,7 @@ import { deliveries, kinds, methods, place, purposes, ranges, statuses,
 const props = defineProps<{
   task: Task, editable: boolean, busy: boolean, initial: string, load: DisplayResource,
 }>()
+const emit = defineEmits<{ shop: [mapping: string] }>()
 const state = shallowRef<DisplayState>()
 const selected = ref('')
 const mapping = ref(props.initial)
@@ -33,6 +34,7 @@ async function refresh(next: string, input?: Input) {
     editing.value = undefined
   }
   mapping.value = next
+  emit('shop', next)
   try {
     const data = await props.load(props.task, next, change)
     if (turn !== id) return
@@ -78,7 +80,7 @@ onUnmounted(() => { ++turn })
       </div>
       <div class="group picker">
         <label v-if="state.items.length">核验位置
-          <select v-model="selected" :disabled="busy || !!editing" @change="notice = ''">
+          <select v-model="selected" aria-label="核验位置" :disabled="busy || !!editing" @change="notice = ''">
             <option v-for="i in state.items" :key="i.id" :value="i.id">
               {{ place(i.target.location) }} · {{ i.target.locale }} · {{ i.target.revision }} ·
               {{ purposes[i.target.goal] }}{{ i.until ? '（历史）' : '' }}

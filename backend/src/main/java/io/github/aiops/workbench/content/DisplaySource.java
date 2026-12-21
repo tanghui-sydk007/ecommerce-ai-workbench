@@ -84,9 +84,6 @@ public final class DisplaySource {
             }
         }
 
-        boolean samePlace(Target other) {
-            return location.equals(other.location) && locale.equals(other.locale);
-        }
     }
 
     record EventKey(String source, String event, String revision) {}
@@ -125,10 +122,16 @@ public final class DisplaySource {
                     && coverage == other.coverage && Objects.equals(operation, other.operation);
         }
 
-        String excluded(Listing shop, Target target) {
+        String scopeError(Listing shop, Target target) {
             if (!shop.mapping().equals(mapping) || !shop.market().equals(market)) return "店铺或市场不符";
             if (!shop.sku().equals(sku) || !shop.variant().equals(variant)) return "商品或款式不符";
             if (!target.locale.equals(locale) || !target.location.equals(location)) return "语言或位置不符";
+            return null;
+        }
+
+        String excluded(Listing shop, Target target) {
+            String error = scopeError(shop, target);
+            if (error != null) return error;
             if (method == Method.ORAL || !supplied(source) || !supplied(reference)) return "只有线索，需可复核来源";
             if (!supplied(observedAt)) return "缺观察时间";
             if (instant(observedAt).isAfter(instant(receivedAt))) return "观察时间晚于收件，请核对时区";

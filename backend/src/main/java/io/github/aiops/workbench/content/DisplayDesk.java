@@ -136,6 +136,13 @@ public class DisplayDesk {
     }
 
     private record Place(Position position, String locale) {}
+    private record Proof(long version, UUID actor, Instant at, Evidence evidence, boolean disputed) {}
+    private static class Timeline {
+        final List<GoalRecord> goals = new ArrayList<>();
+        final List<Proof> proofs = new ArrayList<>();
+        Instant lastChange;
+    }
+
     private static class GoalRecord {
         final UUID id;
         final Target target;
@@ -155,20 +162,30 @@ public class DisplayDesk {
 
         // A subsequently registered replacement can predate an already received observation.
         // Preserve prior decisions in the timeline and recompute only this bounded interval.
-        void bound(Listing listing, Instant end) {
+        void bound(Listing listing, Instant start, Instant end) {
             until = end;
-            review = new DisplayReview(listing, target, end);
+            review = new DisplayReview(listing, target, start, end);
             for (Step step : history) {
                 if (step.evidence() != null) review.record(step.evidence(), step.disputed());
-                if (step.action() == Command.CLOSE && review.finding().eligible()) review.close();
+                if (step.action() == Command.CLOSE && review.finding().eligible() && !review.finding().closed()) {
+                    review.close();
+                }
             }
+        }
+
+        void observe(Proof proof, boolean reused) {
+            String note = review.record(proof.evidence(), proof.disputed());
+            if (proof.disputed()) note = "同一来源标识异文，待复核 · " + note;
+            if (reused) note = "沿用原件复核 · " + note;
+            history.add(new Step(proof.version(), proof.actor(), proof.at(), Command.RECORD, proof.evidence(),
+                    note, review.finding(), proof.disputed()));
         }
     }
 
     private static class Board {
         final Listing listing;
         final Map<UUID, GoalRecord> records = new LinkedHashMap<>();
-        final Map<Place, List<GoalRecord>> positions = new HashMap<>();
+        final Map<Place, Timeline> positions = new HashMap<>();
         final Map<EventKey, List<Evidence>> originals = new HashMap<>();
         long version;
 
@@ -194,7 +211,9 @@ public class DisplayDesk {
         boolean duplicate(Change input) {
             Evidence item = input.evidence();
             if (item == null) return false;
-            if (!records.containsKey(input.targetId())) throw new IllegalArgumentException();
+            // Never store an original under another listing's grants, even as a rejected clue.
+            var goal = records.get(input.targetId());
+            if (goal == null || item.scopeError(listing, goal.target) != null) throw new IllegalArgumentException();
             return originals.getOrDefault(item.key(), List.of()).stream().anyMatch(item::sameOriginal);
         }
 
@@ -205,13 +224,13 @@ public class DisplayDesk {
             if (selected == null) throw new IllegalArgumentException();
             var target = selected.target;
             var place = new Place(target.location(), target.locale());
-            var goals = positions.computeIfAbsent(place, k -> new ArrayList<>());
+            var timeline = positions.computeIfAbsent(place, k -> new Timeline());
             var evidence = command.evidence();
             if (evidence == null) {
                 if (command.action() == Command.CREATE) {
-                    register(goals, selected);
+                    register(timeline, selected);
                     records.put(selected.id, selected);
-                    goals.add(selected);
+                    timeline.goals.add(selected);
                 } else {
                     if (selected.until != null) throw new Conflict();
                     selected.review.close();
@@ -221,30 +240,38 @@ public class DisplayDesk {
                 return;
             }
             var known = originals.computeIfAbsent(evidence.key(), k -> new ArrayList<>());
-            boolean disputed = !known.isEmpty();
+            var proof = new Proof(version, actor, at, evidence, !known.isEmpty());
             known.add(evidence);
-            for (var goal : goals) {
-                // Observations can answer more than one question at this exact location.
-                // A receipt belongs exclusively to its declared operation.
-                if (goal != selected && (evidence.kind() != Kind.OBSERVATION
-                        || evidence.excluded(listing, target) != null)) continue;
-                String note = goal.review.record(evidence, disputed);
-                if (disputed) note = "同一来源标识异文，待复核 · " + note;
-                goal.history.add(new Step(version, actor, at, command.action(), evidence, note,
-                        goal.review.finding(), disputed));
+            timeline.proofs.add(proof);
+            for (var goal : timeline.goals) {
+                if (goal == selected || relevant(goal.target, evidence)) goal.observe(proof, false);
             }
         }
 
-        private void register(List<GoalRecord> goals, GoalRecord selected) {
+        private boolean relevant(Target target, Evidence item) {
+            return item.kind() == Kind.OBSERVATION || target.operation() != null && target.operation().equals(item.operation());
+        }
+
+        private void register(Timeline timeline, GoalRecord selected) {
             Target next = selected.target;
-            for (var previous : goals) {
+            var start = instant(next.changedAt());
+            for (var previous : timeline.goals) {
                 if (previous.target.revision().equals(next.revision()) && previous.target.goal() == next.goal()) {
                     throw new Conflict();
                 }
-                if (previous.target.goal() == Goal.CURRENT || next.goal() == Goal.CURRENT) continue;
-                if (previous.target.operation().equals(next.operation())
-                        || !instant(next.changedAt()).isAfter(instant(previous.target.changedAt()))) throw new Conflict();
-                if (previous.until == null) previous.bound(listing, instant(next.changedAt()));
+                if (next.goal() == Goal.CURRENT) continue;
+                if (previous.target.goal() == Goal.CURRENT) {
+                    previous.bound(listing, start, null);
+                    continue;
+                }
+                var from = instant(previous.target.changedAt());
+                if (previous.target.operation().equals(next.operation()) || !start.isAfter(from)) throw new Conflict();
+                if (previous.until == null) previous.bound(listing, from, start);
+            }
+            if (next.goal() == Goal.CURRENT) selected.bound(listing, timeline.lastChange, null);
+            else timeline.lastChange = start;
+            for (var proof : timeline.proofs) {
+                if (relevant(next, proof.evidence())) selected.observe(proof, true);
             }
         }
     }
