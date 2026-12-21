@@ -1,0 +1,33 @@
+import type { Page, Task } from './demo'
+
+export interface Route {
+  page: Page | 'health'
+  mine: boolean
+  target?: { workspace: string, id: string }
+}
+
+export function readRoute(hash: string): Route {
+  const [path, query] = hash.slice(2).split('?')
+  const params = new URLSearchParams(query)
+  const [page, ...rest] = (path || 'inbox').split('/')
+  if (page === 'health' || page === 'settings') return { page, mine: false }
+  if (page !== 'goods' && page !== 'cases' && page !== 'inbox') return { page: 'inbox', mine: false }
+  const mine = params.get('mine') === '1'
+  if (!rest.length) return { page, mine }
+  const from = params.get('from')
+  return {
+    page: from === 'inbox' || from === 'goods' || from === 'cases' || from === 'settings' ? from : page,
+    mine,
+    target: { workspace: page, id: rest.join('/') },
+  }
+}
+
+export function listLink(page: Route['page'], mine = false) {
+  return '#/' + page + (mine ? '?mine=1' : '')
+}
+
+export function recordLink(task: Task, origin?: Route) {
+  const link = '#/' + task.workspace + '/' + task.id
+  if (!origin) return link
+  return link + '?from=' + origin.page + (origin.mine ? '&mine=1' : '')
+}

@@ -1,10 +1,10 @@
 import { createApp, nextTick } from 'vue'
 import { afterEach, expect, it, vi } from 'vitest'
-import App from './App.vue'
+import HealthPage from './HealthPage.vue'
 
 function mountPage(request: (url: string) => Promise<Response>) {
   vi.stubGlobal('fetch', request)
-  const app = createApp(App)
+  const app = createApp(HealthPage)
   app.mount(document.body)
   return app
 }
