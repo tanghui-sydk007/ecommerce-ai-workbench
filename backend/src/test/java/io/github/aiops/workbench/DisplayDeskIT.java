@@ -184,11 +184,23 @@ class DisplayDeskIT extends R1aFixture {
 
     @Test
     void frozenInventoryIncludesASeparateMissingShopAndOnlyOneMismatch() {
+        // A third authorized shop for the same B product, distinct from the US refill listing.
+        var shopId = UUID.randomUUID();
+        var listingId = UUID.randomUUID();
+        admin(editor, db -> {
+            db.sql("""
+                    insert into object_access (merchant_id,subject_id,store_id,workspace,object_id,field_name,operation)
+                    select ?,?,?,'PRODUCT',?,'SUMMARY',op from (values ('READ'),('EDIT'),('REVIEW')) actions(op)
+                    """).params(editor.merchantId(), editor.subjectId(), shopId, listingId).update();
+            db.sql("""
+                    insert into product_listing values (?,?,'PRODUCT',?,'L-OTHER','CABLE-01','B','US',?,?)
+                    """).params(target.merchantId(), target.storeId(), target.objectId(), shopId, listingId).update();
+        });
         var field = new Position(Media.FIELD, "description", null);
         var unclear = new Position(Media.IMAGE, "image-3", "0,0,400,300");
         var subtitle = new Position(Media.SUBTITLE, "demo-clip", "1500,3700");
         var places = List.of(IMAGE, IMAGE, field, unclear, subtitle);
-        var shops = List.of(JP, "L-US", "H-A", JP, "L-BOX");
+        var shops = List.of(JP, "L-US", "H-A", JP, "L-OTHER");
         var ids = new java.util.ArrayList<UUID>();
         for (int i = 0; i < shops.size(); i++) {
             var plan = new Target(places.get(i), shops.get(i).equals(JP) ? "ja-JP" : "en-US",
@@ -211,8 +223,10 @@ class DisplayDeskIT extends R1aFixture {
         assertEquals(1, state.coverage().stream().mapToInt(DisplayDesk.CoverageRow::mismatch).sum());
         assertEquals(2, state.coverage().stream().mapToInt(DisplayDesk.CoverageRow::match).sum());
         assertEquals(1, state.coverage().stream().mapToInt(DisplayDesk.CoverageRow::pending).sum());
-        assertEquals(List.of("L-BOX"), state.coverage().stream().filter(r -> r.missing() > 0)
+        assertEquals(List.of("L-OTHER"), state.coverage().stream().filter(r -> r.missing() > 0)
                 .map(r -> r.listing().mapping()).toList());
+        login(auditor);
+        assertTrue(desk.read(target, JP).coverage().stream().noneMatch(r -> r.listing().mapping().equals("L-OTHER")));
     }
 
     @Test
