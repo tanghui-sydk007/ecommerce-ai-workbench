@@ -97,7 +97,7 @@ export function useDesk() {
   }
 
   // Reads may supersede reads. A pending write must settle before another request.
-  async function request(path: string, body?: object): Promise<boolean> {
+  async function request<T>(path: string, accept: (data: T) => void, body?: object): Promise<boolean> {
     if (!enabled || !credential || writing || (body && busy.value)) return false
     latest?.abort()
     const controller = latest = new AbortController()
@@ -126,11 +126,14 @@ export function useDesk() {
         await reload()
         return false
       }
+      if (response.status === 403) {
+        signOut('资料访问权限已变更，请重新进入或联系管理员补充授权。')
+        return false
+      }
       if (!response.ok) throw new Error()
-      const result: Desk = await response.json()
+      const result: T = await response.json()
       if (latest !== controller) return false
-      if (!['op', 'cs'].includes(result.actor) || !result.merchant || !Array.isArray(result.tasks)) throw new Error()
-      desk.value = result
+      accept(result)
       return true
     } catch {
       if (latest === controller) {
@@ -146,8 +149,22 @@ export function useDesk() {
     }
   }
 
+  function acceptDesk(result: Desk) {
+    if (!['op', 'cs'].includes(result.actor) || !result.merchant || !Array.isArray(result.tasks)) throw new Error()
+    desk.value = result
+  }
+
   function reload() {
-    return request('/api/demo/desk')
+    return request('/api/demo/desk', acceptDesk)
+  }
+
+  // Task-specific responses share the session, cancellation and write lock, but never replace the desk.
+  async function resource<T>(task: Ticket, name: 'imports', body?: object) {
+    if (!desk.value?.tasks.includes(task)) return
+    if (body) notice.value = ''
+    let result: T | undefined
+    await request<T>('/api/demo/tasks/' + encodeURIComponent(task.id) + '/' + name, data => { result = data }, body)
+    return result
   }
 
   async function signIn(code: string) {
@@ -160,7 +177,7 @@ export function useDesk() {
   function submit(task: Ticket, command: Command) {
     if (busy.value || !desk.value?.tasks.includes(task)) return
     notice.value = ''
-    return request('/api/demo/tasks/' + encodeURIComponent(task.id) + '/' + command.action, payload(task, command))
+    return request('/api/demo/tasks/' + encodeURIComponent(task.id) + '/' + command.action, acceptDesk, payload(task, command))
   }
 
   function resume() {
@@ -179,5 +196,5 @@ export function useDesk() {
       latest = undefined
     })
   }
-  return { enabled, desk, busy, notice, signIn, signOut, reload, submit }
+  return { enabled, desk, busy, notice, signIn, signOut, reload, submit, resource }
 }

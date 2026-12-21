@@ -46,6 +46,11 @@ class DemoAccounts {
             return new ObjectKey(id, STORE, area, OBJECT);
         }
 
+        // Imported documents evolve independently of the two fixed-response originals.
+        ObjectKey materials() {
+            return new ObjectKey(id, STORE, Workspace.PRODUCT, new UUID(0, 5));
+        }
+
         ObjectKey resolve(String label) {
             for (Workspace area : Workspace.values()) {
                 if (label(area).equals(label)) return target(area);

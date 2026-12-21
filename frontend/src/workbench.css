@@ -163,3 +163,7 @@
   .shared .identity button { margin-left: 2px; }
   .shared .identity .avatar { display: none; }
 }
+.workbench .imports-link { color: var(--brand); font-weight: 600; margin: 16px 0 0; width: fit-content; }
+.workbench .queue .imports-link { margin-left: 20px; }
+.workbench .imports-link:hover { text-decoration: underline; }
+.workbench .imports-link svg:last-child { width: 13px; }

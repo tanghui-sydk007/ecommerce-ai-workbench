@@ -17,7 +17,8 @@ export default defineConfigWithVueTs(
   { files: ['**/*.{vue,ts}'] },
   ...pluginVue.configs['flat/essential'],
   vueTsConfigs.recommended,
-  feature('desk', ['**/collaboration/**', '**/health/**']),
-  feature('collaboration', ['**/health/**', '**/desk/**', '!**/desk/model']),
-  feature('health', ['**/desk/**', '**/collaboration/**']),
+  feature('desk', ['**/facts/**', '**/collaboration/**', '**/health/**']),
+  feature('collaboration', ['**/facts/**', '**/health/**', '**/desk/**', '!**/desk/model']),
+  feature('facts', ['**/collaboration/**', '**/health/**', '**/desk/**', '!**/desk/model']),
+  feature('health', ['**/facts/**', '**/desk/**', '**/collaboration/**']),
 )

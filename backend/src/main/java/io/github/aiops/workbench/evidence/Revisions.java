@@ -3,6 +3,8 @@ package io.github.aiops.workbench.evidence;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -61,6 +63,7 @@ public class Revisions {
                         Location location, boolean withdrawn) {}
 
     public record Citation(Source source, Purpose purpose, Location location) {}
+    public record Registration(Source source, Location location) {}
 
     public static class Conflict extends RuntimeException {
         Conflict(String message) {
@@ -132,17 +135,70 @@ public class Revisions {
         return actor.subjectId();
     }
 
+    private static String signature(Source source, Location location, Change change) {
+        var owner = source.owner();
+        return String.join("/", Long.toString(change.expectedRevision()), change.reason().name(),
+                owner.merchantId().toString(), owner.storeId().toString(), owner.workspace().name(),
+                owner.objectId().toString(), source.documentId().toString(), Long.toString(source.version()),
+                source.dataClass().name(), location == null ? "" : location.anchor().name() + "/" + location.position());
+    }
+
+    /** Same-owner pairs only. The caller holds its batch replay key in this transaction. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Map<Source, Long> registerAndCite(ObjectKey target, long expected, List<Registration> entries) {
+        if (entries.isEmpty() || entries.size() > 200) throw new IllegalArgumentException("Invalid batch size");
+        for (var entry : entries) {
+            if (!target.equals(entry.source().owner())) throw new AccessDeniedException("Source unavailable");
+            Objects.requireNonNull(entry.location());
+        }
+        var first = entries.getFirst().source();
+        authorize(target, Operation.REGISTER, first);
+        authorize(target, Operation.CITE, first);
+        long revision = lockOrCreate(target);
+        authorize(target, Operation.REGISTER, first);
+        var actor = authorize(target, Operation.CITE, first);
+        if (revision != expected) throw new Conflict("Revision changed");
+        var sources = new ArrayList<Object[]>();
+        var events = new ArrayList<Object[]>();
+        var citations = new HashMap<Source, Long>();
+        for (var entry : entries) {
+            var source = entry.source();
+            var location = entry.location();
+            var id = UUID.randomUUID();
+            sources.add(new Object[]{target.merchantId(), id, target.storeId(), target.workspace().name(),
+                    target.objectId(), source.documentId(), source.version(), source.dataClass().name()});
+            var register = new Change(UUID.randomUUID(), revision, source.version() == 1 ? Reason.RECEIVED : Reason.CORRECTION);
+            events.add(new Object[]{++revision, Operation.REGISTER.name(), register.requestKey(),
+                    signature(source, null, register), register.reason().name(), id, null, null, null});
+            var cite = new Change(UUID.randomUUID(), revision, Reason.REVIEW);
+            events.add(new Object[]{++revision, Operation.CITE.name(), cite.requestKey(), signature(source, location, cite),
+                    cite.reason().name(), id, purpose(target).name(), location.anchor().name(), location.position()});
+            citations.put(source, revision);
+        }
+        int inserted = jdbc.sql("""
+                insert into source_rev (merchant_id, id, store_id, workspace, object_id, document_id, version, data_class)
+                values :sources on conflict do nothing
+                """).param("sources", sources).update();
+        if (inserted != sources.size()) throw new Conflict("Source revision unavailable");
+        jdbc.sql("update object_revision set revision = :next where " + TARGET)
+                .params(key(target)).param("next", revision).update();
+        jdbc.sql("""
+                insert into audit_entry (merchant_id, store_id, workspace, object_id, revision, actor_id,
+                        operation, request_key, parameter_digest, reason, source_rev_id, purpose, anchor, position_no)
+                select :merchant, :store, :workspace, :object, revision, :actor, operation, request_key,
+                       sha256(convert_to(signature, 'UTF8')), reason, source_id, purpose, anchor, position_no
+                from (values :events) as e(revision, operation, request_key, signature, reason, source_id,
+                                          purpose, anchor, position_no)
+                """).params(key(target)).param("actor", actor).param("events", events).update();
+        return Map.copyOf(citations);
+    }
+
     private long record(ObjectKey target, Operation operation, Source source, Location location, Change change) {
         authorize(target, operation, source);
         long current = lockOrCreate(target);
         // A second writer may have waited for the object lock. Recheck both grants before any replay.
         var actor = authorize(target, operation, source);
-
-        var owner = source.owner();
-        var signature = String.join("/", Long.toString(change.expectedRevision()), change.reason().name(),
-                owner.merchantId().toString(), owner.storeId().toString(), owner.workspace().name(),
-                owner.objectId().toString(), source.documentId().toString(), Long.toString(source.version()),
-                source.dataClass().name(), location == null ? "" : location.anchor().name() + "/" + location.position());
+        var signature = signature(source, location, change);
         var request = Map.of("actor", actor, "op", operation.name(),
                 "request", change.requestKey(), "signature", signature);
         var previous = jdbc.sql("""

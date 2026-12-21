@@ -3,6 +3,7 @@ import type { Page, Task } from './model'
 export interface Route {
   page: Page | 'health'
   mine: boolean
+  panel?: string
   target?: { workspace: string, id: string }
 }
 
@@ -18,6 +19,7 @@ export function readRoute(hash: string): Route {
   return {
     page: from === 'inbox' || from === 'goods' || from === 'cases' || from === 'settings' ? from : page,
     mine,
+    panel: params.get('panel') ?? undefined,
     target: { workspace: page, id: rest.join('/') },
   }
 }

@@ -46,6 +46,29 @@ def request(port, token, path="desk", body=None, expected=200):
                 raise RuntimeError("拒绝访问时不应返回业务内容")
 
 
+def verify_imports(port, op, cs, west):
+    path = "tasks/US-103/imports"
+    request(port, west, path, expected=403)
+    request(port, op, "tasks/CS-204/imports", expected=403)
+    upload = dict(requestId=str(uuid4()), version=0, fileName="sample.csv", format="CSV", retryOf=None,
+                  content="record,sku,variant,lot,attribute,value,unit,level,qualifiers\n"
+                          "sheet,CABLE-01,B,B1,厚度,3.5,cm,商品,原件\n"
+                          "vendor,CABLE-01,B,B1,厚度,36,mm,商品,已审核")
+    request(port, cs, path, upload, 403)
+    request(port, op, path, upload | {"approved": True}, 400)
+    state = request(port, op, path, upload)
+    if (state["version"] != 1 or len(state["candidates"]) != 2 or
+            state["candidates"][0]["normalizedValue"] != "35" or
+            not state["candidates"][1]["warning"] or
+            state != request(port, op, path, upload) or state != request(port, cs, path)):
+        raise RuntimeError("资料导入、重试或换人读取异常")
+    request(port, op, path, upload | {"fileName": "changed.csv"}, 409)
+    request(port, op, path, upload | {"requestId": str(uuid4())}, 409)
+    if request(port, west, "tasks/US-203/imports")["batches"]:
+        raise RuntimeError("商家间资料未隔离")
+    return upload
+
+
 def verify(jar: Path, java: str, env: dict[str, str]) -> None:
     runtime = env | settings()
     with smoke.running(jar, java, runtime) as port:
@@ -54,6 +77,7 @@ def verify(jar: Path, java: str, env: dict[str, str]) -> None:
         desk = request(port, op, "desk?actor=cs")
         if desk["actor"] != "op" or [t["id"] for t in desk["tasks"]] != ["US-103", "CS-204"]:
             raise RuntimeError("协作演示的账号或事项不符")
+        upload = verify_imports(port, op, cs, runtime["WORKBENCH_DEMO_WESTOP"])
         for task, current, peer in zip(desk["tasks"], (op, cs), (cs, op)):
             path = "tasks/" + task["id"] + "/"
             start = dict(requestId=str(uuid4()), evidenceRevision=task["evidenceRevision"], version=0, mode="NORMAL")
@@ -69,6 +93,7 @@ def verify(jar: Path, java: str, env: dict[str, str]) -> None:
             if (actual["revision"] != 2 or actual["owner"] == task["owner"]
                     or len(runs) != 1 or runs[0]["status"] != "READY" or runs[0]["calls"] != 1):
                 raise RuntimeError("转交后未能读到唯一有效的候选")
+        request(port, op, "tasks/US-103/imports", upload, 403)
         other = request(port, runtime["WORKBENCH_DEMO_WESTOP"])
         if [t["id"] for t in other["tasks"]] != ["US-203", "CS-304"] or any(
                 t["revision"] != 1 or t["generation"]["runs"] for t in other["tasks"]):
