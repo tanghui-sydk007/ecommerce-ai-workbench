@@ -9,7 +9,7 @@ import { actorName, copy, fields, positions, same, targets, validLine, when, typ
 import './content.css'
 
 const props = defineProps<{
-  task: Task, editable: boolean, busy: boolean, returnUrl: string, reviewUrl: string,
+  task: Task, editable: boolean, busy: boolean, returnUrl: string, reviewUrl?: string,
   load: (mapping?: string, change?: Change) => Promise<State | undefined>,
   download: (mapping: string, id: string, name: string) => Promise<boolean>,
 }>()
@@ -33,7 +33,7 @@ const error = ref('')
 function name(id: string) {
   return state.value ? actorName(state.value, id) : '经授权人员'
 }
-const historyLink = computed(() => state.value
+const historyLink = computed(() => props.reviewUrl && state.value
   ? props.reviewUrl + '&mapping=' + encodeURIComponent(state.value.mapping) + '&history=1'
   : props.reviewUrl)
 const confirmation = ref<HTMLDialogElement>()
@@ -205,7 +205,7 @@ async function downloadFile(item: Delivery) {
     <div class="bounds">
       <header class="group">
         <a :href="returnUrl"><ArrowLeft />返回原事项</a>
-        <a :href="historyLink">审定与供货<ArrowRight /></a>
+        <a v-if="historyLink" :href="historyLink">审定与供货<ArrowRight /></a>
         <span>{{ task.id }} · {{ task.title }}</span>
       </header>
       <div class="heading group">
@@ -224,7 +224,7 @@ async function downloadFile(item: Delivery) {
       <template v-if="state && edit">
         <p v-if="!editable" class="muted">稿件由事项处理人编辑和生成文件。获授权的同事可以单独复核本站文案。</p>
         <p v-if="state.generationBlock" class="caution">{{ state.generationBlock }}
-          <a :href="historyLink">查看本站审定与供货</a>
+          <a v-if="historyLink" :href="historyLink">查看本站审定与供货</a>
         </p>
         <div class="columns">
           <CopyEditor :key="state.mapping" :model-value="edit.draft" :state="state" :busy="busy" :editable="editable"

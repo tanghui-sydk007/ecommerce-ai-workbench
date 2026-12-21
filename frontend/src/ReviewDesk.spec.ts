@@ -14,7 +14,7 @@ const settle = () => new Promise(resolve => setTimeout(resolve, 0))
 const payload = () => JSON.parse(String(api.mock.lastCall![1]?.body))
 const ticket: Ticket = {
   ...visibleTasks('op', 'us')[0]!, owner: 'op', revision: 1, evidenceRevision: 1,
-  canClaim: false, recipient: 'cs', history: [], generation: { version: 0, draft: '', adoptedRunId: null, runs: [] },
+  canClaim: false, canReadMaterials: true, recipient: 'cs', history: [], generation: { version: 0, draft: '', adoptedRunId: null, runs: [] },
 }
 const desk = (tasks = [ticket]) => Response.json({ actor: 'op', tasks, merchant: '合成商家' } satisfies Desk)
 const early = '2026-12-20T09:05:30+08:00'

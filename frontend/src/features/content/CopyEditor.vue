@@ -53,7 +53,7 @@ function adopt(keys: Field[]) {
               @click="importing = !importing">{{ importing ? '收起粘贴区' : '粘贴人工稿' }}</button>
       <button type="button" class="minor" :disabled="busy || !!pending || stale || !!state.generationBlock" @click="emit('submit', 'TIMEOUT')">模拟超时</button>
     </div>
-    <p v-if="!state.draft && !candidate" class="muted">可先手填或粘贴文案。生成候选前，请在审定与供货中核准现售批次的完整厚度范围及出稿用途。</p>
+    <p v-if="editable && !state.draft && !candidate" class="muted">可先手填或粘贴文案。生成候选前，请在审定与供货中核准现售批次的完整厚度范围及出稿用途。</p>
     <div v-if="importing && editable" class="paste">
       <label>人工稿正文
         <textarea v-model="pasted" :disabled="busy" rows="5" aria-label="人工稿正文" :lang="language" />

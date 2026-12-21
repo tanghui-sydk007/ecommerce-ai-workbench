@@ -8,7 +8,7 @@ import { examples, type Batch, type Ledger, type Row } from './features/facts/im
 const api = vi.fn<typeof fetch>()
 const ticket: Ticket = {
   ...visibleTasks('op', 'us')[0]!, owner: 'op', revision: 1, evidenceRevision: 2,
-  canClaim: false, recipient: 'cs', history: [],
+  canClaim: false, canReadMaterials: true, recipient: 'cs', history: [],
   generation: { version: 0, draft: '', adoptedRunId: null, runs: [] },
 }
 const material: Row = {
