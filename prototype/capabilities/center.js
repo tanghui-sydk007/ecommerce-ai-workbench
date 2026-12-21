@@ -105,16 +105,30 @@ return {ok:true,data:{messages:[{role:'user',content:{type:'text',text:fillPromp
 
 let activeRun=null,debugTab='eval',monitorTab='runs',pickedService='stock',lastBatch=null,approvalFilter='pending',caseView='fit',detailRun=null,proofTarget=null
 function resetLab(){activeRun=null;debugTab='eval';monitorTab='runs';pickedService='stock';lastBatch=null;approvalFilter='pending';caseView='fit';detailRun=null;proofTarget=null}
+// The catalogue owns the initial bindings. A skill's handler is independent of its grant ID.
+const installation={skill:8,spec:3,manual:10,prompt:11}
+const fitInputs=[installation.spec,installation.manual,installation.prompt]
+const inventory={skill:9,tool:1}
+function bindHandlers(m){
+  // Also bind the built-ins in previously saved catalogues.
+  for(const t of m.tools){
+    if(t.id===installation.skill)t.handler='fit'
+    if(t.id===inventory.skill)t.handler='stock'
+  }
+  return m
+}
+const isFitSkill=t=>t?.type==='skill'&&t.handler==='fit'
+const isStockSkill=t=>t?.type==='skill'&&t.handler==='stock'
 function setupLab(m){
 const conn=(key,title,proto,types,owner,shops=['us','jp'])=>({key,title,proto,types,owner,shops,ref:'demo/'+key,state:'up',rev:1,last:'预置快照',tested:'尚未检查'})
 m.connections=[conn('stock','库存服务','HTTP API',['inv'],'林夏'),conn('product','商品资料库','MCP',['spec'],'周宁'),conn('orders','订单服务','MCP',['order','note'],'陈默',['us']),conn('delivery','发货服务','HTTP API',['ship'],'林夏'),conn('help','售后知识库','MCP',['policy'],'陈默'),conn('creative','内容服务','MCP',['media'],'周宁')]
 m.policies=clients.map((a,i)=>({engine:i===1?'language':'rules',fallback:'manual',max:6,budget:0,review:i!==3}))
 m.runs=[];m.tickets=[];m.saved={};m.seq=0;m.generation=0
 const find=i=>m.tools.find(x=>x.id===i)
-Object.assign(find(8).rev,{scene:'case',guard:'缺少批次证据时先补证，不承诺适配。',bad:'客户只提供桌板厚度，未提供实物标签。'})
-Object.assign(find(9).rev,{scene:'any',guard:'只展示可售量，不展示库位。',bad:'没有可售量时要求人工查证。'})
-find(8).rev.deps[0].needs=[{key:'model',type:'string'},{key:'batch',type:'string'},{key:'limit',type:'string'}]
-find(9).rev.deps[0].needs=[{key:'available',type:'number'}]
+Object.assign(find(installation.skill).rev,{scene:'case',guard:'缺少批次证据时先补证，不承诺适配。',bad:'客户只提供桌板厚度，未提供实物标签。'})
+Object.assign(find(inventory.skill).rev,{scene:'any',guard:'只展示可售量，不展示库位。',bad:'没有可售量时要求人工查证。'})
+find(installation.skill).rev.deps[0].needs=[{key:'model',type:'string'},{key:'batch',type:'string'},{key:'limit',type:'string'}]
+find(inventory.skill).rev.deps[0].needs=[{key:'available',type:'number'}]
 return m
 }
 
@@ -131,9 +145,9 @@ function seed(){
  return setupLab({extension:false,imports:{},tools:[...assets(),a,b,c,d,e,f,g],grants:[[1,3,9,10],[1,2,3,4,5,6,8,9,10,11,12],[3,6,10,12],[4,5]],restrictions:[],logs:[],changes:{},role:'op',site:'all'})
 }
 
-let model=seed(),persistent=true
+let model=bindHandlers(seed()),persistent=true
 const key='workbench.lab.21'
-try{if(localStorage.getItem(key))model=JSON.parse(localStorage.getItem(key))}catch(e){persistent=false}
+try{if(localStorage.getItem(key))model=bindHandlers(JSON.parse(localStorage.getItem(key)))}catch(e){persistent=false}
 const save=()=>{try{localStorage.setItem(key,JSON.stringify(model))}catch(e){persistent=false}}
 let origin=null,priorQueue=null
 function position(){return {page,rid,filter,step,pane,scenario,listing,section,scroll:document.querySelector('.qitems')?.scrollTop||0}}
@@ -259,7 +273,7 @@ return `<div class="airow stack tighten"><div class="between smallWrap"><h4 clas
 
 function businessSkills(r){
 const c=apps.indexOf(purpose(r)),xs=subset('skill').filter(t=>applies(t,r,c)&&evaluate(t,c,model.role,r.shop,false).allowed)
-const fallback=cs(r)&&!xs.some(t=>t.id===8)?notice('本次无法自动查证。请交由运营主管核实实物批次与说明书，确认前不要承诺适配。','circle-alert'):''
+const fallback=cs(r)&&!xs.some(isFitSkill)?notice('本次无法自动查证。请交由运营主管核实实物批次与说明书，确认前不要承诺适配。','circle-alert'):''
 return fallback+(xs.length?'<div class="wrap row"><small>可用技能</small>'+xs.map(x=>btn('taskSkill:'+x.id,esc(revFor(x,c).name),'line xs','layers')).join('')+'</div>':'')
 }
 function customAction(a,k,t){
@@ -675,7 +689,7 @@ trace(t,rev,event,extra||'关联调用方 · '+accounts(t));closePop();result=nu
 }
 
 function invalidate(depsOnly=false,refId=null,ids=null){
-const related=t=>!ids||ids.some(i=>isRelated(t,i)||isRelated(def(i),t.id)||[3,8,10,11].includes(i)&&[3,8,10,11].includes(t.id))
+const related=t=>!ids||ids.some(i=>isRelated(t,i)||isRelated(def(i),t.id)||defaultCase(i)==='fit'&&defaultCase(t.id)==='fit')
 for(const t of model.tools){
 if(!related(t)||!t.draft||depsOnly&&(!isRelated(t,refId)||t.id===refId))continue
 if(t.draft.proof||t.draft.tested)t.draft.stale=true
@@ -980,7 +994,7 @@ case 'back':return restore(recall())
 case 'menu':return pop('工作台导航',`<h4>海岬家居　·　${person()[1]}</h4>${Object.entries(routes).map(([n,[l,i]])=>btn('page:'+n,(n==='tools'?'AI 能力中心 · ':'')+l+icon('chevron-right'),'lineitem',i)).join('')}${btn('guide','体验指南','line','circle-help')}${btn('reset','重置演示','line','rotate-ccw')}`)
 
 case 'reset':return pop('重置本机演示？','<p>将清除本版的草稿、发布、授权、交接和审计记录。其他项目不受影响。</p>',btn('close','取消','line')+btn('really','重置','danger'))
-case 'really':Object.keys(sources).filter(k=>k.startsWith('user')).forEach(k=>delete sources[k]);resetStudio();try{sessionStorage.removeItem(key+'.origin')}catch{}origin=null;priorQueue=null;model=seed();result=null;filter='all';page='tools';listing=false;rid=records[0].id;needle='';step=1;pane='detail';toolfilter='all';scenario='new';save();closePop();render();return toast('已恢复初始样例')
+case 'really':Object.keys(sources).filter(k=>k.startsWith('user')).forEach(k=>delete sources[k]);resetStudio();try{sessionStorage.removeItem(key+'.origin')}catch{}origin=null;priorQueue=null;model=bindHandlers(seed());result=null;filter='all';page='tools';listing=false;rid=records[0].id;needle='';step=1;pane='detail';toolfilter='all';scenario='new';save();closePop();render();return toast('已恢复初始样例')
 case 'guide':return help()
 case 'state':return pop('系统状态',`<p>这是独立 HTML 原型。正式应用的健康检查仍由原应用提供。</p>${['Java 应用 / PostgreSQL / Redis','模型与 MCP 服务','渠道、订单和消息发送'].map(n=>`<div class="between"><span>${n}</span>${pill('未连接')}</div>`).join('')}`,btn('close','返回','line'))
 case 'search':return search()
@@ -1033,7 +1047,7 @@ if(['chooseTool','where','who'].includes(id))render()
 
 document.addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();if(!modal.open)search()}else if(e.key==='Enter'&&e.target.id==='search')$('matches').querySelector('button')?.click()})
 window.addEventListener('hashchange',fromHash)
-window.addEventListener('storage',e=>{if(e.key===key&&e.newValue){origin=null;priorQueue=null;model=JSON.parse(e.newValue);Object.assign(sources,model.imports||{});fromHash();toast('已同步其他演示标签页的变更')}})
+window.addEventListener('storage',e=>{if(e.key===key&&e.newValue){origin=null;priorQueue=null;model=bindHandlers(JSON.parse(e.newValue));Object.assign(sources,model.imports||{});fromHash();toast('已同步其他演示标签页的变更')}})
 
 const scenes={any:'所有已授权事项',case:'客户来信',spec:'商品规格',copy:'多语文案',image:'图片核对',video:'数字人脚本'}
 const applies=(t,r,c)=>{const s=revFor(t,c)?.scene;return !s||s==='any'||r.kind===s}
@@ -1177,61 +1191,68 @@ closePop();render();toast(x.state)
 
 
 const fitCases=[
-{title:'美国站 · 已证实 B2',shop:'us',batch:'B2',mm:35,want:'超出范围'},
-{title:'日本站 · 旧批订单',shop:'jp',batch:'B1',mm:35,want:'厚度符合'},
-{title:'美国站 · 批次未知',shop:'us',batch:'',mm:35,want:'需补证'},
-{title:'美国站 · 新批上限',shop:'us',batch:'B2',mm:32,want:'厚度符合'},
-{title:'说明书与规格冲突',shop:'us',batch:'B2',mm:35,conflict:true,want:'转人工'},
-{title:'撤销说明书授权',shop:'us',batch:'B2',mm:35,revoke:true,want:'拒绝访问'}]
-function fitDecision(input,c,u){
-const ev=evaluate(def(8),c,u,input.shop,false)
+{title:'美国站 · 已证实 B2',shop:'us',quote:'标签 B2',value:'35 mm',want:'超出范围'},
+{title:'日本站 · 旧批订单',shop:'jp',quote:'标签 B1',value:'35 mm',want:'厚度符合'},
+{title:'美国站 · 批次未知',shop:'us',quote:'未收到标签',value:'35 mm',want:'需补证'},
+{title:'美国站 · 新批上限',shop:'us',quote:'标签 B2',value:'32 mm',want:'厚度符合'},
+{title:'旧批 · 超出上限',shop:'jp',quote:'标签 B1',value:'35.1 mm',want:'超出范围'},
+{title:'旧批 · 厘米换算',shop:'jp',quote:'标签 B1',value:'3.5 cm',want:'厚度符合'},
+{title:'旧批 · 需要单位',shop:'jp',quote:'标签 B1',value:'35',want:'需补证'},
+{title:'说明书与规格冲突',shop:'us',quote:'标签 B2',value:'35 mm',conflict:true,want:'转人工'},
+{title:'撤销说明书授权',shop:'us',quote:'标签 B2',value:'35 mm',revoke:true,want:'拒绝访问'}]
+function fitDecision(input,c,u,skill){
+const ev=evaluate(skill,c,u,input.shop,false)
 if(!ev.allowed)return {state:'拒绝访问',why:ev.reason}
-const required=[3,10,11]
-if(!required.every(id=>ev.v.deps.some(d=>d.id===id)))return {state:'缺少依赖',why:'需要商品规格、安装说明书和回复模板'}
-const e=evaluate(def(3),c,u,input.shop,false),book=evaluate(def(10),c,u,input.shop,false),prompt=evaluate(def(11),c,u,input.shop,false)
+if(!fitInputs.every(id=>ev.v.deps.some(d=>d.id===id)))return {state:'缺少依赖',why:'需要商品规格、安装说明书和回复模板'}
+const e=evaluate(def(installation.spec),c,u,input.shop,false),book=evaluate(def(installation.manual),c,u,input.shop,false),prompt=evaluate(def(installation.prompt),c,u,input.shop,false)
 if(!e.allowed||!book.allowed||!prompt.allowed)return {state:'拒绝访问',why:'必要资料不可用'}
-const data=sample(def(3),e.v,input.shop)
+const data=sample(def(installation.spec),e.v,input.shop)
 if(!data.limit||!data.batch)return {state:'缺少字段',why:'条件或批次缺失'}
+if(input.mm===null)return {state:'需补证',why:'请提供一个带单位的桌板厚度值。',draft:input.shop==='jp'?'天板の厚さと単位（mm または cm）を教えてください。':'Please provide one desktop thickness and its unit (mm or cm).'}
 if(!input.batch)return {state:'需补证',why:'实物标签尚未确认，不能按下单日期推断批次。',draft:'Could you share a photo of the batch label when your item arrives? We need it to confirm the thickness range.'}
 const i=data.batch.split(' / ').indexOf(input.batch)
 const line=book.v.body.split('\n').find(x=>x.includes(input.batch))
 const manual=line?.match(/(\d+)\s*[–—-]\s*(\d+)\s*mm/i)
 const limits=data.limit.split(' / ')[i]?.match(/(\d+)\s*[–—-]\s*(\d+)/)
 if(!manual||!limits||input.conflict||manual[1]!==limits[1]||manual[2]!==limits[2])return {state:'转人工',why:'资料冲突或无法核实，请复核规格和说明书。'}
-const ok=input.mm>=Number(limits[1])&&input.mm<=Number(limits[2])
+const ok=thickness.fits(input.mm,Number(limits[1]),Number(limits[2]))
 return {state:ok?'厚度符合':'超出范围',why:input.batch+' · '+limits[1]+'–'+limits[2]+' mm。'+(ok?'仅确认厚度，还需核实桌沿空间与承重。':'建议核对其他款式。'),draft:input.shop==='jp'?input.batch+' の対応範囲は '+limits[1]+'～'+limits[2]+' mm です。厚さ '+input.mm+' mm は'+(ok?'範囲内です。天板の形状もご確認ください。':'範囲外です。'):'The thickness range for batch '+input.batch+' is '+limits[1]+'–'+limits[2]+' mm. '+input.mm+' mm is '+(ok?'within':'outside')+' this range. Please also check edge clearance.'}
 }
-function fitReplay(){
-return fitCases.map(input=>{
+function fitReplay(t){
+const skill=isFitSkill(t)?t:def(installation.skill)
+return fitCases.map(row=>{
 const prev=model.grants[1]
 try{
-if(input.revoke)model.grants[1]=prev.filter(id=>id!==10)
-const e=fitDecision(input,1,input.shop==='jp'?'op':'cs')
-return {title:input.title+' · '+input.mm+' mm',want:input.want,actual:e.state,why:e.why,pass:e.state===input.want}
+if(row.revoke)model.grants[1]=prev.filter(id=>id!==installation.manual)
+const input={...getCaseInput(row),conflict:row.conflict}
+const e=fitDecision(input,1,input.shop==='jp'?'op':'cs',skill)
+return {title:row.title+' · '+row.value,want:row.want,actual:e.state,why:e.why,pass:e.state===row.want}
 }finally{model.grants[1]=prev}
 })
 }
-function stockReplay(){
+function stockReplay(t){
+const skill=isStockSkill(t)?t:def(inventory.skill)
 return [1,0].map(c=>{
-const u=c===1?'cs':'op',e=evaluate(def(9),c,u,'us',false)
-const v=evaluate(def(1),c,u,'us',false)
-const data=v.allowed?sample(def(1),v.v):{}
+const u=c===1?'cs':'op',e=evaluate(skill,c,u,'us',false)
+const v=evaluate(def(inventory.tool),c,u,'us',false)
+const data=v.allowed?sample(def(inventory.tool),v.v):{}
 const ok=e.allowed&&typeof data.available==='number'
 return {title:clients[c].title+' · '+profiles[u][1],want:'可读可售量',actual:ok?'可读可售量':'不可用',pass:ok,why:ok?'仅读取 available · '+data.available:e.reason}
 })
 }
 function businessChecks(t,d){
-const suite=[3,8,10,11].includes(t.id)?fitReplay:[1,9].includes(t.id)?stockReplay:null
+const scenario=defaultCase(t.id)
+const suite=scenario==='fit'?()=>fitReplay(t):scenario==='stock'?()=>stockReplay(t):null
 if(!suite)return []
 const before=suite()
-return withVersion(t,d,()=>suite().map((r,i)=>({...r,before:before[i].actual,pass:r.pass||!before[i].pass&&r.actual===before[i].actual&&t.id!==9&&t.id!==8,unchanged:!r.pass&&!before[i].pass})))
+return withVersion(t,d,()=>suite().map((r,i)=>({...r,before:before[i].actual,pass:r.pass||!before[i].pass&&r.actual===before[i].actual&&t.type!=='skill',unchanged:!r.pass&&!before[i].pass})))
 }
 function miniEval(rows){
 const n=rows.filter(x=>!x.pass).length
 return '<details><summary>业务样例 · '+(n?n+' 项未通过':rows.length+' 项无新增失败')+'</summary>'+rows.map(x=>'<div class="reason"><b>'+esc(x.title)+'</b><span class="'+(x.pass&&!x.unchanged?'green':'warm')+'">'+esc(x.actual)+(x.unchanged?' · 原有问题':'')+'</span></div>').join('')+'</details>'
 }
 function replaySet(t,candidate){
-const run=()=>caseView==='fit'?fitReplay():caseView==='stock'?stockReplay():clients.flatMap((a,c)=>!model.grants[c].includes(t.id)?[]:a.shops.flatMap(m=>a.roles.filter(u=>[m,'all'].includes(profiles[u][2])).map(u=>{
+const run=()=>caseView==='fit'?fitReplay(t):caseView==='stock'?stockReplay(t):clients.flatMap((a,c)=>!model.grants[c].includes(t.id)?[]:a.shops.flatMap(m=>a.roles.filter(u=>[m,'all'].includes(profiles[u][2])).map(u=>{
 const ev=evaluate(t,c,u,m,false),ok=ev.allowed&&actualTrial(t,ev.v,c,u,m).ok
 return {title:identity(c,u,m),want:'可访问',actual:ok?'可访问':'不可用',pass:ok,why:ok?explain(t,ev.v):ev.reason}
 })))
@@ -1245,8 +1266,13 @@ lastBatch={id:t.id,view:caseView,results:b.map((r,i)=>({...r,old:a[i]?.actual||'
 trace(t,t.draft||t.rev,'批量评测',caseLabel[caseView]+' · '+b.filter(x=>x.pass).length+' / '+b.length)
 render()
 }
-const caseLabel={fit:'安装条件 · 6 条',stock:'库存简报 · 2 条',range:'分配范围 · 按身份生成'}
-const defaultCase=id=>[1,9].includes(id)?'stock':[3,8,10,11].includes(id)?'fit':'range'
+const caseLabel={fit:'安装条件 · '+fitCases.length+' 条',stock:'库存简报 · 2 条',range:'分配范围 · 按身份生成'}
+function defaultCase(id){
+const t=def(id)
+if(isFitSkill(t)||fitInputs.includes(id))return 'fit'
+if(isStockSkill(t)||id===inventory.tool)return 'stock'
+return 'range'
+}
 function evalPage(){
 const t=focusTool(),kind=defaultCase(t.id)
 if(caseView!=='range'&&caseView!==kind)caseView=kind
@@ -1264,35 +1290,37 @@ return tabs('debugTab',[['eval','批量评测'],['rpc','MCP 调试']],debugTab,'
 
 
 function decisionBtn(t,r){
-return r&&t.id===8&&cs(r)?btn('checkCase','核对并生成草稿','solid','clipboard-list'):''
+return r&&isFitSkill(t)&&cs(r)?btn('checkCase:'+t.id,'核对并生成草稿','solid','clipboard-list'):''
 }
 function taskDecision(t,r,c,u,m){
-if(t.id!==8||!r||!cs(r))return ''
+if(!isFitSkill(t)||!r||!cs(r))return ''
 return '<div class="taskScope">'+across('<strong>'+esc(r.id)+' · CABLE-01</strong>'+pill('桌板 '+esc(r.value),'blue'))+'<small>已带入待办中的商品、店铺与批次证据。核对后仅生成本机草稿。</small></div>'
 }
 function getCaseInput(r){
-return {shop:r.shop,mm:parseInt(r.value,10),batch:r.quote.match(/B[12]\b/)?.[0]||''}
+return {shop:r.shop,mm:thickness.millimeters(r.value),batch:r.quote.match(/B[12]\b/)?.[0]||''}
 }
-function runSnapshot(r){
-const t=def(8),u=model.role,m=r.shop,ev=evaluate(t,1,u,m,false)
+function runSnapshot(r,skillId=installation.skill){
+const t=def(skillId)
+if(!isFitSkill(t)||!cs(r))return null
+const u=model.role,m=r.shop,ev=evaluate(t,1,u,m,false)
 if(!ev.allowed||!applies(t,r,1))return null
 const input=getCaseInput(r),policy=policyOutcome(1,ev.v.deps.length)
-const outcome=policy.stop?{state:'转人工',why:policy.text}:fitDecision(input,1,u)
+const outcome=policy.stop?{state:'转人工',why:policy.text}:fitDecision(input,1,u,t)
 const chain=[t,...ev.v.deps.map(d=>def(d.id))].map(x=>({id:x.id,name:revFor(x,1)?.name||x.code,v:revFor(x,1)?.v,source:originFor(x)?.rev}))
-const template=revFor(def(11),1)
+const template=revFor(def(installation.prompt),1)
 const message=template?fillPrompt(template,Object.fromEntries(argsOf(template).map(k=>[k,k==='language'?(m==='jp'?'日语':'英语'):defaults(k)]))):''
 const stamp=JSON.stringify([r.id,input,chain,model.policies[1],outcome.state,outcome.why,message])
 return {input,policy,outcome,stamp,chain,message}
 }
-function checkCase(){
-const r=current()
-if(!r||!cs(r)||!visible(r))return
-const started=performance.now(),s=runSnapshot(r)
+function checkCase(skillId){
+const r=current(),t=def(skillId)
+if(!isFitSkill(t)||!r||!cs(r)||!visible(r))return
+const started=performance.now(),s=runSnapshot(r,t.id)
 if(!s){closePop();return toast('当前权限不可用，请重新确认。')}
 const id='RUN-'+(++model.seq),log={id,business:r.id,market:r.shop,actor:model.role,time:clockText(),chain:s.chain,engine:model.policies[1].engine,reason:s.policy.text,state:s.outcome.state,ms:Math.max(1,Math.ceil(performance.now()-started)),adopted:false,stamp:s.stamp}
 model.runs.unshift(log);model.runs=model.runs.slice(0,60)
 activeRun=id
-trace(def(8),revFor(def(8),1),'业务查证',r.id+' · '+s.outcome.state+' · '+s.policy.text,'允许')
+trace(t,revFor(t,1),'业务查证',r.id+' · '+s.outcome.state+' · '+s.policy.text,'允许')
 activeRun=null
 const reply=s.outcome.draft||'请核实原始资料后由人工补充。'
 pop('安装条件核对 · '+r.id,`<div class="statusbox stack mini">${across('<b>'+s.outcome.state+'</b>'+pill(markets[r.shop]+' · '+(s.input.batch||'批次未知')))}<p>${esc(s.outcome.why)}</p></div>${field('待确认草稿 · '+(s.policy.manual||!s.outcome.draft?'人工复核':'本地模板'),`<textarea id="replyDraft" rows="4" maxlength="450">${esc(reply)}</textarea>`)}<details><summary>查看引用与模板</summary>${pathEvidence(log)}<p>${esc(s.message)}</p></details>${notice(s.policy.text+'。只保存到当前待办，不发送。')}<div id="error" class="redink"></div>`,btn('close','返回','line')+btn('keepReply:'+id,'带回待办','solid','check'))
@@ -1300,16 +1328,18 @@ pop('安装条件核对 · '+r.id,`<div class="statusbox stack mini">${across('<
 function keepReply(id){
 const r=current(),log=model.runs.find(x=>x.id===id),msg=$('replyDraft').value.trim()
 if(!msg)return message('请填写待复核内容。')
-if(!r||!visible(r)||!log||log.actor!==model.role||log.adopted||runSnapshot(r)?.stamp!==log.stamp)return message('证据、权限或版本已经变化，请重新查证。')
-log.adopted=true;log.edited=msg!==(runSnapshot(r).outcome.draft||'请核实原始资料后由人工补充。')
-model.saved[r.id]={id,msg,stamp:log.stamp,actor:model.role}
-activeRun=id;trace(def(8),revFor(def(8),1),'带回待办',r.id+' · 仅内部草稿','允许');activeRun=null
+const t=def(log?.chain[0].id)
+const snapshot=r&&visible(r)&&t&&runSnapshot(r,t.id)
+if(!snapshot||log.actor!==model.role||log.adopted||snapshot.stamp!==log.stamp)return message('证据、权限或版本已经变化，请重新查证。')
+log.adopted=true;log.edited=msg!==(snapshot.outcome.draft||'请核实原始资料后由人工补充。')
+model.saved[r.id]={id,msg,skillId:t.id,stamp:log.stamp,actor:model.role}
+activeRun=id;trace(t,revFor(t,1),'带回待办',r.id+' · 仅内部草稿','允许');activeRun=null
 closePop();render(true);toast('已保存到 '+r.id+'，未发送')
 }
 function resultFor(r){
 const x=model.saved[r.id]
 if(!x)return ''
-if(!cs(r)||x.actor!==model.role||runSnapshot(r)?.stamp!==x.stamp)return notice('历史草稿需要按当前身份和版本重新核实。')
+if(!cs(r)||x.actor!==model.role||runSnapshot(r,x.skillId)?.stamp!==x.stamp)return notice('历史草稿需要按当前身份和版本重新核实。')
 return `<div class="savedReply">${across('<b>待复核草稿</b>'+btn('runDetail:'+x.id,x.id+' · 依据','txt xs','history'))}<p>${esc(x.msg)}</p><small>仅本机 · 未发送</small></div>`
 }
 function pathEvidence(log){
@@ -1332,7 +1362,7 @@ return '<div class="counters">'+counts.map(([l,v])=>panel(stack('<small>'+l+'</s
 }
 function viewRun(id){
 const x=model.runs.find(i=>i.id===id)
-if(!x||(!admin()&&(!current()||current().id!==x.business||x.actor!==model.role||runSnapshot(current())?.stamp!==x.stamp)))return toast('这次查证已超出可见范围')
+if(!x||(!admin()&&(!current()||current().id!==x.business||x.actor!==model.role||runSnapshot(current(),x.chain[0].id)?.stamp!==x.stamp)))return toast('这次查证已超出可见范围')
 pop(x.id+' · '+x.business,pair([['查证结论',x.state],['使用者',profiles[x.actor][0]+' · '+markets[x.market]],['查证时间',x.time],['耗时',x.ms+' ms · 本机规则'],['模型策略',engines[x.engine]],['模型调用','0 次 · 第三方费用未接入'],['处理结果',x.adopted?x.edited?'人工修改后带回':'已带回待办':'尚未采用']])+notice(x.reason)+'<h4>引用的版本</h4>'+pathEvidence(x)+'<h4>关联事件</h4>'+model.logs.filter(l=>l.ticket===id).map(l=>'<span>'+l.stamp+' · '+esc(l.action)+'</span>').join(''),btn('close','关闭','line')+(admin()?btn('batchFor:8','回放相关样例','solid','play'):''),true)
 }
 
@@ -1346,7 +1376,7 @@ pop('体验 AI 能力中心',entries.map(([act,i,n,txt])=>btn(act,'<b class="gre
 }
 function labAction(a,k,t){
 if(a==='guide'){labGuide();return}
-if(a==='checkCase')return checkCase()
+if(a==='checkCase')return checkCase(k)
 if(a==='keepReply')return keepReply(k)
 if(a==='runDetail')return viewRun(k)
 if(reviewActions(a,k)!==false)return
