@@ -1,0 +1,40 @@
+.answer-desk {
+  overflow-y: auto; min-width: 0; padding: 24px clamp(24px,3.5vw,60px); overflow-wrap: anywhere;
+  .bounds, .answer-result, form, fieldset, section, .entry { display: grid; grid-template-columns: minmax(0,1fr); gap: 14px; }
+  .bounds { margin: auto; max-width: 1160px; gap: 18px; }
+  header, .title, .examples, .replay { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  header, p, .examples, .title span, summary { color: var(--secondary); font-size: 13px; line-height: 1.65; }
+  header a, .answer-basis a, summary { color: var(--brand); font-weight: 600; cursor: pointer; }
+  .title h1 { font-size: clamp(22px,2vw,28px); }
+  .panels, .pair, .clock { display: grid; gap: 16px; grid-template-columns: repeat(2,minmax(0,1fr)); align-items: start; }
+  .panels { grid-template-columns: minmax(0, 4fr) minmax(0,5fr); gap: 20px; }
+  form, section { border-radius: 12px; border: 1px solid var(--line); padding: clamp(16px,2vw,24px); }
+  fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+  .clock { grid-template-columns: minmax(0,1fr) 88px; gap: 10px; }
+  label { font-size: 14px; font-weight: 500; color: #253e47; }
+  label:not(.replay) { display: grid; gap: 6px; min-width: 0; }
+  textarea, select, input:not([type=checkbox]) { color: inherit; background: white; font: inherit; border: 1px solid #c9d7da; border-radius: 7px; width: 100%; min-width: 0; padding: 9px; }
+  textarea { resize: vertical; line-height: 1.6; }
+  textarea:focus-visible, select:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+  .examples { gap: 8px; }
+  .examples button { background: var(--wash); color: #06574e; border-radius: 6px; padding: 5px 10px; }
+  .examples button:hover { background: #cceee6; }
+  input[type=checkbox] { margin: 0; accent-color: var(--brand); width: 16px; height: 16px; }
+  .primary { justify-self: start; }
+  .feedback { margin: 0 0 12px; }
+  section, .entry { gap: 7px; }
+  .answer-public { background: #f3fbf9; border-color: #a6d6cd; }
+  .answer-public h2 { color: #06574e; }
+  .answer-public h3 { font-size: 14px; margin-top: 8px; }
+  .answer-public p { font-size: 14px; color: #253e47; white-space: pre-line; }
+  .answer-public .answer-text { font-size: 16px; }
+  .entry { padding: 12px 0; border-top: 1px solid var(--line); }
+  .attention { background: #fff4df; color: #8a420a; border-radius: 8px; padding: 8px 12px; }
+  @media (max-width: 920px) {
+    & { padding: 16px; }
+    .panels { grid-template-columns: minmax(0,1fr); }
+  }
+  @media (max-width: 440px) {
+    .clock, .pair { grid-template-columns: minmax(0,1fr); }
+  }
+}

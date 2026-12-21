@@ -1,0 +1,50 @@
+.content-desk {
+  overflow-y: auto; overflow-wrap: anywhere; padding: 24px clamp(24px, 3.5vw, 60px); min-width: 0;
+  .bounds, .columns, .right, section, .paste, form, label, .piece, .assessment-line, .file {
+    display: grid; grid-template-columns: minmax(0,1fr); gap: 14px; min-width: 0;
+  }
+  .bounds { max-width: 1200px; margin: auto; gap: 18px; }
+  .group { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; }
+  .heading, .proposal .group { justify-content: space-between; }
+  .heading label { display: flex; align-items: center; white-space: nowrap; }
+  h1 { font-size: clamp(22px,2vw,28px); }
+  h2 { margin-right: auto; }
+  header, .muted, .caution, .success, .paste p, details, .proposal span { font-size: 13px; color: var(--secondary); }
+  header a, button.minor, summary { color: var(--brand); font-weight: 600; cursor: pointer; }
+  button.minor { font-size: 14px; }
+  button.outline { color: var(--brand); border: 1px solid #b7d4cf; padding: 7px 10px; border-radius: 7px; }
+  button.outline:hover { background: var(--wash); }
+  button:disabled { cursor: not-allowed; opacity: .55; }
+  .columns { grid-template-columns: minmax(0,1.5fr) minmax(300px,1fr); gap: 20px; align-items: start; }
+  section, form { padding: clamp(15px,1.8vw,24px); }
+  section { border: 1px solid var(--line); border-radius: 12px; }
+  label { gap: 6px; font-weight: 500; font-size: 14px; }
+  select, textarea { font: inherit; color: inherit; padding: 8px 10px; border: 1px solid #c2d3d6; border-radius: 7px; background: white; min-width: 0; max-width: 100%; }
+  textarea { width: 100%; resize: vertical; font-weight: 400; line-height: 1.5; }
+  textarea:focus-visible, select:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+  textarea[readonly] { background: #f6f9f9; }
+  .pill, .success { background: var(--wash); color: #06574e; }
+  .pill { padding: 3px 8px; border-radius: 6px; font-size: 13px; }
+  .pending, .caution { background: #fff4df; color: #8a420a; }
+  .blocked, [role=alert] { color: #942c13; background: #fff0e9; font-size: 13px; }
+  .success, .caution, .paste { padding: 10px 14px; border-radius: 8px; }
+  .caution .group { margin-top: 6px; }
+  .paste, .proposal { background: #f4f8f9; }
+  .paste button, .file button { justify-self: start; }
+  .piece.split { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .proposal { border-radius: 8px; padding: 10px 12px; font-size: 14px; }
+  .proposal.differs { background: #eff8f6; border-left: 3px solid #78afa7; }
+  .proposal p, details p, form p { margin-top: 4px; }
+  .assessment-line, .file { gap: 6px; border-top: 1px solid var(--line); padding-top: 14px; }
+  .assessment-line[data-status=BLOCK] .quote { color: #942c13; }
+  .quote, .file { font-size: 14px; }
+  @media (max-width: 900px) {
+    & { padding: 16px; }
+    .columns { grid-template-columns: minmax(0,1fr); gap: 14px; }
+  }
+  @media (max-width: 600px) {
+    .heading label { width: 100%; }
+    .piece.split { grid-template-columns: minmax(0,1fr); gap: 6px; }
+    .piece { padding-top: 12px; border-top: 1px solid var(--line); }
+  }
+}

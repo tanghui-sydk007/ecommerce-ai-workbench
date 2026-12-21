@@ -34,6 +34,7 @@ import org.springframework.web.filter.OncePerRequestFilter;
 class DemoAccounts {
     static final UUID OP = new UUID(0, 1);
     static final UUID CS = new UUID(0, 2);
+    static final Map<UUID, String> STAFF = Map.of(OP, "林夏", CS, "陈默");
     private static final UUID STORE = new UUID(0, 3);
     private static final UUID OBJECT = new UUID(0, 4); // Same internal number in both workspaces and merchants.
 

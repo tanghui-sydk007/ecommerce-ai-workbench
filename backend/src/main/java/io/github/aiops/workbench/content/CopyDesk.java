@@ -1,0 +1,337 @@
+package io.github.aiops.workbench.content;
+
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
+
+import io.github.aiops.workbench.content.CopyRules.Basis;
+import io.github.aiops.workbench.content.CopyRules.Draft;
+import io.github.aiops.workbench.content.CopyRules.Report;
+import io.github.aiops.workbench.evidence.Revisions;
+import io.github.aiops.workbench.facts.Catalog;
+import io.github.aiops.workbench.facts.Catalog.Listing;
+import io.github.aiops.workbench.generation.Generations;
+import io.github.aiops.workbench.security.AccessControl;
+import io.github.aiops.workbench.security.AccessControl.Action;
+import io.github.aiops.workbench.security.AccessControl.Field;
+import io.github.aiops.workbench.security.AccessControl.ObjectKey;
+import org.springframework.context.annotation.Lazy;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.databind.ObjectMapper;
+
+/** A listing owns its copy, confirmation and local files. No response edits a saved draft. */
+@Lazy
+@Service
+@Transactional
+public class CopyDesk {
+    public enum Operation { GENERATE, SAVE, CONFIRM, EXPORT, TIMEOUT, LATE }
+
+    public record Change(UUID requestId, String mapping, long version, Operation operation, Draft draft, UUID runId) {
+        public Change {
+            if (requestId == null || mapping == null || operation == null || version < 0
+                    || (operation == Operation.SAVE) != (draft != null)
+                    || operation != Operation.SAVE && (operation == Operation.LATE) != (runId != null)) {
+                throw new IllegalArgumentException("请核对稿件、请求编号和目标站点。");
+            }
+        }
+    }
+
+    public record State(String mapping, long version, long draftVersion, Draft draft, Report report, boolean confirmed,
+                        boolean exportReady, List<Run> runs, List<Delivery> deliveries, List<Listing> listings,
+                        Report savedReport) {}
+    public record Run(UUID id, String status, Draft draft, Instant at) {}
+    public record Delivery(UUID id, long draftVersion, String name, Instant at, boolean available, UUID actorId,
+                           List<String> affectedFields, List<UUID> readers, Report report) {}
+    public record File(String name, String body) {}
+    public static class Conflict extends RuntimeException {}
+
+    private record Event(UUID id, long version, long draftVersion, Operation operation, UUID runId,
+                         Draft draft, Report report, String name, Instant at, UUID actorId) {}
+    private record View(State state, UUID confirmation) {}
+
+    private static final String TARGET = """
+            merchant_id = :merchant and store_id = :store and workspace = 'PRODUCT'
+                and object_id = :object and mapping = :mapping
+            """;
+
+    private final AccessControl access;
+    private final Catalog catalog;
+    private final Revisions revisions;
+    private final Generations generations;
+    private final CopyRules rules;
+    private final JdbcClient jdbc;
+    private final ObjectMapper json;
+
+    CopyDesk(AccessControl access, Catalog catalog, Revisions revisions, Generations generations,
+             CopyRules rules, JdbcClient jdbc, ObjectMapper json) {
+        this.access = access;
+        this.catalog = catalog;
+        this.revisions = revisions;
+        this.generations = generations;
+        this.rules = rules;
+        this.jdbc = jdbc;
+        this.json = json;
+    }
+
+    private static Map<String, Object> key(ObjectKey target, String mapping) {
+        return Map.of("merchant", target.merchantId(), "store", target.storeId(),
+                "object", target.objectId(), "mapping", mapping);
+    }
+
+    private List<Listing> listings(ObjectKey target) {
+        var visible = catalog.visible(target).stream()
+                .filter(l -> l.sku().equals("CABLE-01") && l.variant().equals("B")
+                        && (l.mapping().equals("L-US") && l.market().equals("US")
+                        || l.mapping().equals("L-JP") && l.market().equals("JP"))).toList();
+        if (visible.isEmpty()) throw new AccessDeniedException("Unavailable");
+        return visible;
+    }
+
+    private static void requireListing(List<Listing> visible, String mapping) {
+        if (visible.stream().noneMatch(l -> l.mapping().equals(mapping))) throw new AccessDeniedException("Unavailable");
+    }
+
+    public State read(ObjectKey target, String mapping) {
+        revisions.lockForRead(target);
+        var visible = listings(target);
+        var selected = mapping == null ? visible.getFirst().mapping() : mapping;
+        requireListing(visible, selected);
+        var basis = rules.basis(target, selected, OffsetDateTime.now(ZoneOffset.UTC));
+        return view(target, selected, visible, basis).state();
+    }
+
+    private List<Event> history(ObjectKey target, String mapping) {
+        return jdbc.sql("""
+                select id, version, draft_version, operation, run_id, draft, report, file_name, created_at, actor_id
+                from copy_action where
+                """ + TARGET + " order by version desc").params(key(target, mapping))
+                .query((rs, n) -> new Event(rs.getObject("id", UUID.class), rs.getLong("version"),
+                        rs.getLong("draft_version"), Operation.valueOf(rs.getString("operation")),
+                        rs.getObject("run_id", UUID.class), parse(rs.getString("draft"), Draft.class),
+                        parse(rs.getString("report"), Report.class), rs.getString("file_name"),
+                        rs.getTimestamp("created_at").toInstant(), rs.getObject("actor_id", UUID.class))).list();
+    }
+
+    private <T> T parse(String value, Class<T> type) {
+        return value == null ? null : json.readValue(value, type);
+    }
+
+    private View view(ObjectKey target, String mapping, List<Listing> visible, Basis basis) {
+        var events = history(target, mapping);
+        long version = events.isEmpty() ? 0 : events.getFirst().version();
+        long saved = events.isEmpty() ? 0 : events.getFirst().draftVersion();
+        var drafts = events.stream().filter(e -> e.operation() == Operation.SAVE)
+                .collect(Collectors.toMap(Event::draftVersion, e -> e));
+        var draft = saved == 0 ? null : drafts.get(saved).draft();
+        var savedReport = saved == 0 ? null : drafts.get(saved).report();
+        var current = draft == null ? null : rules.assess(basis, draft);
+
+        // A report contains the rule version and the precise decisions actually used by each sentence.
+        // It excludes lookup time and unrelated future changes to supply or approvals.
+        var confirmation = current == null || current.blocked() ? null : events.stream()
+                .filter(e -> e.operation() == Operation.CONFIRM && e.draftVersion() == saved && current.equals(e.report()))
+                .map(Event::id).findFirst().orElse(null);
+        boolean hasFiles = events.stream().anyMatch(e -> e.operation() == Operation.EXPORT);
+        var readers = hasFiles ? readers(target, mapping) : Map.<UUID, List<UUID>>of();
+        boolean exportReady = confirmation != null && canExport(target, mapping);
+        var delivered = new ArrayList<Delivery>();
+        var runs = new ArrayList<Run>();
+        var arrived = events.stream().filter(e -> e.operation() == Operation.LATE)
+                .map(Event::runId).collect(Collectors.toSet());
+        for (var event : events) {
+            if (event.operation() == Operation.EXPORT) {
+                boolean available = exportReady && event.draftVersion() == saved && event.report().equals(current);
+                // Check the exported revision itself, even after a later correction to the working draft.
+                var checked = event.draftVersion() == saved ? current
+                        : rules.assess(basis, drafts.get(event.draftVersion()).draft());
+                var affected = checked.lines().stream().filter(line -> line.status().equals("BLOCK"))
+                        .map(CopyRules.Line::field).toList();
+                delivered.add(new Delivery(event.id(), event.draftVersion(), event.name(), event.at(), available,
+                        event.actorId(), affected, readers.getOrDefault(event.id(), List.of()), event.report()));
+            }
+            if (event.operation() != Operation.GENERATE && event.operation() != Operation.TIMEOUT) continue;
+            if (event.operation() == Operation.TIMEOUT && !arrived.contains(event.id())) {
+                runs.add(new Run(event.id(), "TIMEOUT", null, event.at()));
+                continue;
+            }
+            boolean active = event.report().equals(rules.assess(basis, event.draft()));
+            String status;
+            if (!active) status = "STALE";
+            else if (event.operation() == Operation.TIMEOUT) status = "LATE";
+            else status = runs.isEmpty() && event.draftVersion() == saved ? "READY" : "STALE";
+            runs.add(new Run(event.id(), status, active ? event.draft() : null, event.at()));
+        }
+        var state = new State(mapping, version, saved, draft, current, confirmation != null, exportReady,
+                List.copyOf(runs), List.copyOf(delivered), visible, savedReport);
+        return new View(state, confirmation);
+    }
+
+    private Map<UUID, List<UUID>> readers(ObjectKey target, String mapping) {
+        record Reader(UUID file, UUID actor) {}
+        return jdbc.sql("select distinct file_id, actor_id from copy_file_access where " + TARGET
+                        + " order by file_id, actor_id").params(key(target, mapping))
+                .query((rs, n) -> new Reader(rs.getObject("file_id", UUID.class), rs.getObject("actor_id", UUID.class)))
+                .list().stream().collect(Collectors.groupingBy(Reader::file,
+                        Collectors.mapping(Reader::actor, Collectors.toUnmodifiableList())));
+    }
+
+    private boolean canExport(ObjectKey target, String mapping) {
+        var allowed = access.visible(target.workspace(), Field.SUMMARY, Action.EXPORT);
+        return allowed.contains(target) && allowed.contains(catalog.scope(target, mapping, Action.READ));
+    }
+
+    private UUID authorize(ObjectKey target, Change input) {
+        var action = switch (input.operation()) {
+            case CONFIRM -> Action.REVIEW;
+            case EXPORT -> Action.EXPORT;
+            default -> Action.EDIT;
+        };
+        catalog.require(target, input.mapping(), action);
+        if (input.operation() == Operation.GENERATE || input.operation() == Operation.TIMEOUT) {
+            catalog.require(target, input.mapping(), Action.MODEL_INPUT);
+            access.require(target, Field.ORIGINAL, Action.MODEL_INPUT);
+        }
+        return access.require(target, Field.SUMMARY, action).subjectId();
+    }
+
+    public State apply(ObjectKey target, Change input) {
+        authorize(target, input);
+        revisions.lockForEdit(target);
+        var actor = authorize(target, input);
+        var visible = listings(target);
+        requireListing(visible, input.mapping());
+        var params = key(target, input.mapping());
+        var signature = json.writeValueAsString(input);
+        var prior = jdbc.sql("""
+                select parameter_digest = sha256(convert_to(:signature, 'UTF8'))
+                from copy_action where actor_id = :actor and request_id = :request and
+                """ + TARGET).params(params).param("actor", actor).param("request", input.requestId())
+                .param("signature", signature).query(Boolean.class).optional();
+        if (prior.isPresent()) {
+            if (!prior.get()) throw new Conflict();
+            return read(target, input.mapping());
+        }
+
+        var now = OffsetDateTime.now(ZoneOffset.UTC).truncatedTo(ChronoUnit.MICROS);
+        var basis = rules.basis(target, input.mapping(), now);
+        var view = view(target, input.mapping(), visible, basis);
+        var state = view.state();
+        if (input.version() != state.version()) throw new Conflict();
+        long saved = state.draftVersion();
+        UUID id = UUID.randomUUID();
+        Draft draft = null;
+        Report report = null;
+        File file = null;
+        switch (input.operation()) {
+            case GENERATE, TIMEOUT -> {
+                draft = rules.generate(basis);
+                report = rules.assess(basis, draft);
+                if (report.blocked()) throw new Conflict();
+                var evidence = report.lines().stream().flatMap(line -> line.refs().stream())
+                        .map(CopyRules.Reference::evidenceRevision).distinct().sorted().toList();
+                generations.recordCopy(target, id, evidence, saved, input.operation() == Operation.TIMEOUT);
+            }
+            case SAVE -> {
+                draft = input.draft();
+                if (input.runId() != null) {
+                    var candidate = run(state, input.runId(), "READY").draft();
+                    if (!usesCandidate(draft, candidate)) throw new Conflict();
+                }
+                report = rules.assess(basis, draft);
+                saved++;
+            }
+            case LATE -> run(state, input.runId(), "TIMEOUT");
+            case CONFIRM -> {
+                if (state.report() == null || state.report().blocked()) throw new Conflict();
+                report = state.report();
+            }
+            case EXPORT -> {
+                if (!state.confirmed()) throw new Conflict();
+                if (!state.exportReady()) throw new AccessDeniedException("Unavailable");
+                report = state.report();
+                file = render(state, now);
+            }
+        }
+
+        jdbc.sql("""
+                insert into copy_action (merchant_id, store_id, workspace, object_id, mapping, version, id,
+                    actor_id, request_id, parameter_digest, operation, draft_version, run_id, draft, report,
+                    confirmation_id, file_name, file_body, created_at)
+                values (:merchant, :store, 'PRODUCT', :object, :mapping, :version, :id,
+                    :actor, :request, sha256(convert_to(:signature, 'UTF8')), :op, :saved, :run,
+                    cast(:draft as jsonb), cast(:report as jsonb), :confirmation, :name, :body, :at)
+                """).params(params).param("version", state.version() + 1).param("id", id)
+                .param("actor", actor).param("request", input.requestId()).param("signature", signature)
+                .param("op", input.operation().name()).param("saved", saved).param("run", input.runId())
+                .param("draft", draft == null ? null : json.writeValueAsString(draft))
+                .param("report", report == null ? null : json.writeValueAsString(report))
+                .param("confirmation", file == null ? null : view.confirmation())
+                .param("name", file == null ? null : file.name()).param("body", file == null ? null : file.body())
+                .param("at", now).update();
+        if (report != null) references(params, id, report);
+        return view(target, input.mapping(), visible, basis).state();
+    }
+
+    private static Run run(State state, UUID id, String expected) {
+        return state.runs().stream().filter(r -> r.id().equals(id) && r.status().equals(expected))
+                .findFirst().orElseThrow(Conflict::new);
+    }
+
+    private static boolean usesCandidate(Draft draft, Draft candidate) {
+        return draft.title().equals(candidate.title())
+                || !draft.feature().isBlank() && draft.feature().equals(candidate.feature())
+                || !draft.spec().isBlank() && draft.spec().equals(candidate.spec())
+                || !draft.condition().isBlank() && draft.condition().equals(candidate.condition());
+    }
+
+    private void references(Map<String, Object> params, UUID id, Report report) {
+        for (var line : report.lines()) {
+            for (var ref : line.refs()) {
+                jdbc.sql("""
+                        insert into copy_reference (merchant_id, store_id, workspace, object_id, mapping,
+                            action_id, slot, decision_id)
+                        values (:merchant, :store, 'PRODUCT', :object, :mapping, :id, :field, :decision)
+                        """).params(params).param("id", id).param("field", line.field())
+                        .param("decision", ref.decisionId()).update();
+            }
+        }
+    }
+
+    private static File render(State state, OffsetDateTime at) {
+        String locale = state.mapping().equals("L-JP") ? "ja-JP" : "en-US";
+        var draft = state.draft();
+        var body = Stream.of(draft.title(), draft.feature(), draft.spec(), draft.condition())
+                .filter(s -> !s.isBlank()).collect(Collectors.joining("\n"));
+        var name = state.mapping() + "-" + locale + "-v" + state.draftVersion() + "-" + (state.version() + 1) + ".txt";
+        return new File(name, "仅供人工转录\n目标 " + state.mapping() + " · " + locale
+                + "\n稿件版本 v" + state.draftVersion() + "\n生成时间 " + at + "\n\n" + body + "\n");
+    }
+
+    public File download(ObjectKey target, String mapping, UUID id) {
+        catalog.require(target, mapping, Action.EXPORT);
+        var state = read(target, mapping);
+        catalog.require(target, mapping, Action.EXPORT);
+        if (state.deliveries().stream().noneMatch(item -> item.id().equals(id) && item.available())) {
+            throw new Conflict();
+        }
+        var file = jdbc.sql("select file_name, file_body from copy_action where id = :id and operation = 'EXPORT' and "
+                        + TARGET).params(key(target, mapping)).param("id", id)
+                .query((rs, n) -> new File(rs.getString(1), rs.getString(2))).optional().orElseThrow(Conflict::new);
+        var reader = access.require(target, Field.SUMMARY, Action.EXPORT);
+        jdbc.sql("""
+                insert into copy_file_access (merchant_id, store_id, workspace, object_id, mapping, file_id, actor_id)
+                values (:merchant, :store, 'PRODUCT', :object, :mapping, :id, :actor)
+                """).params(key(target, mapping)).param("id", id).param("actor", reader.subjectId()).update();
+        return file;
+    }
+}

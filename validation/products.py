@@ -23,6 +23,9 @@ ROWS = [
     "bad,CABLE-01,B,LOT-2,厚度,,mm,商品,上限",
 ]
 IMPORTS = "tasks/US-103/imports"
+COPIES = demo.PRODUCT + "copies"
+JP_DRAFT = ("デスク用ケーブルホルダー B型\nカラーはブラックです。\n天板厚15〜35 mmに対応。\n"
+            "天板の縁、裏面の構造、取り付けスペースもご確認ください。")
 
 
 def submit(page, title):
@@ -97,7 +100,8 @@ def check_limit(port, users):
 
 
 def post(page, title, endpoint):
-    with page.expect_response("**/api/demo/" + demo.PRODUCT + endpoint) as reply:
+    path = "/api/demo/" + demo.PRODUCT + endpoint
+    with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith(path)) as reply:
         button(page, title).click()
     assert reply.value.ok, (endpoint, reply.value.status)
     return reply.value.json()
@@ -111,6 +115,96 @@ def lookup(page, when, expected):
     print(f"{result['mapping']} {when} {result['use']} → {expected}，"
           f"点击至显示 {(perf_counter()-start)*1000:.0f}ms", flush=True)
     assert not result["pending"] and [d["value"] for d in result["decisions"]] == [expected]
+
+
+def file_path(state):
+    return f"{COPIES}/{state['mapping']}/files/{state['deliveries'][0]['id']}"
+
+
+def deliver(page, port, token):
+    button(page, "复核此版").click()
+    confirmed = post(page, "确认此版", "copies")
+    assert confirmed["confirmed"]
+    state = post(page, "生成本地文件", "copies")
+    delivery = state["deliveries"][0]
+    assert delivery["available"] and state["draftVersion"] == delivery["draftVersion"]
+    with page.expect_download() as waiting:
+        button(page, "下载文件").first.click()
+    download = waiting.value
+    assert download.suggested_filename == delivery["name"]
+    target = ui.OUT / download.suggested_filename
+    download.save_as(target)
+    body = target.read_text(encoding="utf-8")
+    assert body == demo.request(port, token, file_path(state), attachment=True)
+    assert body.startswith("仅供人工转录") and state["mapping"] in body and "LOT-" not in body
+    assert all(line in body for line in state["draft"].values())
+    return state, body
+
+
+def prepare_copies(browser, port, cs, ledger, rows):
+    for mapping, index, key in (("L-US", 2, "color1"), ("L-US", 3, "color2"), ("L-JP", 1, "color1")):
+        demo.request(port, cs, demo.PRODUCT + "decisions", demo.approval(ledger, rows[key], index, mapping))
+    page = login(browser, port, cs, "goods/US-103")
+    page.get_by_text("多语言稿件", exact=True).click()
+    run = post(page, "生成候选", "copies")["runs"][0]
+    assert run["status"] == "READY"
+    button(page, "采用全部候选").click()
+    param = page.get_by_label("参数", exact=True)
+    param.fill("Guaranteed to fit every desk.")
+    rejected = post(page, "保存并校验", "copies")
+    assert rejected["report"]["blocked"]
+    expect(button(page, "复核此版")).to_be_disabled()
+    param.fill(run["draft"]["spec"])
+    good = post(page, "保存并校验", "copies")
+    assert not good["report"]["blocked"]
+    en, en_file = deliver(page, port, cs)
+    assert "15–35 mm" in en_file and "Black finish." in en_file
+    page.get_by_label("文案店铺").select_option("L-JP")
+    assert post(page, "模拟超时", "copies")["runs"][0]["status"] == "TIMEOUT"
+    button(page, "粘贴人工稿").click()
+    page.get_by_label("人工稿正文").fill(JP_DRAFT)
+    button(page, "填入编辑区").click()
+    manual = post(page, "保存并校验", "copies")
+    late = post(page, "模拟迟到", "copies")
+    assert late["runs"][0]["status"] == "LATE" and late["draft"] == manual["draft"]
+    jp, jp_file = deliver(page, port, cs)
+    assert JP_DRAFT in jp_file
+    ui.ready(page)
+    ui.capture(page, "06-japanese")
+    page.close()
+    return en, jp, jp_file
+
+
+def check_impact(browser, port, users, originals):
+    en, jp, jp_file = originals
+    cs, peer = users["EASTCS"], users["EASTOP"]
+    start = perf_counter()
+    us, japan = (demo.request(port, peer, COPIES + "?mapping=" + key) for key in ("L-US", "L-JP"))
+    elapsed = (perf_counter() - start) * 1000
+    blocked = [(s["mapping"], line["field"]) for s in (us, japan)
+               for line in s["report"]["lines"] if line["status"] == "BLOCK"]
+    assert blocked == [("L-US", "spec")] and us["draft"] == en["draft"] and not us["confirmed"]
+    assert us["deliveries"][0]["affectedFields"] == ["spec"]
+    assert japan["confirmed"] and japan["draft"] == jp["draft"]
+    demo.request(port, cs, file_path(en), expected=409)
+    assert demo.request(port, peer, file_path(japan), attachment=True) == jp_file
+    print(f"换批后同事顺序读取两站 {elapsed:.0f}ms，8 处漏改 0/1、误拦 0/7，日文人工稿保留 4/4。", flush=True)
+    page = login(browser, port, cs, "goods/US-103?panel=content")
+    expect(page.locator(".assessment [data-field=spec]")).to_have_attribute("data-status", "BLOCK")
+    expect(page.locator(".assessment [data-field=feature]")).to_have_attribute("data-status", "PASS")
+    expect(button(page, "下载文件")).to_have_count(0)
+    ui.capture(page, "07-impact")
+    page.get_by_label("参数", exact=True).fill("For desks 15–32 mm thick.")
+    saved = post(page, "保存并校验", "copies")
+    assert not saved["confirmed"] and not saved["report"]["blocked"]
+    new, body = deliver(page, port, cs)
+    assert "15–32 mm" in body and "15–35 mm" not in body and "Black finish." in body
+    assert [record["available"] for record in new["deliveries"]] == [True, False]
+    demo.request(port, cs, file_path(en), expected=409)
+    ui.ready(page)
+    ui.capture(page, "08-reconfirmed")
+    page.close()
+    return file_path(new)
 
 
 def check_reviews(browser, port, users):
@@ -142,6 +236,7 @@ def check_reviews(browser, port, users):
     expect(page.get_by_text("已记录决定 2", exact=False)).to_be_visible()
     assert reviewed["reviews"]["decisions"][0]["from"] == "2026-12-20T09:05:00+08:00"
     assert reviewed["supply"]["windows"][0]["lots"] == ["LOT-1"]
+    originals = prepare_copies(browser, port, cs, ledger, rows)
     button(page, "供货范围").click()
     page.get_by_role("checkbox", name="LOT-2", exact=True).check()
     page.get_by_label("供货依据", exact=True).select_option(rows["guide2"]["id"])
@@ -170,10 +265,94 @@ def check_reviews(browser, port, users):
     button(page, "变更记录").click()
     for text in (reason, "陈默", "已核对新批开始供货时刻"):
         expect(page.locator(".review-history")).to_contain_text(text)
+    old = page.locator(".review-history .entry").filter(has_text="决定 1 ·").filter(has_text="LOT-1")
+    button(old, "查看文案引用").click()
+    expect(old).to_contain_text(originals[0]["deliveries"][0]["name"])
     ui.capture(page, "05-history")
     page.close()
     print("换人审定、原偏移回读、混合站点查询通过，跨批误用 0，重复裁决 0。", flush=True)
-    return ledger, rows, proof
+    return ledger, rows, proof, check_impact(browser, port, users, originals)
+
+
+def ask(page, text, conclusion, expected):
+    page.get_by_label("试问内容", exact=True).fill(text)
+    # Observe the first visible feedback and the final answer separately, including the round trip for the latter.
+    page.evaluate("""() => {
+        const form = document.querySelector('.answer-desk form')
+        form.addEventListener('submit', () => {
+            const start = performance.now()
+            const tick = () => {
+                const feedback = document.querySelector('.answer-desk .feedback')
+                if (feedback?.offsetHeight && /正在核对|已完成|员工回放/.test(feedback.innerText))
+                    window.firstFeedback = performance.now() - start
+                else requestAnimationFrame(tick)
+            }
+            window.firstFeedback = null
+            requestAnimationFrame(tick)
+        }, {once:true})
+    }""")
+    start = perf_counter()
+    answer = post(page, "预览拟答", "questions")
+    public = page.locator(".answer-public")
+    expect(public).to_contain_text(expected)
+    elapsed = (perf_counter() - start) * 1000
+    page.wait_for_function("window.firstFeedback != null")
+    first = page.evaluate("window.firstFeedback")
+    assert answer["reply"]["conclusion"] == conclusion
+    assert bool(answer["reply"]["followUp"]) == (conclusion == "ASK")
+    assert all(word not in public.inner_text() for word in ("LOT-", "内部", "修订", "保证", "退款", "一定能"))
+    basis = answer["basis"]
+    for lot in basis["lots"]:
+        expect(page.locator(".answer-basis")).to_contain_text(lot)
+    print(f"{basis['mapping']} {basis['use']} {text} → {conclusion}，提交至反馈 {first:.0f}ms，"
+          f"点击至拟答 {elapsed:.0f}ms", flush=True)
+    return answer
+
+
+def check_questions(browser, port, users, ledger, rows, proof):
+    page = login(browser, port, users["EASTOP"], "goods/US-103")
+    page.get_by_text("员工试问", exact=True).click()
+    present = ask(page, "35 mm", "OUTSIDE", "[15,32]")
+    assert present["basis"]["lots"] == ["LOT-2"]
+    ui.capture(page, "09-current")
+    page.get_by_label("查询情形").select_option("OWNED")
+    page.get_by_label("实物证明", exact=True).select_option(proof["id"])
+    previous = ask(page, "35 mm", "FIT", "安装空间")
+    assert previous["basis"]["lots"] == ["LOT-1"] and "[15,35]" in str(previous["reply"]["excerpts"])
+    ui.capture(page, "10-owned")
+    page.get_by_label("实物证明", exact=True).select_option("")
+    expect(page.locator(".answer-public")).to_have_count(0)
+    missing = ask(page, "35 mm", "ASK", "批次号")
+    assert not missing["basis"]["decisions"]
+    ui.capture(page, "11-ask")
+    page.get_by_label("店铺映射").select_option("L-JP")
+    ask(page, "35.1 mm", "OUTSIDE", "35.1 mm")
+    ask(page, "4 cm", "OUTSIDE", "40 mm")
+    ask(page, "35", "ASK", "单位")
+    ask(page, "3 cm or 4 cm", "ASK", "一个确定")
+    page.get_by_label("拟答语言").select_option("ja-JP")
+    ask(page, "天板の厚みは3.5cmです。使えますか？", "FIT", "取り付けスペース")
+    page.locator(".answer-basis a").click()
+    expect(page.get_by_label("店铺映射")).to_have_value("L-JP")
+    expect(page.locator(".review-history")).to_contain_text("LOT-1")
+    page.close()
+
+    cs = users["EASTCS"]
+    for i, key in enumerate(("box1", "box2")):
+        demo.request(port, cs, demo.PRODUCT + "decisions", demo.approval(ledger, rows[key], i, "L-BOX"))
+    supply = demo.PRODUCT + "supply"
+    demo.request(port, cs, supply, demo.window(rows["box1"], 0, "L-BOX"))
+    page = login(browser, port, users["EASTOP"], "goods/US-103?panel=advice")
+    page.get_by_label("店铺映射").select_option("L-BOX")
+    ask(page, "2 盒", "QUANTITY", "每盒 4 枚，2 盒共 8 枚")
+    ui.capture(page, "12-quantity")
+    mixed = demo.window(rows["box2"], 1, "L-BOX", demo.SWITCH)
+    demo.request(port, cs, supply, mixed | {"lots": ["旧包装", "新包装"]})
+    result = ask(page, "2 盒", "ASK", "包装版本")
+    assert len(result["batches"]) == 2 and not result["reply"]["excerpts"]
+    ui.capture(page, "13-mixed")
+    page.close()
+    print("10 次试问，应追问未追问 0/4，越权承诺 0/10，旧批证明和每盒数量均已回读。", flush=True)
 
 
 def main():
@@ -201,9 +380,14 @@ def main():
                 check_imports(browser, port, users)
                 if args.bulk:
                     check_limit(port, users)
-                check_reviews(browser, port, users)
+                ledger, rows, proof, path = check_reviews(browser, port, users)
+                check_questions(browser, port, users, ledger, rows, proof)
+                file = demo.request(port, users["EASTOP"], path, attachment=True)
                 ui.revoke(project, settings["SPRING_FLYWAY_PLACEHOLDERS_EAST"], "EASTOP", "goods", partial=True)
                 demo.request(port, users["EASTOP"], IMPORTS, expected=403)
+                demo.request(port, users["EASTOP"], path, expected=403)
+                demo.request(port, users["EASTOP"], demo.PRODUCT + "questions", expected=403)
+                assert file == demo.request(port, users["EASTCS"], path, attachment=True)
             finally:
                 browser.close()
     print("商品专项通过，截图位于", ui.OUT.relative_to(ROOT))

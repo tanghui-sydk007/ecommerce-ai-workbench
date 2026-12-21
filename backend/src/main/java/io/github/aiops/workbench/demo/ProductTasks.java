@@ -33,7 +33,7 @@ record ProductTasks(DemoAccounts accounts, Assignments assignments, AccessContro
         return merchant.materials();
     }
 
-    ObjectKey importTarget(Identity user, String id, boolean model) {
+    ObjectKey materialEdit(Identity user, String id, boolean model) {
         var target = write(user, id);
         var task = accounts.merchant(user).target(Workspace.PRODUCT);
         access.require(task, Field.ORIGINAL, Action.EDIT);

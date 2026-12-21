@@ -12,11 +12,12 @@ import './review.css'
 
 const props = defineProps<{
   task: Task, editable: boolean, busy: boolean, returnUrl: string, importsUrl: string,
+  initialMapping?: string, showHistory?: boolean,
   load: (mapping?: string, change?: Change) => Promise<ReviewState | undefined>,
   lookup: (input: Lookup) => Promise<Result | undefined>,
 }>()
 const tabs = { decide: '逐项审定', supply: '供货范围', query: '依据试查', history: '变更记录' }
-const tab = ref<keyof typeof tabs>('decide')
+const tab = ref<keyof typeof tabs>(props.showHistory ? 'history' : 'decide')
 const state = shallowRef<ReviewState>()
 const root = ref<HTMLElement>()
 const status = ref('')
@@ -33,7 +34,7 @@ let loaded: Task | undefined
 watch([() => props.task, () => props.busy], async ([task, busy]) => {
   if (busy || loaded === task) return
   loaded = task
-  const result = await props.load(state.value?.mapping)
+  const result = await props.load(state.value?.mapping ?? props.initialMapping)
   if (result && task === props.task) state.value = result
 }, { immediate: true })
 
@@ -115,7 +116,9 @@ async function save(change: Change) {
               <section>
                 <h2>{{ history ? '决定记录' : '已批准范围' }} · {{ state.mapping }}</h2>
                 <p v-if="!decisions.length">暂无{{ history ? '决定' : '可用授权' }}。</p>
-                <DecisionRecord v-for="d in decisions" :key="d.id" :state="state" :item="d" />
+                <DecisionRecord v-for="d in decisions" :key="d.id" :state="state" :item="d">
+                  <slot name="trace" :decision="d" />
+                </DecisionRecord>
               </section>
             </div>
           </template>

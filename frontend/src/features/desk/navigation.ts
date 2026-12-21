@@ -4,6 +4,8 @@ export interface Route {
   page: Page | 'health'
   mine: boolean
   panel?: string
+  mapping?: string
+  history?: boolean
   target?: { workspace: string, id: string }
 }
 
@@ -20,6 +22,8 @@ export function readRoute(hash: string): Route {
     page: from === 'inbox' || from === 'goods' || from === 'cases' || from === 'settings' ? from : page,
     mine,
     panel: params.get('panel') ?? undefined,
+    mapping: params.get('mapping') || undefined,
+    history: params.get('history') === '1',
     target: { workspace: page, id: rest.join('/') },
   }
 }

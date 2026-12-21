@@ -24,5 +24,6 @@ defineProps<{ state: ReviewState, item: Decision }>()
       <summary>查看原文 · 来源 v{{ item.sourceVersion }} · 依据修订 {{ item.evidenceRevision }}</summary>
       <RowSource :state="state" :id="item.rowId" />
     </details>
+    <slot />
   </div>
 </template>

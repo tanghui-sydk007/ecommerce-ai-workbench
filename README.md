@@ -6,7 +6,7 @@
 
 ## 现在做到哪一步
 
-**[商品资料、审定与供货](./docs/商品与内容.md)已接入[本机协作演示](#demo)。** 从 US-103 填入换批样例，核对来源，按站点审定字段，再登记实际供货。试查同一时刻的美店、日店和已售旧批实物。[共用骨架](./docs/共用骨架验收.md)的交接、草稿和固定响应可继续单独使用。
+**在[本机协作演示](#demo)中，从 US-103 走完[资料导入、审定、英日出稿、试问和本地交付](./docs/商品与内容.md)。** 美国站换批后，检查哪一句需要改，再给客服一份旧批实物证明，核对为什么答复不同。[共用骨架](./docs/共用骨架验收.md)的交接、草稿和固定响应仍可单独试用。
 
 [启动工程](#run)后试用「我的待办」「商品与内容」「问题处理」「管理设置」。从「我负责」打开 US-103，对照两版说明书。按 Ctrl K 搜索 CS-204，查看缺少的批次证明，再返回筛选列表。手机先选事项，再从详情返回。查看[布局比选和操作截图](./docs/工作台入口.md)。
 
@@ -32,9 +32,9 @@ python3 -m http.server 3000 --bind 127.0.0.1 --directory prototype
 | 进度 | 结果 |
 | --- | --- |
 | 已做 | 四个入口、健康检查、[服务端权限](#access)、[来源与修订](#revisions)、[待办交接和固定响应任务](#demo)、[资料导入与核对](./docs/商品与内容.md)。协作演示使用独立 PostgreSQL 和 Redis。[模块边界](./docs/技术架构与选型.md#modules)已加入构建检查。 |
-| 商品路径 | [按店铺裁决字段、登记供货、查现售与已售依据](./docs/商品与内容.md#review)。新批准和实际换货分开记录。 |
-| 还缺 | 生产身份源、正式模型、真实渠道和商家效果未验证。R1A 业务验收尚未执行。 |
-| 下一步 | [#11 英日稿件与交付](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/11)和 [#12 客服试问](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/12)共用同一份可用事实。 |
+| 商品路径 | [按店铺审定与登记供货](./docs/商品与内容.md#review)，[英日稿件逐句核对、反查和交付](./docs/商品与内容.md#copies)，[员工试问](./docs/商品与内容.md#questions)。仅使用合成资料、本地固定句式与规则。 |
+| 还缺 | 尚未完成 R1A 全部 46 项验收。生产身份源、正式模型、真实渠道和商家效果未验证。 |
+| 下一步 | 按 [#13](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/13) 逐项对照 R1A 的跨商家、跨商品、换批与接手证据，列出未测项和阻塞项。 |
 | 以后再做 | 先补齐商品路径的完整验收，再做问题交接与重开。数字人、真实渠道和其他扩展按[阶段计划](./AI运营工作台-PRD.md#acceptance)另行决定。 |
 
 <a id="demo"></a>
@@ -49,6 +49,8 @@ python3 -m http.server 3000 --bind 127.0.0.1 --directory prototype
 4. 退出后用青屿家居口令复查。商家之间不共享记录。协作模式下口令暂存在标签页，退出即清除。停止启动脚本会清理本次服务和数据。请勿保存终端日志或输入真实资料。
 
 默认 `dev`、`run` 和普通 JAR 关闭协作接口。仅本机 `demo` 在回环地址启用[临时账号](./backend/src/main/java/io/github/aiops/workbench/demo/DemoAccounts.java)和[独立授权迁移](./backend/src/main/resources/demo/V1000__local_accounts.sql)。口令对应服务端确定的商家和用户。链接、预览身份和请求参数不能授予权限。`demo` 不接受外部库。
+
+另开一次空白演示，按[换批操作步骤](./docs/商品与内容.md#review)从 US-103 进入「商品资料核对」。先登记旧批供货并交付两份稿，再切换美店供货。按[专项脚本](./validation/products.py)复跑时，用最新合包执行 `python3 -I -B -X utf8 validation/products.py --bulk`。浏览器准备方法同下方共用骨架验收。
 
 [待办](./backend/src/main/java/io/github/aiops/workbench/assignment/Assignments.java)按原对象保留唯一位置和交接历史。认领与变更按当前授权、预期修订和请求号核对。失去办理权后，同事可重新认领。[共用执行器](./backend/src/main/java/io/github/aiops/workbench/generation/Generations.java)只在当前处理人发起时运行两种[固定响应](./backend/src/main/java/io/github/aiops/workbench/generation/FixedCapability.java)。Redis 负责限流，PostgreSQL 保存任务、尝试、预算和人工版本。每个商家每天按 UTC 分配 100 个模拟单位。结果未知先保留额度，核对回执前不能重发。候选和手工稿分开保存，迟到结果仅供对比。
 

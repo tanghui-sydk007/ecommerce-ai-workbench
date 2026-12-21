@@ -97,7 +97,8 @@ export function useDesk() {
   }
 
   // Reads may supersede reads. A pending write must settle before another request.
-  async function request<T>(path: string, accept: (data: T) => void, body?: object): Promise<boolean> {
+  async function request<T>(path: string, accept: (data: T) => void, body?: object,
+                            readFile?: (response: Response) => Promise<T>): Promise<boolean> {
     if (!enabled || !credential || writing || (body && busy.value)) return false
     latest?.abort()
     const controller = latest = new AbortController()
@@ -119,6 +120,9 @@ export function useDesk() {
         signOut('临时口令无效或已过期，请重新输入。')
         return false
       }
+      // A denied or expired file does not invalidate the session. ContentDesk rechecks the
+      // listing after each download attempt. Its ordinary read still clears the view on denial.
+      if (readFile && [403, 409].includes(response.status)) return false
       if (body && [400, 403, 409].includes(response.status)) {
         notice.value = response.status === 403 ? '办理权限已变更，请核对当前授权。'
           : response.status === 409 ? '事项已变更或有调用待核实，请核对最新记录。' : '本次操作未保存，请检查输入。'
@@ -131,7 +135,7 @@ export function useDesk() {
         return false
       }
       if (!response.ok) throw new Error()
-      const result: T = await response.json()
+      const result: T = readFile ? await readFile(response) : await response.json()
       if (latest !== controller) return false
       accept(result)
       return true
@@ -159,13 +163,31 @@ export function useDesk() {
   }
 
   // Task-specific responses share the session, cancellation and write lock, but never replace the desk.
-  async function resource<T>(task: Ticket, name: 'imports' | 'review' | 'decisions' | 'supply' | 'resolve', body?: object, mapping?: string) {
+  async function resource<T>(task: Ticket,
+                             name: 'imports' | 'review' | 'decisions' | 'supply' | 'resolve' | 'copies' | 'questions',
+                             body?: object, mapping?: string) {
     if (!desk.value?.tasks.includes(task)) return
     if (body) notice.value = ''
     let result: T | undefined
     const path = '/api/demo/tasks/' + encodeURIComponent(task.id) + '/' + name
     await request<T>(mapping ? path + '?mapping=' + encodeURIComponent(mapping) : path, data => { result = data }, body)
     return result
+  }
+
+  // Authorization is sent only to the live endpoint, never put into a URL or saved alongside a file.
+  async function downloadFile(task: Ticket, mapping: string, id: string, name: string) {
+    if (busy.value || !desk.value?.tasks.includes(task)) return false
+    notice.value = ''
+    const path = '/api/demo/tasks/' + encodeURIComponent(task.id) + '/copies/' +
+      encodeURIComponent(mapping) + '/files/' + encodeURIComponent(id)
+    return request<Blob>(path, file => {
+      const link = document.createElement('a')
+      const url = URL.createObjectURL(file)
+      link.href = url
+      link.download = name
+      link.click()
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+    }, undefined, response => response.blob())
   }
 
   async function signIn(code: string) {
@@ -197,5 +219,5 @@ export function useDesk() {
       latest = undefined
     })
   }
-  return { enabled, desk, busy, notice, signIn, signOut, reload, submit, resource }
+  return { enabled, desk, busy, notice, signIn, signOut, reload, submit, resource, downloadFile }
 }
