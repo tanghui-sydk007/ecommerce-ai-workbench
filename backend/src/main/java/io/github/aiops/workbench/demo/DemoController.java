@@ -5,6 +5,8 @@ import java.util.UUID;
 
 import io.github.aiops.workbench.assignment.Assignments;
 import io.github.aiops.workbench.demo.DemoDesk.Desk;
+import io.github.aiops.workbench.evidence.Revisions;
+import io.github.aiops.workbench.facts.FactImports;
 import io.github.aiops.workbench.generation.Generations;
 import io.github.aiops.workbench.security.AccessControl;
 import io.github.aiops.workbench.security.AccessControl.Action;
@@ -25,6 +27,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.bind.annotation.RestControllerAdvice;
 
 @RestController
 @RequestMapping("/api/demo")
@@ -109,7 +112,13 @@ class DemoController {
         return desk.read(user);
     }
 
-    @ExceptionHandler({Assignments.Conflict.class, Generations.Conflict.class})
+}
+
+@Profile("demo")
+@RestControllerAdvice(basePackageClasses = DemoController.class)
+class DemoErrors {
+    @ExceptionHandler({Assignments.Conflict.class, Generations.Conflict.class,
+            FactImports.Conflict.class, Revisions.Conflict.class})
     @ResponseStatus(HttpStatus.CONFLICT)
     void conflict() {}
 

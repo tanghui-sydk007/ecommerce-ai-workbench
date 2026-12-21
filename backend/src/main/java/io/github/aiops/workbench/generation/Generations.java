@@ -24,6 +24,12 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Service
 public class Generations {
     public enum Mode { NORMAL, DISABLED, TIMEOUT }
+    public enum LocalTask {
+        EXTRACT("fact-extract-v1");
+
+        private final String template;
+        LocalTask(String template) { this.template = template; }
+    }
     public enum Status { READY, DISABLED, PAUSED, NO_BUDGET, UNKNOWN, LATE, STALE }
     public record Run(UUID id, long evidenceRevision, long draftVersion, String template, Status status,
                       String candidate, String evidence, String unresolved, String nextStep,
@@ -91,7 +97,7 @@ public class Generations {
                        row_number() over (partition by a.status order by j.job_no desc) as priority
                 from generation_job j join generation_attempt a on j.merchant_id = a.merchant_id and j.id = a.job_id
                 where j.merchant_id = :merchant and j.store_id = :store and j.workspace = :workspace
-                    and j.object_id = :object order by j.job_no desc
+                    and j.object_id = :object and a.status <> 'LOCAL' order by j.job_no desc
                 """).params(key(target)).query((rs, n) -> {
                     var status = Status.valueOf(rs.getString("status"));
                     long source = rs.getLong("evidence_revision");
@@ -114,6 +120,23 @@ public class Generations {
                             rs.getObject("cost", Integer.class), rs.getTimestamp("created_at").toInstant());
                 }).list();
         return new State(review.version(), review.draft(), review.adoptedRunId(), runs);
+    }
+
+    /** Local structured results belong to the calling module. Pin its last input in the same transaction. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void recordLocal(ObjectKey target, UUID resultId, UUID requestId, long revision, long version,
+                            LocalTask task) {
+        UUID actor = lock(target);
+        revisions.forModel(target, revision);
+        jdbc.sql("""
+                insert into generation_job (merchant_id, store_id, workspace, object_id, id, actor_id, request_id,
+                    evidence_revision, draft_version, template, mode)
+                values (:merchant, :store, :workspace, :object, :result, :actor, :request, :source, :version,
+                    :template, 'NORMAL')
+                """).params(key(target)).param("result", resultId).param("actor", actor).param("request", requestId)
+                .param("source", revision).param("version", version).param("template", task.template).update();
+        jdbc.sql("insert into generation_attempt (merchant_id, job_id, status, cost) values (?, ?, 'LOCAL', 0)")
+                .params(target.merchantId(), resultId).update();
     }
 
     @Transactional(propagation = Propagation.NEVER)

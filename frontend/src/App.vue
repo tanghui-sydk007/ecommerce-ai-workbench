@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ArrowDown, ArrowRight, Box, ChatLineRound, Close, Files, House, Lock,
-  Monitor, Picture, Search, Setting, Shop as ShopIcon, Sort, Switch, Tickets } from '@element-plus/icons-vue'
+  Monitor, Picture, Search, Setting, Shop as ShopIcon, Sort, Switch, Tickets, Document } from '@element-plus/icons-vue'
 import DemoLogin from './features/collaboration/DemoLogin.vue'
 import TaskCollaboration from './features/collaboration/TaskCollaboration.vue'
 import { useDesk } from './features/collaboration/useDesk'
+import FactReview from './features/facts/FactReview.vue'
+import type { Ledger, Submission } from './features/facts/imports'
 import HealthPage from './features/health/HealthPage.vue'
 import TaskDetail from './features/desk/TaskDetail.vue'
 import { pages, people, searchTasks, shops, type Actor, type Market } from './features/desk/model'
@@ -22,7 +24,7 @@ function preference<T extends string>(key: string, options: readonly T[], fallba
   } catch { return fallback }
 }
 
-const { enabled: shared, desk, busy, notice, signIn, signOut, reload, submit } = useDesk()
+const { enabled: shared, desk, busy, notice, signIn, signOut, reload, submit, resource } = useDesk()
 const actor = ref(preference('actor', Object.keys(people) as Actor[], 'op'))
 const member = computed(() => desk.value?.actor ?? actor.value)
 const merchant = computed(() => desk.value?.merchant ?? '海岬家居')
@@ -50,6 +52,13 @@ const current = computed(() => {
   return queue.value[0]
 })
 const ticket = computed(() => desk.value?.tasks.find(t => t === current.value))
+const product = computed(() => ticket.value?.workspace === 'goods' ? ticket.value : undefined)
+const importsLink = computed(() => product.value && recordLink(product.value, route.value) + '&panel=imports')
+
+async function loadImports(body?: Submission) {
+  if (product.value) return resource<Ledger>(product.value, 'imports', body)
+}
+
 const query = ref('')
 const search = ref<HTMLDialogElement>()
 const matches = computed(() => searchTasks(visible.value, query.value))
@@ -174,6 +183,11 @@ onUnmounted(() => {
       <p>{{ desk ? '请联系管理员补充授权。' : '请联系管理员授权，或切换演示身份。' }}</p><a href="#/settings">查看管理设置</a>
     </main>
 
+    <FactReview v-else-if="desk && product && route.panel === 'imports'"
+                :key="[desk.merchant, desk.actor, product.id, product.owner, product.revision].join('-')"
+                :task="product" :editable="product.owner === desk.actor" :busy="busy"
+                :return-url="recordLink(product, route)" :load="loadImports" />
+
     <main v-else class="workspace" :class="{ opened: route.target, standalone: page === 'settings' }">
       <section v-if="page !== 'settings'" class="queue" aria-label="事项列表">
         <div class="queue-head">
@@ -184,6 +198,9 @@ onUnmounted(() => {
           <a :href="listLink(page)" :aria-current="!route.mine">全部 {{ scoped.length }}</a>
           <a :href="listLink(page, true)" :aria-current="route.mine">我负责 {{ mine.length }}</a>
         </div>
+        <a v-if="page === 'goods' && importsLink" class="imports-link" :href="importsLink">
+          <Document />导入与核对<ArrowRight />
+        </a>
         <div class="items">
           <a v-for="task in queue" :key="task.id" class="task" :href="recordLink(task, route)"
              :aria-current="task === current" :data-kind="task.kind">
@@ -208,6 +225,9 @@ onUnmounted(() => {
       <TaskDetail v-if="current" :key="[member, market, current.id, ticket?.evidenceRevision].join('-')" :task="current"
                   :shared="shared" :recheck="shared ? reload : undefined"
                   :return-url="listLink(page, route.mine)" :origin="heading" :explicit="!!route.target">
+        <a v-if="importsLink" class="imports-link" :href="importsLink">
+          <Document />商品资料核对<ArrowRight />
+        </a>
         <TaskCollaboration v-if="ticket && desk" :ticket="ticket" :actor="desk.actor" :busy="busy"
                        @submit="submit(ticket, $event)" />
       </TaskDetail>

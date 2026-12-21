@@ -158,7 +158,7 @@ def revoke(project, merchant, role, area, partial=False):
         SET LOCAL workbench.merchant = '{UUID(merchant)}';
         SET LOCAL workbench.subject = '{subject}';
         DELETE FROM object_access WHERE merchant_id = '{UUID(merchant)}' AND subject_id = '{subject}'
-        AND workspace = '{workspace}' {condition};
+        AND workspace = '{workspace}' AND object_id = '{UUID(int=4)}' {condition};
         COMMIT;"""
     result = project.compose('exec', '-T', 'postgres', 'psql', '-X', '-v', 'ON_ERROR_STOP=1',
                              '-U', 'workbench_migrator', '-d', 'workbench', '-c', sql, capture=True)
