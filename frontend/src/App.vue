@@ -1,7 +1,12 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ArrowDown, ArrowRight, Box, ChatLineRound, Close, Files, House, Lock,
-  Monitor, Picture, Search, Setting, Shop as ShopIcon, Sort, Switch, Tickets, Document } from '@element-plus/icons-vue'
+  Monitor, Picture, Search, Setting, Shop as ShopIcon, Sort, Switch, Tickets, Document, EditPen } from '@element-plus/icons-vue'
+import AnswerDesk from './features/advice/AnswerDesk.vue'
+import type { Directory, Question, Result as Answer } from './features/advice/advice'
+import ContentDesk from './features/content/ContentDesk.vue'
+import CopyTrace from './features/content/CopyTrace.vue'
+import type { Change as CopyChange, State as CopyState } from './features/content/content'
 import DemoLogin from './features/collaboration/DemoLogin.vue'
 import TaskCollaboration from './features/collaboration/TaskCollaboration.vue'
 import { useDesk } from './features/collaboration/useDesk'
@@ -26,7 +31,7 @@ function preference<T extends string>(key: string, options: readonly T[], fallba
   } catch { return fallback }
 }
 
-const { enabled: shared, desk, busy, notice, signIn, signOut, reload, submit, resource } = useDesk()
+const { enabled: shared, desk, busy, notice, signIn, signOut, reload, submit, resource, downloadFile } = useDesk()
 const actor = ref(preference('actor', Object.keys(people) as Actor[], 'op'))
 const member = computed(() => desk.value?.actor ?? actor.value)
 const merchant = computed(() => desk.value?.merchant ?? '海岬家居')
@@ -55,6 +60,8 @@ const current = computed(() => {
 })
 const ticket = computed(() => desk.value?.tasks.find(t => t === current.value))
 const product = computed(() => ticket.value?.workspace === 'goods' ? ticket.value : undefined)
+const productKey = computed(() => [desk.value?.merchant, member.value, product.value?.id,
+  product.value?.owner, product.value?.revision, route.value.mapping, route.value.history].join('-'))
 const reviewLink = computed(() => product.value && recordLink(product.value, route.value) + '&panel=review')
 const importsLink = computed(() => product.value && recordLink(product.value, route.value) + '&panel=imports')
 
@@ -70,6 +77,23 @@ async function resolve(input: Lookup) {
 
 async function loadImports(body?: Submission) {
   if (product.value) return resource<Ledger>(product.value, 'imports', body)
+}
+
+async function loadCopies(mapping?: string, change?: CopyChange) {
+  if (product.value) return resource<CopyState>(product.value, 'copies', change, change ? undefined : mapping)
+}
+
+async function download(mapping: string, id: string, name: string) {
+  if (!product.value) return false
+  return downloadFile(product.value, mapping, id, name)
+}
+
+async function directory() {
+  if (product.value) return resource<Directory>(product.value, 'questions')
+}
+
+async function ask(question: Question) {
+  if (product.value) return resource<Answer>(product.value, 'questions', question)
 }
 
 const query = ref('')
@@ -134,7 +158,8 @@ onUnmounted(() => {
       <a href="#/inbox" class="logo"><img src="./mark.svg?no-inline" alt="" width="32" height="32" />AI 运营工作台</a>
       <div class="context">
         <span class="merchant"><ShopIcon />{{ merchant }}<ArrowRight /></span>
-        <span v-if="desk && granted.length">{{ granted.map(s => shops[s]).join('、') }}</span>
+        <span v-if="product && route.panel">商品事项 · {{ product.id }}</span>
+        <span v-else-if="desk && granted.length">{{ granted.map(s => shops[s]).join('、') }}</span>
         <label v-else-if="markets.length" class="choice">
           {{ shops[market] }}<ArrowDown v-if="markets.length > 1" />
           <select v-model="market" aria-label="店铺范围" :disabled="markets.length === 1">
@@ -196,13 +221,25 @@ onUnmounted(() => {
       <p>{{ desk ? '请联系管理员补充授权。' : '请联系管理员授权，或切换演示身份。' }}</p><a href="#/settings">查看管理设置</a>
     </main>
 
-    <ReviewDesk v-else-if="desk && product && importsLink && route.panel === 'review'"
-                :key="[desk.merchant, desk.actor, product.id, product.owner, product.revision].join('-')"
-                :task="product" :editable="product.owner === desk.actor" :busy="busy" :load="review" :lookup="resolve"
-                :return-url="recordLink(product, route)" :imports-url="importsLink" />
+    <ContentDesk v-else-if="desk && product && reviewLink && route.panel === 'content'"
+                 :key="productKey" :task="product" :editable="product.owner === desk.actor" :busy="busy"
+                 :return-url="recordLink(product, route)" :review-url="reviewLink"
+                 :load="loadCopies" :download="download" />
 
-    <FactReview v-else-if="desk && product && reviewLink && route.panel === 'imports'"
-                :key="[desk.merchant, desk.actor, product.id, product.owner, product.revision].join('-')"
+    <AnswerDesk v-else-if="desk && product && reviewLink && route.panel === 'advice'"
+                :key="productKey" :task="product" :busy="busy" :return-url="recordLink(product, route)"
+                :review-url="reviewLink" :load="directory" :ask="ask" />
+
+    <ReviewDesk v-else-if="desk && product && importsLink && route.panel === 'review'" :key="productKey"
+                :task="product" :editable="product.owner === desk.actor" :busy="busy" :load="review" :lookup="resolve"
+                :initial-mapping="route.mapping" :show-history="route.history"
+                :return-url="recordLink(product, route)" :imports-url="importsLink">
+      <template #trace="{ decision }">
+        <CopyTrace :decision="decision" :load="loadCopies" :busy="busy" />
+      </template>
+    </ReviewDesk>
+
+    <FactReview v-else-if="desk && product && reviewLink && route.panel === 'imports'" :key="productKey"
                 :task="product" :editable="product.owner === desk.actor" :busy="busy"
                 :return-url="recordLink(product, route)" :load="loadImports" :review-url="reviewLink" />
 
@@ -243,12 +280,12 @@ onUnmounted(() => {
       <TaskDetail v-if="current" :key="[member, market, current.id, ticket?.evidenceRevision].join('-')" :task="current"
                   :shared="shared" :recheck="shared ? reload : undefined"
                   :return-url="listLink(page, route.mine)" :origin="heading" :explicit="!!route.target">
-        <a v-if="importsLink" class="imports-link" :href="importsLink">
-          <Document />商品资料核对<ArrowRight />
-        </a>
-        <a v-if="reviewLink" class="imports-link" :href="reviewLink">
-          <Tickets />审定与供货<ArrowRight />
-        </a>
+        <div v-if="product && importsLink && reviewLink" class="product-links" aria-label="商品操作">
+          <a :href="importsLink"><Document />商品资料核对<ArrowRight /></a>
+          <a :href="reviewLink"><Tickets />审定与供货<ArrowRight /></a>
+          <a :href="recordLink(product, route) + '&panel=content'"><EditPen />多语言稿件<ArrowRight /></a>
+          <a :href="recordLink(product, route) + '&panel=advice'"><ChatLineRound />员工试问<ArrowRight /></a>
+        </div>
         <TaskCollaboration v-if="ticket && desk" :ticket="ticket" :actor="desk.actor" :busy="busy"
                        @submit="submit(ticket, $event)" />
       </TaskDetail>

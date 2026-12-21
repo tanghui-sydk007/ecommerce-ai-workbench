@@ -1,0 +1,100 @@
+export const fields = { title: '标题', feature: '卖点', spec: '参数', condition: '使用限制' }
+export type Field = keyof typeof fields
+export type Draft = Record<Field, string>
+export const positions = Object.keys(fields) as Field[]
+export const targets: Record<string, string> = { 'L-US': '美国站 · 英语', 'L-JP': '日本站 · 日语' }
+export const statuses = { READY: '候选已就绪', TIMEOUT: '生成超时', LATE: '迟到结果，仅供对比', STALE: '旧候选，仅供对比' }
+export const checks = { PASS: '通过', REVIEW: '需复核', BLOCK: '阻断' }
+
+export interface Reference {
+  mapping: string
+  lot: string
+  attribute: string
+  decisionId: string
+  rowId: string
+  sourceVersion: number
+  evidenceRevision: number
+  value: string
+  unit: string
+}
+export interface Line {
+  field: Field
+  status: keyof typeof checks
+  reason: string
+  refs: Reference[]
+}
+
+export interface Report {
+  blocked: boolean
+  lines: Line[]
+  ruleVersion: string
+}
+export interface Run {
+  id: string
+  status: keyof typeof statuses
+  draft: Draft | null
+  at: string
+}
+export interface Delivery {
+  id: string
+  draftVersion: number
+  name: string
+  at: string
+  available: boolean
+  actorId: string
+  readers: string[]
+  affectedFields: Field[]
+  report: Report
+}
+export interface State {
+  mapping: string
+  version: number
+  draftVersion: number
+  draft: Draft | null
+  report: Report | null
+  savedReport: Report | null
+  staff?: Record<string, string>
+  confirmed: boolean
+  runs: Run[]
+  deliveries: Delivery[]
+  listings: { mapping: string, sku: string, variant: string, market: string }[]
+}
+export interface Change {
+  requestId: string
+  mapping: string
+  version: number
+  operation: 'GENERATE' | 'SAVE' | 'CONFIRM' | 'EXPORT' | 'TIMEOUT' | 'LATE'
+  draft: Draft | null
+  runId: string | null
+}
+
+export function copy(draft: Draft | null): Draft {
+  return draft ? { ...draft } : { title: '', feature: '', spec: '', condition: '' }
+}
+export function same(left: Draft, right: Draft) {
+  return positions.every(field => left[field] === right[field])
+}
+export function validLine(text: string) {
+  return text.trim().length <= 300 && !/[\p{Cc}\p{Cf}\p{Zp}\p{Zl}]/u.test(text)
+}
+export function parseDraft(text: string): Draft | undefined {
+  const lines = text.replace(/\r\n?/g, '\n').split('\n')
+  if (lines.length === 5 && !lines[4]) lines.pop()
+  if (lines.length !== 4 || !lines.every(validLine) || !lines[0]?.trim()) return
+  return { title: lines[0], feature: lines[1]!, spec: lines[2]!, condition: lines[3]! }
+}
+const format = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'medium', hour12: false })
+export function when(instant: string) {
+  return format.format(new Date(instant))
+}
+
+
+export function actorName(state: State, id: string) {
+  return state.staff?.[id] ?? '经授权人员'
+}
+export function sameSource(source: Reference, current: Reference | undefined) {
+  return current?.decisionId === source.decisionId && current.rowId === source.rowId &&
+    current.lot === source.lot && current.sourceVersion === source.sourceVersion &&
+    current.evidenceRevision === source.evidenceRevision && current.mapping === source.mapping &&
+    current.value === source.value && current.unit === source.unit
+}

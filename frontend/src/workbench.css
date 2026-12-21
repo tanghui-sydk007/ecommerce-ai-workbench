@@ -167,4 +167,9 @@
 .workbench .queue .imports-link { margin-left: 20px; }
 .workbench .imports-link:hover { text-decoration: underline; }
 .workbench .imports-link svg:last-child { width: 13px; }
-.workbench .imports-link + .imports-link { margin-left: 20px; }
+.product-links { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 175px), 1fr)); gap: 8px; margin-top: 16px; }
+.workbench .product-links a {
+  border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; color: var(--brand); font-weight: 600;
+}
+.workbench .product-links a:hover { background: var(--wash); }
+.product-links svg:last-child { width: 13px; margin-left: auto; }

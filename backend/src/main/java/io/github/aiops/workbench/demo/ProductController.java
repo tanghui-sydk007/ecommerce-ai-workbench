@@ -58,7 +58,7 @@ class ProductController {
     @PostMapping("/imports")
     FactImports.State submit(@AuthenticationPrincipal Identity user, @PathVariable String id,
                              @RequestBody FactImports.Upload upload) {
-        var target = tasks.importTarget(user, id, upload.format() != FactParser.Format.MANUAL);
+        var target = tasks.materialEdit(user, id, upload.format() != FactParser.Format.MANUAL);
         return imports.submit(target, upload);
     }
 
@@ -94,8 +94,7 @@ class ProductController {
         var listings = catalog.visible(target);
         if (listings.isEmpty()) throw new AccessDeniedException("Unavailable");
         var selected = mapping == null ? listings.getFirst().mapping() : mapping;
-        var staff = Map.of(DemoAccounts.OP, "林夏", DemoAccounts.CS, "陈默");
-        return new Review(selected, user.subjectId(), staff, listings, catalog.proofs(target),
+        return new Review(selected, user.subjectId(), DemoAccounts.STAFF, listings, catalog.proofs(target),
                 imports.read(target), reviews.read(target, selected), supply.read(target, selected));
     }
 }

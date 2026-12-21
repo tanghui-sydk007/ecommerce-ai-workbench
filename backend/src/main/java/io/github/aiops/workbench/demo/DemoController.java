@@ -4,6 +4,7 @@ import java.util.EnumSet;
 import java.util.UUID;
 
 import io.github.aiops.workbench.assignment.Assignments;
+import io.github.aiops.workbench.content.CopyDesk;
 import io.github.aiops.workbench.demo.DemoDesk.Desk;
 import io.github.aiops.workbench.evidence.Revisions;
 import io.github.aiops.workbench.facts.FactImports;
@@ -30,6 +31,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 
 @RestController
 @RequestMapping("/api/demo")
@@ -119,7 +121,7 @@ class DemoController {
 @Profile("demo")
 @RestControllerAdvice(basePackageClasses = DemoController.class)
 class DemoErrors {
-    @ExceptionHandler({Assignments.Conflict.class, Generations.Conflict.class,
+    @ExceptionHandler({Assignments.Conflict.class, Generations.Conflict.class, CopyDesk.Conflict.class,
             FactImports.Conflict.class, Revisions.Conflict.class, FactReviews.Conflict.class, FactSupply.Conflict.class})
     @ResponseStatus(HttpStatus.CONFLICT)
     void conflict() {}
@@ -128,7 +130,8 @@ class DemoErrors {
     @ResponseStatus(HttpStatus.FORBIDDEN)
     void denied() {}
 
-    @ExceptionHandler({IllegalArgumentException.class, HttpMessageNotReadableException.class})
+    @ExceptionHandler({IllegalArgumentException.class, HttpMessageNotReadableException.class,
+            MethodArgumentTypeMismatchException.class})
     @ResponseStatus(HttpStatus.BAD_REQUEST)
     void invalid() {}
 }

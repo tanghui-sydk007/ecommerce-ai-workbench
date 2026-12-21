@@ -5,6 +5,7 @@ import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 import io.github.aiops.workbench.evidence.Revisions;
 import io.github.aiops.workbench.evidence.Revisions.Citation;
@@ -14,6 +15,7 @@ import io.github.aiops.workbench.security.AccessControl.Field;
 import io.github.aiops.workbench.security.AccessControl.ObjectKey;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -25,7 +27,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 public class Generations {
     public enum Mode { NORMAL, DISABLED, TIMEOUT }
     public enum LocalTask {
-        EXTRACT("fact-extract-v1");
+        EXTRACT("fact-extract-v1"), COPY("copy-v1");
 
         private final String template;
         LocalTask(String template) { this.template = template; }
@@ -128,12 +130,33 @@ public class Generations {
                             LocalTask task) {
         UUID actor = lock(target);
         revisions.forModel(target, revision);
+        appendLocal(target, resultId, requestId, revision, version, task, actor, Mode.NORMAL);
+    }
+
+    /** Approved copy may cite several older fragments. Validate all of them, never substitute the latest upload. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void recordCopy(ObjectKey target, UUID runId, List<Long> citations, long version, boolean timeout) {
+        UUID actor = lock(target);
+        access.require(target, Field.SUMMARY, Action.MODEL_INPUT);
+        access.require(target, Field.ORIGINAL, Action.MODEL_INPUT);
+        var active = revisions.history(target).stream().filter(e -> !e.withdrawn()
+                && e.operation() == Revisions.Operation.CITE && e.purpose() == Revisions.Purpose.SPEC_REVIEW
+                && e.source().owner().equals(target) && e.source().dataClass() == Revisions.DataClass.DEMO)
+                .map(Revisions.Entry::revision).collect(Collectors.toSet());
+        if (citations.isEmpty() || !active.containsAll(citations)) throw new AccessDeniedException("Unavailable");
+        // The caller owns the per-listing request key and all sentence references.
+        appendLocal(target, runId, runId, citations.getFirst(), version, LocalTask.COPY, actor,
+                timeout ? Mode.TIMEOUT : Mode.NORMAL);
+    }
+
+    private void appendLocal(ObjectKey target, UUID resultId, UUID requestId, long revision, long version,
+                             LocalTask task, UUID actor, Mode mode) {
         jdbc.sql("""
                 insert into generation_job (merchant_id, store_id, workspace, object_id, id, actor_id, request_id,
                     evidence_revision, draft_version, template, mode)
                 values (:merchant, :store, :workspace, :object, :result, :actor, :request, :source, :version,
-                    :template, 'NORMAL')
-                """).params(key(target)).param("result", resultId).param("actor", actor).param("request", requestId)
+                    :template, :mode)
+                """).params(key(target)).param("mode", mode.name()).param("result", resultId).param("actor", actor).param("request", requestId)
                 .param("source", revision).param("version", version).param("template", task.template).update();
         jdbc.sql("insert into generation_attempt (merchant_id, job_id, status, cost) values (?, ?, 'LOCAL', 0)")
                 .params(target.merchantId(), resultId).update();
