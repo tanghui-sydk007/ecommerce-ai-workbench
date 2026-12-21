@@ -1,0 +1,226 @@
+package io.github.aiops.workbench;
+
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+
+import io.github.aiops.workbench.content.DisplayDesk;
+import io.github.aiops.workbench.content.DisplayDesk.Change;
+import io.github.aiops.workbench.content.DisplayDesk.Conflict;
+import io.github.aiops.workbench.content.DisplayDesk.State;
+import io.github.aiops.workbench.content.DisplayReview.Status;
+import io.github.aiops.workbench.security.AccessControl.Action;
+import io.github.aiops.workbench.security.AccessControl.Identity;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.core.context.SecurityContextHolder;
+import tools.jackson.databind.JsonNode;
+
+import static io.github.aiops.workbench.ProductFixture.login;
+import static io.github.aiops.workbench.content.DisplayDesk.Command.*;
+import static io.github.aiops.workbench.content.DisplaySource.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+class DisplayDeskIT extends R1aFixture {
+    private static final String JP = "L-JP";
+    private static final Position IMAGE = new Position(Media.IMAGE, "image-2", "40,80,310,90");
+    private static final JsonNode DAY = input("F12").required("fixture");
+    @Autowired DisplayDesk desk;
+
+    @BeforeEach
+    void authorizeReview() {
+        provision(editor);
+    }
+
+    private static String at(String time) {
+        return DAY.required("day").asString() + "T" + time + ":00+09:00";
+    }
+
+    private Target plan(String rev, String operation, String time) {
+        return new Target(IMAGE, "ja-JP", rev, "35 mm", DAY.required("target").required("expected_source").asString(),
+                operation == null ? Goal.CURRENT : Goal.BOTH, operation, time == null ? null : at(time));
+    }
+
+    private static Evidence observed(JsonNode sample, String rev) {
+        String id = sample.required("id").asString();
+        return new Evidence(Kind.OBSERVATION, Method.MANUAL, "合成日店观察", id, "1", "合成归档/" + id,
+                JP, "JP", "ja-JP", "CABLE-01", "B", IMAGE, rev, at(sample.required("at").asString()),
+                at(sample.required("received").asString()), sample.required("mm").asInt() + " mm", Coverage.CLEAR, null);
+    }
+
+    private State create(String shop, Target goal) {
+        return desk.apply(target, new Change(UUID.randomUUID(), desk.read(target, shop).version(), shop, CREATE,
+                null, goal, null));
+    }
+
+    private State record(State before, Evidence evidence) {
+        return desk.apply(target, new Change(UUID.randomUUID(), before.version(), before.mapping(), RECORD,
+                before.items().getLast().id(), null, evidence));
+    }
+
+    private State close(State before) {
+        return desk.apply(target, new Change(UUID.randomUUID(), before.version(), before.mapping(), CLOSE,
+                before.items().getLast().id(), null, null));
+    }
+
+    private static Evidence receipt(String revision, String operation) {
+        return new Evidence(Kind.ACCEPTED, Method.FILE, "合成渠道", "receipt", "1", "file/receipt",
+                JP, "JP", "ja-JP", "CABLE-01", "B", IMAGE, revision, at("10:00"), at("10:01"),
+                null, null, operation);
+    }
+
+    @Test
+    void receiptOnlyThenExactArrivalOrderWithExplicitClosureAndIdenticalRetry() {
+        String rev = DAY.required("target").required("version").asString();
+        var goal = plan(rev, "change-1", DAY.required("submitted").asString());
+        var accepted = record(create(JP, goal), receipt(rev, "change-1"));
+        assertEquals(Kind.ACCEPTED, accepted.items().getFirst().finding().delivery());
+        assertEquals(Status.UNVERIFIED, accepted.items().getFirst().finding().display());
+        assertThrows(IllegalArgumentException.class, () -> close(accepted));
+        var events = DAY.required("observations");
+        var correct = record(accepted, observed(events.get(0), rev));
+        var done = close(correct);
+        var old = record(done, observed(events.get(1), rev));
+        assertTrue(old.items().getFirst().finding().closed());
+        assertEquals(at("11:00"), old.items().getFirst().finding().asOf());
+        var rollback = record(old, observed(events.get(2), rev));
+        var duplicate = record(rollback, observed(events.get(3), rev));
+        assertTrue(duplicate.duplicate());
+        assertEquals(rollback.version(), duplicate.version());
+        login(auditor);
+        var stored = desk.read(target, JP);
+        assertEquals(rollback, stored);
+        var item = stored.items().getFirst();
+        assertEquals(accepted.items().getFirst().id(), item.id());
+        assertEquals(Status.MISMATCH, item.finding().display());
+        assertEquals(1, item.finding().reopened());
+        assertFalse(item.finding().closed());
+        assertEquals(6, item.history().size());
+        assertEquals(at("12:01"), item.history().getLast().evidence().receivedAt());
+        assertTrue(item.history().stream().allMatch(s -> s.actor().equals(editor.subjectId()) && s.recordedAt() != null));
+        assertEquals(0, desk.read(target, "L-US").version());
+        assertEquals(0, desk.read(target, "H-A").version());
+    }
+
+    @Test
+    void twoWindowsAreNotRevisionProofAndContradictionsPreserveBothDecisions() {
+        var input = input("F34").required("fixture");
+        var actions = input.required("actions");
+        var events = input.required("observations");
+        for (int i = 0; i < actions.size(); i++) {
+            create(JP, plan("R" + i, actions.get(i).get(0).asString(), actions.get(i).get(1).asString()));
+        }
+        var first = record(desk.read(target, JP), observed(events.get(0), null));
+        assertEquals(Status.MATCH, first.items().getFirst().finding().current());
+        assertEquals(Status.UNVERIFIED, first.items().getFirst().finding().display());
+        assertEquals(Status.UNVERIFIED, first.items().getLast().finding().current());
+        assertTrue(record(first, observed(events.get(1), null)).duplicate());
+        var one = record(first, observed(events.get(2), null));
+        assertEquals(Status.MATCH, one.items().getLast().finding().current());
+        var both = record(one, observed(events.get(3), null));
+        assertEquals(Status.CONFLICT, both.items().getLast().finding().current());
+        var history = desk.read(target, JP).items().getLast().history();
+        assertEquals(Status.MATCH, history.get(history.size() - 2).after().current());
+        assertEquals(Status.CONFLICT, history.getLast().after().current());
+        assertEquals(at("11:00"), both.items().getFirst().finding().asOf());
+    }
+
+    @Test
+    void currentOnlyAndSubmissionGoalHaveIndependentOutcomes() {
+        var sample = input("F33").required("fixture").required("observation");
+        create(JP, plan("V2", "no-receipt", "10:00"));
+        var page = create(JP, plan("check", null, null));
+        var result = record(page, new Evidence(Kind.OBSERVATION, Method.MANUAL, sample.required("source").asString(),
+                "view", "r1", "synthetic/page", sample.required("map").asString(), sample.required("market").asString(),
+                sample.required("locale").asString(), "CABLE-01", sample.required("edition").asString(), IMAGE,
+                null, sample.required("time").asString(), at("11:01"), sample.required("observed_mm").asInt() + " mm",
+                Coverage.CLEAR, null));
+        var read = close(result);
+        assertTrue(read.items().getLast().finding().closed());
+        assertFalse(read.items().getFirst().finding().eligible());
+        assertEquals(Kind.UNKNOWN, read.items().getFirst().finding().delivery());
+        assertEquals(Status.MATCH, read.items().getFirst().finding().current());
+    }
+
+    @Test
+    void frozenInventoryIncludesASeparateMissingShopAndOnlyOneMismatch() {
+        var field = new Position(Media.FIELD, "description", null);
+        var unclear = new Position(Media.IMAGE, "image-3", "0,0,400,300");
+        var subtitle = new Position(Media.SUBTITLE, "demo-clip", "1500,3700");
+        var places = List.of(IMAGE, IMAGE, field, unclear, subtitle);
+        var shops = List.of(JP, "L-US", "H-A", JP, "L-BOX");
+        var ids = new java.util.ArrayList<UUID>();
+        for (int i = 0; i < shops.size(); i++) {
+            var plan = new Target(places.get(i), shops.get(i).equals(JP) ? "ja-JP" : "en-US",
+                    "scope", i == 2 ? "45 mm" : "35 mm", i == 2 ? "A#2" : "B#2", Goal.CURRENT, null, null);
+            ids.add(create(shops.get(i), plan).items().getLast().id());
+        }
+        for (int i = 0; i < 4; i++) {
+            String shop = shops.get(i);
+            var state = desk.read(target, shop);
+            var listing = catalog.require(target, shop, Action.READ);
+            var evidence = new Evidence(Kind.OBSERVATION, Method.FILE, "获准存量", "row" + i, "v1", "file/" + i,
+                    shop, listing.market(), shop.equals(JP) ? "ja-JP" : "en-US", listing.sku(), listing.variant(),
+                    places.get(i), null, at("09:00"), at("11:05"), i == 1 ? "35 mm" : "45 mm",
+                    i == 3 ? Coverage.UNREADABLE : Coverage.CLEAR, null);
+            desk.apply(target, new Change(UUID.randomUUID(), state.version(), shop, RECORD, ids.get(i), null, evidence));
+        }
+        var state = desk.read(target, JP);
+        assertEquals(Status.MISMATCH, state.items().getFirst().finding().display());
+        assertEquals(Status.UNCLEAR, state.items().getLast().finding().display());
+        assertEquals(1, state.coverage().stream().mapToInt(DisplayDesk.CoverageRow::mismatch).sum());
+        assertEquals(2, state.coverage().stream().mapToInt(DisplayDesk.CoverageRow::match).sum());
+        assertEquals(1, state.coverage().stream().mapToInt(DisplayDesk.CoverageRow::pending).sum());
+        assertEquals(List.of("L-BOX"), state.coverage().stream().filter(r -> r.missing() > 0)
+                .map(r -> r.listing().mapping()).toList());
+    }
+
+    @Test
+    void exactGrantsRecheckedEvenOnRetries() {
+        var command = new Change(UUID.randomUUID(), 0, JP, CREATE, null, plan("check", null, null), null);
+        var first = desk.apply(target, command);
+        assertTrue(desk.apply(target, command).duplicate());
+        assertThrows(Conflict.class, () -> desk.apply(target, new Change(command.requestId(), 0, JP, CREATE,
+                null, plan("changed", null, null), null)));
+        login(auditor);
+        assertEquals(first, desk.read(target, JP));
+        assertThrows(AccessDeniedException.class, () -> desk.apply(target, command));
+        login(new Identity(UUID.randomUUID(), editor.subjectId()));
+        assertThrows(AccessDeniedException.class, () -> desk.read(target, JP));
+        login(editor);
+        var slot = catalog.scope(target, JP, Action.READ);
+        admin(editor, db -> db.sql("delete from object_access where object_id=? and operation='READ'")
+                .param(slot.objectId()).update());
+        assertThrows(AccessDeniedException.class, () -> desk.read(target, JP));
+        assertThrows(AccessDeniedException.class, () -> desk.apply(target, command));
+        assertTrue(desk.read(target, "L-US").coverage().stream().noneMatch(row -> JP.equals(row.listing().mapping())));
+    }
+
+    @Test
+    void twoSessionsCannotTakeTheSameVersion() throws Exception {
+        var barrier = new CyclicBarrier(2);
+        Callable<Boolean> writer = () -> {
+            login(editor);
+            try {
+                barrier.await(10, TimeUnit.SECONDS);
+                desk.apply(target, new Change(UUID.randomUUID(), 0, JP, CREATE, null,
+                        plan(UUID.randomUUID().toString(), null, null), null));
+                return true;
+            } catch (Conflict stale) {
+                return false;
+            } finally {
+                SecurityContextHolder.clearContext();
+            }
+        };
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var results = pool.invokeAll(List.of(writer, writer), 30, TimeUnit.SECONDS);
+            assertNotEquals(results.getFirst().get(), results.getLast().get());
+        }
+        assertEquals(1, desk.read(target, JP).version());
+    }
+}
