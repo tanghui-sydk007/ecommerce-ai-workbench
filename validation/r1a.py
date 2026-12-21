@@ -44,7 +44,8 @@ def integration(root):
     observed = {}
     for report in (root / "backend/target/failsafe-reports").glob("TEST-*.R1a*IT.xml"):
         for case in ElementTree.parse(report).iter("testcase"):
-            method = case.attrib["classname"].split(".")[-1] + "." + case.attrib["name"].removesuffix("()")
+            # JUnit includes injected parameters in some names, e.g. e25(CapturedOutput).
+            method = case.attrib["classname"].split(".")[-1] + "." + case.attrib["name"].partition("(")[0]
             status = "通过"
             if any(case.find(tag) is not None for tag in ("error", "failure", "flakyFailure", "flakyError")):
                 status = "失败"
