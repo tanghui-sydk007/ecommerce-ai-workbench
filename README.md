@@ -77,6 +77,29 @@ python3 -m http.server 3000 --bind 127.0.0.1 --directory prototype
 
 执行 `python -I -B -X utf8 tools/dev.py verify` 检查成品默认拒绝访问和隔离演示下的两条交接路径。外部测试库跳过演示专用迁移和演示 HTTP 场景。对照 `57fb098` 尚无可比的交接或生成耗时。查找 `Assignment list + detail P95`、`Generation P95` 查看服务实测，固定响应无法评估真实模型质量、耗时或费用。
 
+### 日店客服问题与交接（#15）
+
+按[本机协作演示](#demo)启动。海岬家居的陈默、林夏在两个标签页分别从「我的待办」或「问题处理」打开「日店客服待办」，各点一次「同步获准来信」。林夏在这里兼办第二单。刷新后核对四信两单，只有本人的获权工单和附件可打开。再同步不增加计数。日店使用单独的 [cases 模块](./backend/src/main/java/io/github/aiops/workbench/cases)与[问题详情](./frontend/src/features/cases)，共享原有身份、待办和已审商品依据。
+
+- 第一单先确认实物 B 款。使用 [US-103 的核对流程](./docs/商品与内容.md#review)导入理线架 B 款 LOT-1 的厚度 15–35 mm，给日本站 L-JP 审批「对外答复」用途，刷新后查看已核答复。未批准时继续待核。
+- 第二单先索取实物标签。用「核对本单补充标签」回读合成来源，核对两单已核 B。对外拟答允许改写问候与落款。分别查看采纳、原工单发送凭据和沟通结束记录。第二单没有发送凭据。
+- 「同步原工单改期」会撤下旧期限。人员变动后从原待办认领，回读当时的缺项、原因和证据。授权调整只在专项测试的一次性数据库中执行。没有获权人时，岗位维护者仅见配置提示。
+
+<a id="cases-check"></a>
+
+### 复跑日店专项（#15）
+
+在仓库根目录使用下方共用骨架相同的 Docker、Playwright 与 Chromium 环境。先构建当前工作区合包，再跑[浏览器与接口回放](./validation/cases.py)。已有系统 Chromium 时在末行追加 `--chromium /usr/bin/chromium`。去掉 `--load` 可跳过负载测量。
+
+```sh
+python3 -I -B -X utf8 validation/check.py
+python3 -I -B -X utf8 tools/dev.py verify
+python3 -I -B -X utf8 tools/dev.py build
+python3 -I -B -X utf8 validation/cases.py --load
+```
+
+[日店专项记录](./docs/日店客服验收.md)列出基线、反例、界面截图和未测项。这里只使用合成来信、只读来源与本地固定响应，查证顺序确定。共因改图、结案与重开仍需另行核验。
+
 ### 复跑共用骨架验收（#8）
 
 查看[两条路径的连续截图、计时和边界](./docs/共用骨架验收.md)。以下专项需要 Docker、Python Playwright 和 Chromium。已安装浏览器时，可跳过第二行并在最后一行加 `--chromium /usr/bin/chromium`，按本机实际路径调整。使用同一个 Python 虚拟环境运行所有命令。
