@@ -136,7 +136,7 @@ class R1aCutoverIT extends R1aFixture {
         tasks.initialize(target, editor.subjectId(), deadline, true);
         var lot = imports.submit(target, new FactImports.Upload(UUID.randomUUID(), imports.read(target).version(),
                 "finish.csv", FactParser.Format.CSV,
-                "record,mapping,lot,attribute,value,level\nfinish,L-JP,LOT-1,color,黑色,product", null));
+                "record,mapping,lot,attribute,value,level\nfinish,L-JP,LOT-1,color,黑色,product\n", null));
         login(auditor);
         reviews.decide(target, new FactReviews.Change(UUID.randomUUID(), 2, lot.version(),
                 lot.candidates().stream().filter(r -> r.recordKey().equals("finish")).findFirst().orElseThrow().id(),

@@ -68,6 +68,7 @@ public class FactQuery {
     }
 
     /** Current ANSWER approvals only. No historical lookup, lot selection, employee credentials or raw rows. */
+    @Transactional(readOnly = true)
     public PublicFacts currentPublic(ObjectKey target, String mapping) {
         if (target.workspace() != Workspace.PRODUCT) throw new AccessDeniedException("Access denied");
         access.require(target, Field.SUMMARY, Action.READ_PUBLIC);

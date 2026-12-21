@@ -162,6 +162,8 @@ class R1aAnswerIT extends R1aFixture {
                 String.join(" | ", raw.recordKey(), mapping, lot, raw.raw()), raw.id()));
         var row = corrected.candidates().getFirst();
         assertEquals(raw.id(), row.previousId());
+        assertEquals(raw.recordKey(), row.recordKey());
+        assertEquals(raw.documentId(), row.documentId());
         assertEquals("X", row.variant());
         login(reviewer);
         var at = OffsetDateTime.parse(context().required("clock").asString());
@@ -245,13 +247,22 @@ class R1aAnswerIT extends R1aFixture {
                 record,mapping,lot,attribute,value,unit,level
                 small,L-BOX,新包装,quantity,2,枚,box
                 large,L-BOX,旧包装,quantity,4,枚,box
+                unclear,L-BOX,包装待核,quantity,4,枚,
                 """, null));
         login(auditor);
         long version = 0;
+        assertEquals(3, ledger.candidates().size());
         for (var row : ledger.candidates()) {
-            reviews.decide(target, new FactReviews.Change(UUID.randomUUID(), version++, ledger.version(), row.id(),
+            var proposal = new FactReviews.Change(UUID.randomUUID(), version, ledger.version(), row.id(),
                     "L-BOX", row.lot(), ActionType.APPROVE, Part.FULL, List.of(Purpose.ANSWER),
-                    OffsetDateTime.parse(context().required("clock").asString()), null, "仅限每盒", null));
+                    OffsetDateTime.parse(context().required("clock").asString()), null, "仅限每盒", null);
+            if (row.recordKey().equals("unclear")) {
+                assertTrue(row.level().isEmpty() && row.warning().contains("每盒"));
+                assertThrows(IllegalArgumentException.class, () -> reviews.decide(target, proposal));
+            } else {
+                reviews.decide(target, proposal);
+                version++;
+            }
         }
         login(editor);
         var packaging = catalog.proofs(target).stream().filter(p -> p.mapping().equals("L-BOX")).toList();

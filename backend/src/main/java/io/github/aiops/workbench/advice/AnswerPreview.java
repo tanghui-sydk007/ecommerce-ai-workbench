@@ -84,7 +84,7 @@ public class AnswerPreview {
     }
 
     /** Restricted readers have no access to the staff result, proofs, replay clock or original documents. */
-    @Transactional
+    @Transactional(readOnly = true)
     public Reply askPublic(ObjectKey target, Question question) {
         if (question.use() != Use.CURRENT || question.at() != null || question.proofId() != null) {
             throw new AccessDeniedException("Access denied");

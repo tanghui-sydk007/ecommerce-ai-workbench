@@ -4,17 +4,27 @@ ALTER TABLE object_access
         CHECK (operation IN ('READ','MODEL_INPUT','EXPORT','EDIT','REVIEW','READ_PUBLIC'));
 
 -- Both the staff ledger and the restricted projection recheck exactly the same authority.
--- The function only compares its arguments. It cannot read tables on the caller's behalf.
-CREATE FUNCTION authority_applies(a review_authority, d fact_decision) RETURNS boolean
-    LANGUAGE sql STABLE STRICT
-    RETURN (a.merchant_id,a.store_id,a.workspace,a.object_id,a.mapping,a.id) =
+-- Reference columns explicitly so that new fields can be added to decisions in later migrations.
+CREATE VIEW trusted_decision AS
+    SELECT d.merchant_id,d.store_id,d.workspace,d.object_id,d.mapping,d.id
+    FROM fact_decision d JOIN review_authority a
+        ON (a.merchant_id,a.store_id,a.workspace,a.object_id,a.mapping,a.id) =
            (d.merchant_id,d.store_id,d.workspace,d.object_id,d.mapping,d.authority_id)
-       AND a.revoked_at IS NULL AND a.trusted_during @> statement_timestamp()
+     WHERE a.revoked_at IS NULL AND a.trusted_during @> statement_timestamp()
        AND (a.row_id,a.source_version,a.lot,a.part,a.purposes) =
            (d.row_id,d.source_version,d.lot,d.part,d.purposes)
        AND a.valid_during @> d.valid_during
        AND ((a.kind = 'UPSTREAM' AND NOT d.self_review)
          OR (a.kind = 'SELF' AND d.self_review AND a.subject_id = d.actor_id));
+
+-- Do not expose decision identifiers through the READ_PUBLIC policy below.
+CREATE VIEW staff_trust WITH (security_barrier = true) AS
+    SELECT d.* FROM trusted_decision d JOIN product_listing l USING (merchant_id,store_id,workspace,object_id,mapping)
+    WHERE EXISTS (SELECT 1 FROM object_access g
+        WHERE (g.merchant_id,g.store_id,g.workspace,g.object_id) =
+              (l.merchant_id,l.shop_id,l.workspace,l.listing_id)
+          AND g.field_name = 'SUMMARY' AND g.operation = 'READ');
+GRANT SELECT ON staff_trust TO "${runtimeRole}";
 
 -- Only the view owner gains this limited SELECT policy. Keeping it off the application
 -- role prevents a READ_PUBLIC grant opening the listing, proof or review tables directly.
@@ -49,7 +59,9 @@ CREATE VIEW current_approved AS
     JOIN available_evidence v ON (v.merchant_id,v.store_id,v.workspace,v.object_id,v.revision) =
         (d.merchant_id,d.store_id,d.workspace,d.object_id,d.evidence_revision)
     WHERE g.superseded_at IS NULL AND g.valid_during @> statement_timestamp()
-      AND (d.authority_id IS NULL OR EXISTS (SELECT 1 FROM review_authority a WHERE authority_applies(a,d)));
+      AND (d.authority_id IS NULL OR EXISTS (SELECT 1 FROM trusted_decision t
+          WHERE (t.merchant_id,t.store_id,t.workspace,t.object_id,t.mapping,t.id) =
+                (d.merchant_id,d.store_id,d.workspace,d.object_id,d.mapping,d.id)));
 
 -- Missing terms must survive the joins, so a partially approved mixture cannot read as complete.
 CREATE VIEW public_answer WITH (security_barrier = true) AS

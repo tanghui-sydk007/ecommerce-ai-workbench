@@ -214,8 +214,9 @@ public class FactReviews {
         var history = jdbc.sql("""
                 select d.*, lower(d.valid_during) as start_at, upper(d.valid_during) as end_at,
                     d.authority_id is null or exists (
-                        select 1 from review_authority a
-                        where authority_applies(a, d)
+                        select 1 from staff_trust t
+                        where (t.merchant_id,t.store_id,t.workspace,t.object_id,t.mapping,t.id) =
+                              (d.merchant_id,d.store_id,d.workspace,d.object_id,d.mapping,d.id)
                     ) as trusted
                 from fact_decision d where
                 """ + TARGET + " order by version desc").params(key).query((rs, n) -> {
