@@ -17,7 +17,7 @@ public class AccessControl {
 
     public enum Workspace { PRODUCT, CASE }
     public enum Field { SUMMARY, ORIGINAL, ATTACHMENT }
-    public enum Action { READ, MODEL_INPUT, EXPORT, EDIT }
+    public enum Action { READ, MODEL_INPUT, EXPORT, EDIT, REVIEW }
 
     private final JdbcClient jdbc;
     private final AuthenticationTrustResolverImpl trust = new AuthenticationTrustResolverImpl();

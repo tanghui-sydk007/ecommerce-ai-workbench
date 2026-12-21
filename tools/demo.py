@@ -69,6 +69,51 @@ def verify_imports(port, op, cs, west):
     return upload
 
 
+PRODUCT = "tasks/US-103/"
+BEGIN = "2026-12-20T09:00:00+08:00"
+BEFORE = "2026-12-20T09:05:30+08:00"
+SWITCH = "2026-12-20T09:06:00+08:00"
+
+
+def approval(ledger, row, version, mapping, since=BEGIN):
+    return dict(requestId=str(uuid4()), version=version, importVersion=ledger["version"], rowId=row["id"],
+                mapping=mapping, lot=row["lot"], action="APPROVE", part="FULL", purposes=["CONTENT", "ANSWER"],
+                until=None, reason="核对说明书与实物标签", predecessorId=None) | {"from": since}
+
+
+def window(row, version, mapping, since=BEGIN):
+    return dict(requestId=str(uuid4()), version=version, mapping=mapping, lots=[row["lot"]],
+                until=None, evidenceId=row["id"], reason="已核实该站点实际供应批次") | {"from": since}
+
+
+def verify_reviews(port, op, cs, west):
+    request(port, west, PRODUCT + "review", expected=403)
+    request(port, op, PRODUCT + "review?mapping=other", expected=403)
+    ledger = request(port, op, PRODUCT + "imports", dict(
+        requestId=str(uuid4()), version=1, fileName="supply.csv", format="CSV", retryOf=None,
+        content="record,sku,variant,lot,attribute,value,unit,level,qualifiers\n"
+                "old,CABLE-01,B,LOT-1,厚度,15–35,mm,商品,含两端\n"
+                "new,CABLE-01,B,LOT-2,厚度,15–32,mm,商品,含两端"))
+    rows = {r["recordKey"]: r for r in ledger["candidates"]}
+    for i, (name, since) in enumerate((("old", BEGIN), ("new", SWITCH))):
+        row = rows[name]
+        decision = approval(ledger, row, i, "L-US", since if not i else "2026-12-20T09:05:00+08:00")
+        request(port, cs, PRODUCT + "decisions", decision, 403)
+        saved = request(port, op, PRODUCT + "decisions", decision)
+        if saved != request(port, op, PRODUCT + "decisions", decision):
+            raise RuntimeError("重复裁决改变了结果")
+        supply = request(port, op, PRODUCT + "supply", window(row, i, "L-US", since))
+        if supply["supply"]["history"][0]["from"] != since:
+            raise RuntimeError("供货时间偏移丢失")
+    check = dict(mapping="L-US", attribute="thickness", purpose="ANSWER", use="CURRENT", proofId=None)
+    for at, value in ((BEFORE, "[15,35]"), (SWITCH, "[15,32]")):
+        answer = request(port, cs, PRODUCT + "resolve", check | {"at": at})
+        if answer["pending"] or [item["value"] for item in answer["decisions"]] != [value]:
+            raise RuntimeError("换批临界时刻依据错误")
+    request(port, cs, PRODUCT + "resolve", check | {"use": "OWNED", "at": SWITCH, "orderedAt": BEFORE}, 400)
+    print("已验证材料授权、裁决重放、供货时区和切换边界。", flush=True)
+
+
 def verify(jar: Path, java: str, env: dict[str, str]) -> None:
     runtime = env | settings()
     with smoke.running(jar, java, runtime) as port:
@@ -78,6 +123,7 @@ def verify(jar: Path, java: str, env: dict[str, str]) -> None:
         if desk["actor"] != "op" or [t["id"] for t in desk["tasks"]] != ["US-103", "CS-204"]:
             raise RuntimeError("协作演示的账号或事项不符")
         upload = verify_imports(port, op, cs, runtime["WORKBENCH_DEMO_WESTOP"])
+        verify_reviews(port, op, cs, runtime["WORKBENCH_DEMO_WESTOP"])
         for task, current, peer in zip(desk["tasks"], (op, cs), (cs, op)):
             path = "tasks/" + task["id"] + "/"
             start = dict(requestId=str(uuid4()), evidenceRevision=task["evidenceRevision"], version=0, mode="NORMAL")

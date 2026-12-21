@@ -7,6 +7,8 @@ import io.github.aiops.workbench.assignment.Assignments;
 import io.github.aiops.workbench.demo.DemoDesk.Desk;
 import io.github.aiops.workbench.evidence.Revisions;
 import io.github.aiops.workbench.facts.FactImports;
+import io.github.aiops.workbench.facts.FactReviews;
+import io.github.aiops.workbench.facts.FactSupply;
 import io.github.aiops.workbench.generation.Generations;
 import io.github.aiops.workbench.security.AccessControl;
 import io.github.aiops.workbench.security.AccessControl.Action;
@@ -118,7 +120,7 @@ class DemoController {
 @RestControllerAdvice(basePackageClasses = DemoController.class)
 class DemoErrors {
     @ExceptionHandler({Assignments.Conflict.class, Generations.Conflict.class,
-            FactImports.Conflict.class, Revisions.Conflict.class})
+            FactImports.Conflict.class, Revisions.Conflict.class, FactReviews.Conflict.class, FactSupply.Conflict.class})
     @ResponseStatus(HttpStatus.CONFLICT)
     void conflict() {}
 

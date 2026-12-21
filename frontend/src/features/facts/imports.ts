@@ -4,6 +4,7 @@ export type Outcome = 'VALID' | 'DUPLICATE' | 'UNMATCHED' | 'FAILED'
 export interface Row {
   id: string
   batchId: string
+  actorId?: string
   line: number
   raw: string
   recordKey: string | null
@@ -91,3 +92,13 @@ export const examples = {
     'pack | L-BOX | 新包装 | 每盒 2 枚',
   ].join('\n'),
 }
+
+export const timeline = [
+  header,
+  'guide1,CABLE-01,B,LOT-1,厚度,15–35,mm,商品,含两端',
+  'guide2,CABLE-01,B,LOT-2,厚度,15–32,mm,商品,含两端',
+  'color1,CABLE-01,B,LOT-1,颜色,黑色,,商品,外观',
+  'color2,CABLE-01,B,LOT-2,颜色,黑色,,商品,外观',
+  'box1,REFILL-01,盒装,旧包装,数量,4,枚,每盒,旧包装',
+  'box2,REFILL-01,盒装,新包装,数量,2,枚,每盒,新包装',
+].join('\n')

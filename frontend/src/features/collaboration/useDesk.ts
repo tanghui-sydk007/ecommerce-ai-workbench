@@ -159,11 +159,12 @@ export function useDesk() {
   }
 
   // Task-specific responses share the session, cancellation and write lock, but never replace the desk.
-  async function resource<T>(task: Ticket, name: 'imports', body?: object) {
+  async function resource<T>(task: Ticket, name: 'imports' | 'review' | 'decisions' | 'supply' | 'resolve', body?: object, mapping?: string) {
     if (!desk.value?.tasks.includes(task)) return
     if (body) notice.value = ''
     let result: T | undefined
-    await request<T>('/api/demo/tasks/' + encodeURIComponent(task.id) + '/' + name, data => { result = data }, body)
+    const path = '/api/demo/tasks/' + encodeURIComponent(task.id) + '/' + name
+    await request<T>(mapping ? path + '?mapping=' + encodeURIComponent(mapping) : path, data => { result = data }, body)
     return result
   }
 
