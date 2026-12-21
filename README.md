@@ -6,7 +6,7 @@
 
 ## 现在做到哪一步
 
-**运营和客服可以在[本机协作演示](#demo)里查原文、取回固定候选、保存草稿并转给同事。两个工作区共用待办、授权、修订和执行记录。全部资料均为合成样例。**
+**[共用骨架已通过合成场景验收](./docs/共用骨架验收.md)。** 运营和客服可以在[本机协作演示](#demo)里查原文、取回固定候选、保存草稿并转给同事。撤权后，旧链接打不开原记录。关闭模型仍能手工处理。
 
 [启动工程](#run)后试用「我的待办」「商品与内容」「问题处理」「管理设置」。从「我负责」打开 US-103，对照两版说明书。按 Ctrl K 搜索 CS-204，查看缺少的批次证明，再返回筛选列表。手机先选事项，再从详情返回。查看[布局比选和操作截图](./docs/工作台入口.md)。
 
@@ -32,7 +32,7 @@ python3 -m http.server 3000 --bind 127.0.0.1 --directory prototype
 | --- | --- |
 | 已做 | 四个入口、健康检查、[服务端权限](#access)、[来源与修订](#revisions)、[待办交接和固定响应任务](#demo)。协作演示使用独立 PostgreSQL 和 Redis。 |
 | 还缺 | 生产身份源、正式模型、真实渠道和商家效果未验证。商品审定、供货切换和导出尚未实现。 |
-| 当前目标 | 按[共用骨架验收](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/8)实测两个工作区的换人、撤权、重启和手工处理。 |
+| 下一步 | 从 [#9 商品资料导入](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/9)开始，逐行核对候选字段、来源和冲突。共用骨架验收只覆盖两条合成路径，R1A 业务验收尚未执行。 |
 | 以后再做 | 先补齐商品路径的完整验收，再做问题交接与重开。数字人、真实渠道和其他扩展按[阶段计划](./AI运营工作台-PRD.md#acceptance)另行决定。 |
 
 <a id="demo"></a>
@@ -51,6 +51,19 @@ python3 -m http.server 3000 --bind 127.0.0.1 --directory prototype
 [待办](./backend/src/main/java/io/github/aiops/workbench/assignment/Assignments.java)按原对象保留唯一位置和交接历史。认领与变更按当前授权、预期修订和请求号核对。失去办理权后，同事可重新认领。[共用执行器](./backend/src/main/java/io/github/aiops/workbench/generation/Generations.java)只在当前处理人发起时运行两种[固定响应](./backend/src/main/java/io/github/aiops/workbench/generation/FixedCapability.java)。Redis 负责限流，PostgreSQL 保存任务、尝试、预算和人工版本。每个商家每天按 UTC 分配 100 个模拟单位。结果未知先保留额度，核对回执前不能重发。候选和手工稿分开保存，迟到结果仅供对比。
 
 执行 `python -I -B -X utf8 tools/dev.py verify` 检查成品默认拒绝访问和隔离演示下的两条交接路径。外部测试库跳过演示专用迁移和演示 HTTP 场景。对照 `57fb098` 尚无可比的交接或生成耗时。查找 `Assignment list + detail P95`、`Generation P95` 查看服务实测，固定响应无法评估真实模型质量、耗时或费用。
+
+### 复跑共用骨架验收（#8）
+
+查看[两条路径的连续截图、计时和边界](./docs/共用骨架验收.md)。以下专项需要 Docker、Python Playwright 和 Chromium。已安装浏览器时，可跳过第二行并在最后一行加 `--chromium /usr/bin/chromium`，按本机实际路径调整。使用同一个 Python 虚拟环境运行所有命令。
+
+```sh
+python -m pip install playwright
+python -m playwright install chromium
+python -I -B -X utf8 tools/dev.py build
+python -I -B -X utf8 validation/collaboration.py
+```
+
+[专项脚本](./validation/collaboration.py)使用 `build` 生成的 JAR，自动创建临时数据库和两家商户，在两次 Java 进程间核对交接、草稿和待核费用。在该临时项目里撤权、停止 Redis，结束后回收容器和卷。每轮截图另存到 `.local/validation/collaboration-*/`。默认离线检查与 CI 无需安装浏览器。
 
 <a id="access"></a>
 

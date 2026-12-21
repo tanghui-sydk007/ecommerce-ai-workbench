@@ -120,7 +120,14 @@ def connection(env: dict[str, str], *, verify: bool, external: bool) -> Iterator
     if external:
         yield _external(verify)
         return
-    if verify:
+    with local_project(env, temporary=verify) as (_, database):
+        yield database
+
+
+@contextmanager
+def local_project(env: dict[str, str], *, temporary: bool) -> Iterator[tuple[LocalProject, dict[str, str]]]:
+    """Let isolated checks address their own Compose project without looking up containers by name or port."""
+    if temporary:
         name = f"{PROJECT}-verify-{secrets.token_hex(12)}"
         pg = redis = "0"
         password, migration = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
@@ -136,13 +143,13 @@ def connection(env: dict[str, str], *, verify: bool, external: bool) -> Iterator
             raise ValueError("应用和迁移必须使用不同的数据库密码")
     options = dict(env, WORKBENCH_PG_PORT=pg, WORKBENCH_REDIS_PORT=redis,
                    WORKBENCH_DB_PASSWORD=password, WORKBENCH_MIGRATION_PASSWORD=migration)
-    project = LocalProject(name, verify, options)
+    project = LocalProject(name, temporary, options)
     try:
         project.compose("up", "-d", "--wait", "--wait-timeout", "120")
         if project.temporary:
             pg = project.published_port("postgres", "5432")
             redis = project.published_port("redis", "6379")
-        yield {
+        yield project, {
             "SPRING_DATASOURCE_URL": f"jdbc:postgresql://127.0.0.1:{pg}/workbench",
             "SPRING_DATASOURCE_USERNAME": "workbench",
             "SPRING_DATASOURCE_PASSWORD": password,
