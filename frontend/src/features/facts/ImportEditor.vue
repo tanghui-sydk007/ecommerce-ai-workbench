@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onUnmounted, reactive, ref } from 'vue'
 import { Upload } from '@element-plus/icons-vue'
-import { attributes, examples, header, levels, type Format, type Row, type Submission } from './imports'
+import { attributes, examples, header, levels, timeline, type Format, type Row, type Submission } from './imports'
 
 const props = defineProps<{ version: number, busy: boolean, retry?: Row, canCancel: boolean }>()
 const emit = defineEmits<{ submit: [input: Submission], cancel: [] }>()
@@ -39,10 +39,11 @@ const problem = computed(() => {
 const canSubmit = computed(() => !props.busy && !reading.value && !problem.value &&
   (format.value === 'MANUAL' ? form.attribute && form.record.trim() && form.value.trim() : text.value.trim()))
 
-function fill() {
+function fill(change = false) {
   if (format.value === 'MANUAL') return
-  name.value = names[format.value]
-  text.value = examples[format.value]
+  if (change) format.value = 'CSV'
+  name.value = change ? '换批样例.csv' : names[format.value]
+  text.value = change ? timeline : examples[format.value]
   fileError.value = ''
 }
 
@@ -106,7 +107,8 @@ function submit() {
             <Upload />选择文件
             <input type="file" aria-label="选择文件" accept=".txt,.csv,text/plain,text/csv" @change="readFile" />
           </label>
-          <button type="button" @click="fill">填入样例</button>
+          <button type="button" @click="fill()">填入样例</button>
+          <button type="button" @click="fill(true)">填入换批样例</button>
           <span>UTF-8 · 最多 200 行数据</span>
         </div>
         <textarea v-model="text" aria-label="资料内容" rows="7" spellcheck="false" @input="fileError = ''"

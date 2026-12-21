@@ -96,6 +96,86 @@ def check_limit(port, users):
         print(f"200 条 {outcome}，本机 HTTP 请求及读取 {elapsed*1000:.0f}ms。", flush=True)
 
 
+def post(page, title, endpoint):
+    with page.expect_response("**/api/demo/" + demo.PRODUCT + endpoint) as reply:
+        button(page, title).click()
+    assert reply.value.ok, (endpoint, reply.value.status)
+    return reply.value.json()
+
+
+def lookup(page, when, expected):
+    button(page, when).click()
+    start = perf_counter()
+    result = post(page, "查询依据", "resolve")
+    expect(page.locator(".lookup-result")).to_contain_text(expected)
+    print(f"{result['mapping']} {when} {result['use']} → {expected}，"
+          f"点击至显示 {(perf_counter()-start)*1000:.0f}ms", flush=True)
+    assert not result["pending"] and [d["value"] for d in result["decisions"]] == [expected]
+
+
+def check_reviews(browser, port, users):
+    op, cs = users["EASTOP"], users["EASTCS"]
+    page = login(browser, port, op, "goods/US-103?panel=imports")
+    button(page, "导入资料").click()
+    button(page, "填入换批样例").click()
+    ledger = submit(page, "确认导入")
+    rows = {r["recordKey"]: r for r in ledger["candidates"]}
+    assert rows["guide1"]["conflict"]
+    old = demo.approval(ledger, rows["guide1"], 0, "L-US")
+    demo.request(port, op, demo.PRODUCT + "decisions", old, 403)
+    page.close()
+    demo.request(port, op, demo.PRODUCT + "transfer", dict(requestId=str(uuid4()), revision=1, reason="HANDOFF"))
+    # Seed the two shops through the same authenticated write paths used by the UI.
+    for mapping, since in (("L-US", demo.BEGIN), ("L-JP", "2026-12-20T10:00:00+09:00")):
+        decision = demo.approval(ledger, rows["guide1"], 0, mapping, since)
+        state = demo.request(port, cs, demo.PRODUCT + "decisions", decision)
+        assert state == demo.request(port, cs, demo.PRODUCT + "decisions", decision)
+        assert state["reviews"]["decisions"][0]["from"] == since
+        baseline = demo.window(rows["guide1"], 0, mapping, since)
+        state = demo.request(port, cs, demo.PRODUCT + "supply", baseline)
+        assert state["supply"]["windows"][0]["from"] == since
+    page = login(browser, port, cs, "goods/US-103?panel=review")
+    page.get_by_label("候选行", exact=True).select_option(rows["guide2"]["id"])
+    reason = "已核实新批说明书，供货另记"
+    page.get_by_label("决定理由").fill(reason)
+    reviewed = post(page, "确认决定", "decisions")
+    expect(page.get_by_text("已记录决定 2", exact=False)).to_be_visible()
+    assert reviewed["reviews"]["decisions"][0]["from"] == "2026-12-20T09:05:00+08:00"
+    assert reviewed["supply"]["windows"][0]["lots"] == ["LOT-1"]
+    button(page, "供货范围").click()
+    page.get_by_role("checkbox", name="LOT-2", exact=True).check()
+    page.get_by_label("供货依据", exact=True).select_option(rows["guide2"]["id"])
+    page.get_by_label("供货理由").fill("已核对新批开始供货时刻")
+    state = post(page, "确认供货", "supply")
+    expect(page.get_by_text("已记录供货版本 2", exact=False)).to_be_visible()
+    assert state["supply"]["windows"][0]["until"] == state["supply"]["windows"][1]["from"] == demo.SWITCH
+    button(page, "依据试查").click()
+    lookup(page, "09:05:30", "[15,35]")
+    lookup(page, "09:06:00", "[15,32]")
+    ui.capture(page, "03-cutover")
+    proof = next(p for p in state["proofs"] if p["mapping"] == "L-US" and p["lot"] == "LOT-1")
+    page.get_by_label("查询情形").select_option("OWNED")
+    page.get_by_label("实物证明", exact=True).select_option(proof["id"])
+    lookup(page, "09:06:00", "[15,35]")
+    page.get_by_label("实物证明", exact=True).select_option("")
+    missing = post(page, "查询依据", "resolve")
+    assert missing["pending"] and not missing["decisions"]
+    expect(page.locator(".lookup-result")).to_contain_text("批次证明")
+    ui.capture(page, "04-proof")
+    page.get_by_label("店铺映射").select_option("L-JP")
+    expect(page.get_by_label("店铺映射")).to_have_value("L-JP")
+    lookup(page, "09:06:00", "[15,35]")
+    page.close()
+    page = login(browser, port, op, "goods/US-103?panel=review")
+    button(page, "变更记录").click()
+    for text in (reason, "陈默", "已核对新批开始供货时刻"):
+        expect(page.locator(".review-history")).to_contain_text(text)
+    ui.capture(page, "05-history")
+    page.close()
+    print("换人审定、原偏移回读、混合站点查询通过，跨批误用 0，重复裁决 0。", flush=True)
+    return ledger, rows, proof
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--chromium", help="本机 Chromium 可执行文件")
@@ -121,6 +201,7 @@ def main():
                 check_imports(browser, port, users)
                 if args.bulk:
                     check_limit(port, users)
+                check_reviews(browser, port, users)
                 ui.revoke(project, settings["SPRING_FLYWAY_PLACEHOLDERS_EAST"], "EASTOP", "goods", partial=True)
                 demo.request(port, users["EASTOP"], IMPORTS, expected=403)
             finally:

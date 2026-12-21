@@ -167,3 +167,4 @@
 .workbench .queue .imports-link { margin-left: 20px; }
 .workbench .imports-link:hover { text-decoration: underline; }
 .workbench .imports-link svg:last-child { width: 13px; }
+.workbench .imports-link + .imports-link { margin-left: 20px; }

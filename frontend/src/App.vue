@@ -5,6 +5,8 @@ import { ArrowDown, ArrowRight, Box, ChatLineRound, Close, Files, House, Lock,
 import DemoLogin from './features/collaboration/DemoLogin.vue'
 import TaskCollaboration from './features/collaboration/TaskCollaboration.vue'
 import { useDesk } from './features/collaboration/useDesk'
+import ReviewDesk from './features/facts/ReviewDesk.vue'
+import type { ReviewState, Change, Lookup, Result } from './features/facts/review'
 import FactReview from './features/facts/FactReview.vue'
 import type { Ledger, Submission } from './features/facts/imports'
 import HealthPage from './features/health/HealthPage.vue'
@@ -53,7 +55,18 @@ const current = computed(() => {
 })
 const ticket = computed(() => desk.value?.tasks.find(t => t === current.value))
 const product = computed(() => ticket.value?.workspace === 'goods' ? ticket.value : undefined)
+const reviewLink = computed(() => product.value && recordLink(product.value, route.value) + '&panel=review')
 const importsLink = computed(() => product.value && recordLink(product.value, route.value) + '&panel=imports')
+
+async function review(mapping?: string, change?: Change) {
+  if (!product.value) return
+  if (!change) return resource<ReviewState>(product.value, 'review', undefined, mapping)
+  return resource<ReviewState>(product.value, 'action' in change ? 'decisions' : 'supply', change)
+}
+
+async function resolve(input: Lookup) {
+  if (product.value) return resource<Result>(product.value, 'resolve', input)
+}
 
 async function loadImports(body?: Submission) {
   if (product.value) return resource<Ledger>(product.value, 'imports', body)
@@ -183,10 +196,15 @@ onUnmounted(() => {
       <p>{{ desk ? '请联系管理员补充授权。' : '请联系管理员授权，或切换演示身份。' }}</p><a href="#/settings">查看管理设置</a>
     </main>
 
-    <FactReview v-else-if="desk && product && route.panel === 'imports'"
+    <ReviewDesk v-else-if="desk && product && importsLink && route.panel === 'review'"
+                :key="[desk.merchant, desk.actor, product.id, product.owner, product.revision].join('-')"
+                :task="product" :editable="product.owner === desk.actor" :busy="busy" :load="review" :lookup="resolve"
+                :return-url="recordLink(product, route)" :imports-url="importsLink" />
+
+    <FactReview v-else-if="desk && product && reviewLink && route.panel === 'imports'"
                 :key="[desk.merchant, desk.actor, product.id, product.owner, product.revision].join('-')"
                 :task="product" :editable="product.owner === desk.actor" :busy="busy"
-                :return-url="recordLink(product, route)" :load="loadImports" />
+                :return-url="recordLink(product, route)" :load="loadImports" :review-url="reviewLink" />
 
     <main v-else class="workspace" :class="{ opened: route.target, standalone: page === 'settings' }">
       <section v-if="page !== 'settings'" class="queue" aria-label="事项列表">
@@ -227,6 +245,9 @@ onUnmounted(() => {
                   :return-url="listLink(page, route.mine)" :origin="heading" :explicit="!!route.target">
         <a v-if="importsLink" class="imports-link" :href="importsLink">
           <Document />商品资料核对<ArrowRight />
+        </a>
+        <a v-if="reviewLink" class="imports-link" :href="reviewLink">
+          <Tickets />审定与供货<ArrowRight />
         </a>
         <TaskCollaboration v-if="ticket && desk" :ticket="ticket" :actor="desk.actor" :busy="busy"
                        @submit="submit(ticket, $event)" />

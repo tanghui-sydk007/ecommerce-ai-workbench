@@ -6,7 +6,7 @@ import ImportEditor from './ImportEditor.vue'
 import { field, level, normalized, original, outcomes, type Ledger, type Outcome, type Row, type Submission } from './imports'
 
 const props = defineProps<{
-  task: Task, editable: boolean, busy: boolean, returnUrl: string,
+  task: Task, editable: boolean, busy: boolean, returnUrl: string, reviewUrl: string,
   load: (input?: Submission) => Promise<Ledger | undefined>,
 }>()
 
@@ -96,6 +96,7 @@ async function submit(input: Submission) {
     <div class="sheet">
       <header>
         <a :href="returnUrl"><ArrowLeft />返回原事项</a>
+        <a :href="reviewUrl">审定与供货<ArrowRight /></a>
         <span>{{ task.id }} · {{ task.title }}</span>
       </header>
       <div class="heading">
