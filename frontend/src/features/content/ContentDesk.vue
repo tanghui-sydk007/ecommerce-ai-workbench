@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, onUnmounted, reactive, ref, shallowRef, watch } from 'vue'
+import { computed, inject, onUnmounted, reactive, ref, shallowRef, watch } from 'vue'
 import { ArrowLeft, ArrowRight, Download } from '@element-plus/icons-vue'
-import type { Task } from '../desk/model'
+import { displayKey, type Task } from '../desk/model'
 import CopyEditor from './CopyEditor.vue'
 import CheckReport from './CheckReport.vue'
+import DisplayDesk from './DisplayDesk.vue'
 import { actorName, copy, fields, positions, same, targets, validLine, when, type Change, type Delivery,
   type Draft, type Field, type Run, type State } from './content'
 import './content.css'
@@ -23,6 +24,8 @@ interface Edit {
 }
 const edits = reactive(new Map<string, Edit>())
 const state = shallowRef<State>()
+const display = inject(displayKey, null)
+const inspecting = ref(false)
 const edit = computed(() => state.value && edits.get(state.value.mapping))
 const dirty = computed(() => !!edit.value && !same(edit.value.base, edit.value.draft))
 const stale = computed(() => !!edit.value && edit.value.version !== state.value?.draftVersion)
@@ -125,6 +128,7 @@ watch([() => props.task, () => props.busy, () => props.editable], ([task, isBusy
     loaded = undefined
   }
   if (isBusy || loaded === task) return
+  inspecting.value = false
   loaded = task
   void read(state.value?.mapping)
 }, { immediate: true })
@@ -206,8 +210,14 @@ async function downloadFile(item: Delivery) {
       <header class="group">
         <a :href="returnUrl"><ArrowLeft />返回原事项</a>
         <a v-if="historyLink" :href="historyLink">审定与供货<ArrowRight /></a>
+        <button v-if="display && reviewUrl && state" class="outline" :disabled="busy" @click="inspecting = !inspecting">
+          {{ inspecting ? '返回文案与交付' : '页面与素材核验' }}
+        </button>
         <span>{{ task.id }} · {{ task.title }}</span>
       </header>
+      <DisplayDesk v-if="inspecting && display && reviewUrl && state" :task="task" :editable="editable"
+                   :busy="busy" :initial="state.mapping" :load="display" />
+      <template v-else>
       <div class="heading group">
         <h1>商品文案与交付</h1>
         <label v-if="state">文案店铺
@@ -284,6 +294,7 @@ async function downloadFile(item: Delivery) {
             </div>
           </form>
         </dialog>
+      </template>
       </template>
     </div>
   </main>
