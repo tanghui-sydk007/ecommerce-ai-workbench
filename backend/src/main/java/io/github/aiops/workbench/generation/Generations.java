@@ -60,21 +60,11 @@ public class Generations {
                 "workspace", target.workspace().name(), "object", target.objectId());
     }
 
-    private void requireRead(ObjectKey target) {
-        access.require(target, Field.SUMMARY, Action.READ);
-        // These two synthetic documents are both owned by the target itself.
-        access.require(target, Field.ORIGINAL, Action.READ);
-    }
-
-    private long revision(ObjectKey target, String lock) {
-        return jdbc.sql("select revision from object_revision where " + TARGET + lock)
-                .params(key(target)).query(Long.class).optional().orElse(0L);
-    }
-
     private UUID lock(ObjectKey target) {
-        access.require(target, Field.SUMMARY, Action.EDIT);
-        if (revision(target, " for update") == 0) throw new Conflict("Object unavailable");
-        requireRead(target);
+        if (revisions.lockForEdit(target) == 0) throw new Conflict("Object unavailable");
+        // Recheck the current grants after waiting for the evidence lock.
+        access.require(target, Field.SUMMARY, Action.READ);
+        access.require(target, Field.ORIGINAL, Action.READ);
         return access.require(target, Field.SUMMARY, Action.EDIT).subjectId();
     }
 
@@ -87,8 +77,9 @@ public class Generations {
 
     @Transactional
     public State read(ObjectKey target) {
-        requireRead(target);
-        long current = revision(target, " for share");
+        long current = revisions.lockForRead(target);
+        // These two synthetic documents are both owned by the target itself.
+        access.require(target, Field.ORIGINAL, Action.READ);
         var review = jdbc.sql("select version, draft, adopted_run_id from generation_review where "
                         + TARGET + " order by version desc limit 1")
                 .params(key(target)).query((rs, n) -> new State(rs.getLong("version"), rs.getString("draft"),
@@ -273,7 +264,7 @@ public class Generations {
         if (run.status() == Status.LATE || run.status() == Status.STALE) return state;
         if (run.status() != Status.UNKNOWN) throw new Conflict("No missing receipt");
         String candidate = null;
-        if (run.evidenceRevision() == revision(target, " for share")) {
+        if (run.evidenceRevision() == revisions.lockForRead(target)) {
             var capability = FixedCapability.forWorkspace(target.workspace());
             var input = checkedInput(target, run.evidenceRevision());
             candidate = capability.validate(input, capability.simulate(input));

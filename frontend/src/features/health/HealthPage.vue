@@ -59,7 +59,7 @@ onMounted(refresh)
   <header>
     <div class="wrap masthead">
       <div class="brand">
-        <img src="./mark.svg?no-inline" alt="" width="36" height="36" />
+        <img src="../../mark.svg?no-inline" alt="" width="36" height="36" />
         <span>AI 运营工作台</span>
       </div>
       <a class="phase" href="#/inbox">返回工作台</a>

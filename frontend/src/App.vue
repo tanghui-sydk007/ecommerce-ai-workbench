@@ -2,13 +2,14 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ArrowDown, ArrowRight, Box, ChatLineRound, Close, Files, House, Lock,
   Monitor, Picture, Search, Setting, Shop as ShopIcon, Sort, Switch, Tickets } from '@element-plus/icons-vue'
-import DemoLogin from './DemoLogin.vue'
-import TaskCollaboration from './TaskCollaboration.vue'
-import { useDesk } from './desk'
-import HealthPage from './HealthPage.vue'
-import TaskDetail from './TaskDetail.vue'
-import { pages, people, searchTasks, shops, visibleTasks, type Actor, type Market } from './demo'
-import { listLink, readRoute, recordLink } from './navigation'
+import DemoLogin from './features/collaboration/DemoLogin.vue'
+import TaskCollaboration from './features/collaboration/TaskCollaboration.vue'
+import { useDesk } from './features/collaboration/useDesk'
+import HealthPage from './features/health/HealthPage.vue'
+import TaskDetail from './features/desk/TaskDetail.vue'
+import { pages, people, searchTasks, shops, type Actor, type Market } from './features/desk/model'
+import { previewShops, visibleTasks } from './features/desk/preview'
+import { listLink, readRoute, recordLink } from './features/desk/navigation'
 import './workbench.css'
 
 const icons = { inbox: Files, goods: Box, cases: ChatLineRound, settings: Setting }
@@ -25,7 +26,7 @@ const { enabled: shared, desk, busy, notice, signIn, signOut, reload, submit } =
 const actor = ref(preference('actor', Object.keys(people) as Actor[], 'op'))
 const member = computed(() => desk.value?.actor ?? actor.value)
 const merchant = computed(() => desk.value?.merchant ?? '海岬家居')
-const granted = computed(() => shared ? [...new Set(desk.value?.tasks.map(t => t.shop))] : people[actor.value].shops)
+const granted = computed(() => shared ? [...new Set(desk.value?.tasks.map(t => t.shop))] : previewShops[actor.value])
 const profile = computed(() => people[member.value])
 const markets = computed<Market[]>(() => {
   const allowed = granted.value

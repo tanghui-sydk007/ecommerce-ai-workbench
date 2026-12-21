@@ -1,8 +1,9 @@
 import { createApp, nextTick } from 'vue'
 import { afterEach, expect, it, vi } from 'vitest'
 import App from './App.vue'
-import { people, visibleTasks, searchTasks, type Actor } from './demo'
-import { readRoute, recordLink } from './navigation'
+import { searchTasks, type Actor } from './features/desk/model'
+import { previewShops, visibleTasks } from './features/desk/preview'
+import { readRoute, recordLink } from './features/desk/navigation'
 
 let app: ReturnType<typeof createApp>
 
@@ -103,7 +104,7 @@ it('样例的处理人可见所属店铺，SKU 查询和规范链接可回到原
   expect(new Set(rows.map(t => t.id)).size).toBe(rows.length)
   expect(searchTasks(rows, ' cable-01 ')).toEqual(rows)
   for (const task of rows) {
-    expect(people[task.owner].shops).toContain(task.shop)
+    expect(previewShops[task.owner]).toContain(task.shop)
     expect(readRoute(recordLink(task)).target).toEqual({ workspace: task.workspace, id: task.id })
   }
 })
