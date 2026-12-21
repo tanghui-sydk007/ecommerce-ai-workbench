@@ -1,0 +1,210 @@
+import { createApp, nextTick } from 'vue'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import App from './App.vue'
+import type { Desk, Ticket } from './desk'
+import { visibleTasks } from './demo'
+
+const code = 'local-test-session'
+const api = vi.fn<typeof fetch>()
+const at = '2026-01-01T05:00:00Z'
+const candidate = {
+  id: 'run-1', evidenceRevision: 3, draftVersion: 0, template: 'test-v1', status: 'READY' as const,
+  candidate: '核对新批次', evidence: '说明书第 2 页', unresolved: '待确认', nextStep: '核对原文',
+  calls: 1, cost: 1, createdAt: at,
+}
+let task: Ticket
+let app: ReturnType<typeof createApp>
+const find = <T extends HTMLElement = HTMLElement>(selector: string) => document.querySelector<T>(selector)!
+const button = (label: string) => [...document.querySelectorAll('button')].find(b => b.textContent.trim() === label)
+const click = (label: string) => button(label)!.click()
+const body = () => JSON.parse(String(api.mock.lastCall![1]?.body))
+const response = (tasks = [task], actor: Desk['actor'] = 'op') =>
+  Response.json({ merchant: '合成商家', actor, tasks } satisfies Desk)
+const settle = () => new Promise(resolve => setTimeout(resolve, 0))
+
+function mount() {
+  app = createApp(App)
+  app.mount(document.body)
+}
+
+async function login() {
+  mount()
+  api.mockResolvedValueOnce(response())
+  const input = find<HTMLInputElement>('input[type="password"]')
+  input.value = code
+  input.dispatchEvent(new Event('input'))
+  await nextTick()
+  click('进入工作台')
+  await settle()
+}
+
+async function edit(text: string) {
+  const input = find<HTMLTextAreaElement>('textarea')
+  input.value = text
+  input.dispatchEvent(new Event('input'))
+  await nextTick()
+}
+
+beforeEach(() => {
+  history.replaceState(null, '', '/?demo=1#/inbox')
+  vi.stubGlobal('fetch', api)
+  // jsdom exposes dialog markup but not the browser's modal lifecycle.
+  Object.assign(HTMLDialogElement.prototype, {
+    showModal(this: HTMLDialogElement) { this.open = true },
+    close(this: HTMLDialogElement) { this.open = false },
+  })
+  task = {
+    ...visibleTasks('op', 'us')[0]!, owner: 'op', revision: 2, evidenceRevision: 3,
+    canClaim: false, recipient: 'cs', due: '01月02日 08:00',
+    history: [{ revision: 2, actor: 'op', owner: 'op', operation: 'CLAIM', reason: 'HANDOFF', at }],
+    generation: { version: 0, draft: '', adoptedRunId: null, runs: [] },
+  }
+})
+
+afterEach(() => {
+  app.unmount()
+  document.body.replaceChildren()
+  sessionStorage.clear()
+  history.replaceState(null, '', '/')
+  api.mockReset()
+  vi.unstubAllGlobals()
+})
+
+it('口令只随授权头发送，刷新回读，退出后在途响应不能恢复记录', async () => {
+  await login()
+  expect(api).toHaveBeenCalledWith('/api/demo/desk', expect.objectContaining({
+    credentials: 'omit', cache: 'no-store', headers: { Authorization: 'Bearer ' + code },
+  }))
+  expect(document.body.textContent).toContain('合成商家')
+  expect(find('select[aria-label="切换演示身份"]')).toBeNull()
+  click('复制链接')
+  await settle()
+  const link = find<HTMLInputElement>('input[readonly]').value
+  expect(link).toBe(location.origin + '/?demo=1#/goods/US-103')
+  app.unmount()
+  api.mockResolvedValueOnce(response())
+  mount()
+  await settle()
+  expect(find('article').textContent).toContain(task.title)
+  let resolve!: (value: Response) => void
+  api.mockReturnValueOnce(new Promise(done => { resolve = done }))
+  click('刷新')
+  click('退出')
+  resolve(response())
+  await settle()
+  expect(find('article')).toBeNull()
+  expect(sessionStorage.length).toBe(0)
+})
+
+it('转交必须确认，重复点击只提交一次，接手前只读且不提供办理入口', async () => {
+  await login()
+  click('转交')
+  await nextTick()
+  expect(find('dialog[open]').textContent).toContain('陈默')
+  expect(api).toHaveBeenCalledTimes(1)
+  api.mockResolvedValueOnce(response([{ ...task, revision: 3, owner: 'cs', recipient: null }]))
+  click('确认转交')
+  click('确认转交')
+  await settle()
+  expect(api).toHaveBeenCalledTimes(2)
+  expect(api.mock.lastCall![0]).toBe('/api/demo/tasks/US-103/transfer')
+  expect(body()).toEqual({ requestId: expect.any(String), revision: 2, reason: 'HANDOFF' })
+  expect(find('.byline').textContent).toContain('陈默')
+  expect(button('转交')).toBeUndefined()
+  expect(find('textarea')).toBeNull()
+})
+
+it('认领遇到冲突只回读，再次失权后移除原文、搜索结果和计数', async () => {
+  task = { ...task, canClaim: true, owner: null, recipient: null }
+  await login()
+  api.mockResolvedValueOnce(new Response(null, { status: 409 }))
+    .mockResolvedValueOnce(response([{ ...task, owner: 'cs', canClaim: false }]))
+  click('认领')
+  await settle()
+  expect(api.mock.calls.map(c => c[1]?.method)).toEqual(['GET', 'POST', 'GET'])
+  expect(find('.byline').textContent).toContain('陈默')
+  expect(button('认领')).toBeUndefined()
+  api.mockResolvedValueOnce(response([]))
+  click('核对原文')
+  await settle()
+  expect(find('article, .results a, .counter')).toBeNull()
+  expect(document.body.textContent).toContain('补充授权')
+  expect(document.body.textContent).not.toContain(task.title)
+})
+
+it('固定响应先复核，编辑并确认采纳时记录准确候选和版本', async () => {
+  await login()
+  task.generation.runs = [candidate]
+  api.mockResolvedValueOnce(response())
+  click('提取规格')
+  await settle()
+  expect(body()).toEqual({ requestId: expect.any(String), mode: 'NORMAL', evidenceRevision: 3, version: 0 })
+  expect(find<HTMLTextAreaElement>('textarea').value).toBe('')
+  click('带入草稿')
+  await nextTick()
+  expect(find<HTMLTextAreaElement>('textarea').value).toBe(candidate.candidate)
+  await edit('核对后保留')
+  task.generation = { ...task.generation, draft: '核对后保留', version: 1, adoptedRunId: candidate.id }
+  api.mockResolvedValueOnce(response())
+  click('确认采纳')
+  await settle()
+  expect(body()).toEqual({ requestId: expect.any(String), version: 0, draft: '核对后保留', adoptedRunId: candidate.id })
+  expect(button('带入草稿')).toBeUndefined()
+  expect(button('保存草稿')!.disabled).toBe(true)
+})
+
+it('超时不再发起调用，手工保存后迟到结果只能对照，未知费用不计为零', async () => {
+  task.generation.runs = [{ ...candidate, status: 'UNKNOWN', candidate: null, cost: null }]
+  await login()
+  expect(button('提取规格')!.disabled).toBe(true)
+  expect(find('.assistant').textContent).toContain('模拟费用 待核实')
+  await edit('已人工复核')
+  task.generation = { ...task.generation, draft: '已人工复核', version: 1 }
+  api.mockResolvedValueOnce(response())
+  click('保存草稿')
+  await settle()
+  expect(body().adoptedRunId).toBeNull()
+  task.generation.runs = [{ ...candidate, status: 'LATE' }]
+  api.mockResolvedValueOnce(response())
+  click('模拟迟到结果')
+  await settle()
+  expect(body()).toEqual({ runId: candidate.id })
+  expect(find<HTMLTextAreaElement>('textarea').value).toBe('已人工复核')
+  expect(find('.assistant').textContent).toContain('仅供对比')
+  expect(button('带入草稿')).toBeUndefined()
+})
+
+it.each(['核对原文', '搜索工作台'])('重新获得焦点发现撤权，关闭%s并清除旧内容', async label => {
+  await login()
+  api.mockResolvedValueOnce(response())
+  if (label === '搜索工作台') find('button[aria-label="搜索工作台"]').click()
+  else click(label)
+  await settle()
+  expect(find('dialog[open]')).toBeTruthy()
+  api.mockResolvedValueOnce(response([]))
+  window.dispatchEvent(new Event('focus'))
+  await settle()
+  expect(find('dialog, .counter, article')).toBeNull()
+  expect(document.body.textContent).not.toContain('35 mm')
+  expect(document.body.textContent).toContain('请联系管理员补充授权')
+})
+
+it('模型关闭时允许完全手工保存。提交结果未知则清空工作台且不重发', async () => {
+  await login()
+  const mode = find<HTMLSelectElement>('select[aria-label="本次运行"]')
+  mode.value = 'DISABLED'
+  mode.dispatchEvent(new Event('change'))
+  task.generation.runs = [{ ...candidate, status: 'DISABLED', candidate: null, calls: 0, cost: 0 }]
+  api.mockResolvedValueOnce(response())
+  click('提取规格')
+  await settle()
+  expect(body().mode).toBe('DISABLED')
+  expect(find('.assistant').textContent).toContain('模型已关闭')
+  await edit('暂缓切换')
+  api.mockRejectedValueOnce(new Error())
+  click('保存草稿')
+  await settle()
+  expect(api).toHaveBeenCalledTimes(3)
+  expect(find('article')).toBeNull()
+  expect(document.body.textContent).toContain('提交结果未知')
+})

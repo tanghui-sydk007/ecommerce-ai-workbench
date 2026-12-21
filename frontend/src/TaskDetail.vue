@@ -1,23 +1,35 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 import { ArrowLeft, ArrowRight, Clock, Close, Document, Link, Right, Reading, Shop } from '@element-plus/icons-vue'
-import { people, shops, type Task, type Source } from './demo'
+import { people, shops, type Task } from './demo'
 import { recordLink } from './navigation'
 
-const props = defineProps<{ task: Task, origin: string, returnUrl: string, explicit: boolean }>()
+const props = defineProps<{
+  task: Task, origin: string, returnUrl: string, explicit: boolean,
+  shared: boolean, recheck?: () => Promise<boolean>,
+}>()
 const dialog = ref<HTMLDialogElement>()
-const selected = ref<Source>()
+const selected = ref<number>()
 const link = ref('')
 const copied = ref(false)
 
-function view(source?: Source) {
+watch(() => props.task.sources.length, count => {
+  if (!count && dialog.value?.open) dialog.value.close()
+})
+
+async function view(index?: number) {
+  if (props.recheck && !await props.recheck()) return
+  if (!props.task.sources.length) return
   link.value = ''
-  selected.value = source
+  selected.value = index
   dialog.value?.showModal()
 }
 
 async function copyLink() {
-  link.value = new URL(recordLink(props.task), location.href).href
+  const url = new URL(location.pathname, location.origin)
+  if (props.shared) url.search = '?demo=1'
+  url.hash = recordLink(props.task)
+  link.value = url.href
   copied.value = false
   try {
     await navigator.clipboard.writeText(link.value)
@@ -40,12 +52,18 @@ async function copyLink() {
       <h2>{{ task.title }}</h2><b class="tag">{{ task.state }}</b>
     </div>
     <div class="byline">
-      <span><b class="avatar">{{ people[task.owner].name[0] }}</b>处理人 {{ people[task.owner].name }}</span>
+      <span v-if="task.owner"><b class="avatar">{{ people[task.owner].name[0] }}</b>处理人 {{ people[task.owner].name }}</span>
+      <span v-else>待认领</span>
       <span><Shop />{{ shops[task.shop] }}</span>
-      <span><Clock />今天 {{ task.due }} 前</span>
+      <span><Clock />{{ shared ? '截止 ' + task.due : '今天 ' + task.due + ' 前' }}</span>
     </div>
 
-    <section v-if="task.kind === '规格差异'" class="comparison">
+    <section v-if="shared" class="summary">
+      <p>{{ task.next }}</p>
+      <button v-if="task.sources.length" @click="view()"><Reading />核对原文</button>
+      <span v-else>暂无可用原文，请补充授权</span>
+    </section>
+    <section v-else-if="task.kind === '规格差异'" class="comparison">
       <figure>
         <img src="./desk-tray.png" alt="桌下理线架 B 款的夹持安装方式" />
         <figcaption>CABLE-01　/　B 款</figcaption>
@@ -65,17 +83,18 @@ async function copyLink() {
       <p>CABLE-01　/　桌下理线架 B 款</p>
     </section>
 
-    <section class="sources">
+    <slot />
+    <section v-if="!shared" class="sources">
       <h3>核对依据 <small>{{ task.sources.length }} 份原文</small></h3>
-      <button v-for="source in task.sources" :key="source.title" @click="view(source)">
+      <button v-for="(source, index) in task.sources" :key="source.title" @click="view(index)">
         <Document /><strong>{{ source.title }}</strong><span>{{ source.excerpt }}</span><ArrowRight />
       </button>
     </section>
-    <section class="next">
+    <section v-if="!shared" class="next">
       <h3>下一步</h3>
       <p>{{ task.next }}</p>
     </section>
-    <footer>
+    <footer v-if="!shared">
       <span>仅供演示，未发布、未发送</span>
       <button class="primary" @click="view()"><Reading />对照原文</button>
     </footer>
@@ -91,10 +110,10 @@ async function copyLink() {
         </div>
         <div v-else class="source-text">
           <p>合成演示资料 · {{ shops[task.shop] }} · CABLE-01</p>
-          <section v-for="source in selected ? [selected] : task.sources" :key="source.title">
+          <section v-for="source in task.sources.filter((_, i) => selected == null || selected === i)" :key="source.title">
             <h3>{{ source.title }}</h3><blockquote>{{ source.text }}</blockquote>
           </section>
-          <button v-if="selected" class="primary" @click="selected = undefined">对照全部原文</button>
+          <button v-if="selected != null" class="primary" @click="selected = undefined">对照全部原文</button>
         </div>
       </section>
     </dialog>
@@ -113,6 +132,9 @@ article { min-width: 0; padding: 24px clamp(22px, 2.5vw, 48px) 0; display: flex;
 .byline span { gap: 6px; }
 .byline svg { width: 16px; }
 .byline .avatar { width: 23px; height: 23px; }
+.summary { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; background: #edf8f5; padding: 14px 16px; border-radius: 10px; margin-top: 18px; color: #164f49; }
+.summary p { flex: 1 0 68%; }
+.summary button { color: var(--brand); font-weight: 600; white-space: nowrap; }
 .comparison, .excerpt { border: 1px solid var(--line); border-radius: 12px; margin: 24px 0; }
 .comparison { display: grid; grid-template-columns: 42% 1fr; }
 figure { margin: 0; position: relative; overflow: hidden; border-radius: 11px 0 0 11px; }
