@@ -120,6 +120,7 @@ it.each([403, 409])('文件返回 %i 后只重查稿件，保留获权店铺未�
     affectedFields: [], readers: [], report }
   const page = (mapping: string, available = false) => Response.json({
     mapping, version: 3, draftVersion: 1, runs: [], report, savedReport: report, confirmed: true, exportReady: available,
+    requiresReview: true, canConfirm: true, generationBlock: '',
     listings: ['L-US', 'L-JP'].map(mapping => ({ mapping, sku: 'CABLE-01', variant: 'B' })),
     draft: { title: mapping + ' 已保存', feature: '', spec: '', condition: '' },
     deliveries: mapping === 'L-JP' ? [{ ...file, available }] : [],

@@ -63,12 +63,14 @@ public class FactImports {
     private final AccessControl access;
     private final Revisions revisions;
     private final Generations generations;
+    private final Catalog catalog;
     private final JdbcClient jdbc;
 
-    FactImports(AccessControl access, Revisions revisions, Generations generations, JdbcClient jdbc) {
+    FactImports(AccessControl access, Revisions revisions, Generations generations, Catalog catalog, JdbcClient jdbc) {
         this.access = access;
         this.revisions = revisions;
         this.generations = generations;
+        this.catalog = catalog;
         this.jdbc = jdbc;
     }
 
@@ -167,7 +169,7 @@ public class FactImports {
         if (replay) return read(target);
         if (version != upload.version()) throw new Conflict();
 
-        var rows = FactParser.parse(upload.format(), upload.content());
+        var rows = FactParser.parse(upload.format(), upload.content(), catalog.visible(target));
         if (upload.retryOf() != null && rows.size() != 1) throw new IllegalArgumentException("每次只能补交一条记录。");
         var batchId = UUID.randomUUID();
         jdbc.sql("update import_head set version = version + 1 where " + TARGET).params(key(target)).update();

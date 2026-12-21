@@ -26,6 +26,7 @@ function impact(status: Line['status'], before: Line['status']) {
       <h2>逐句校验 <span v-if="state.draft">· v{{ state.draftVersion }}</span></h2>
       <span v-if="state.report?.blocked" class="pill blocked">阻断交付</span>
       <span v-else-if="state.confirmed" class="pill">已确认</span>
+      <span v-else-if="state.report && !state.requiresReview" class="pill">校验通过</span>
       <span v-else-if="state.report" class="pill pending">待复核</span>
     </div>
     <p v-if="dirty" class="caution">本地修改尚未校验。下列结果只对应已保存版本。</p>

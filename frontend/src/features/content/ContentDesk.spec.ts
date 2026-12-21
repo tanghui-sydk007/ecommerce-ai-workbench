@@ -35,7 +35,8 @@ function snapshot(overrides: Partial<State> = {}): State {
   return {
     mapping: 'L-US', version: 1, draftVersion: 1, draft: { ...english }, report: readyReport,
     staff: { writer: '林夏', customerService: '陈默' }, savedReport: readyReport,
-    confirmed: false, exportReady: overrides.confirmed ?? false, runs: [], deliveries: [],
+    confirmed: false, requiresReview: true, canConfirm: true, generationBlock: '', exportReady: overrides.confirmed ?? false,
+    runs: [], deliveries: [],
     listings: ['US', 'JP'].map(market => ({ mapping: 'L-' + market, sku: 'CABLE-01', variant: 'B', market })),
     ...overrides,
   }
@@ -206,6 +207,40 @@ it('复核绑定目标版本，确认、生成文件和下载须分别操作', a
   await settle()
   expect(download).toHaveBeenCalledWith('L-US', delivery.id, delivery.name)
   expect(find('.deliveries').textContent).toContain('服务器已提供给 陈默')
+})
+
+it('有文案复核权的同事可复核指定店铺，但不能编辑或代替处理人导出', async () => {
+  task.value = { ...original, owner: 'cs' }
+  const jp = snapshot({ mapping: 'L-JP', draft: japanese })
+  await mount(jp)
+  expect(textarea('参数').readOnly).toBe(true)
+  expect(button('保存并校验')).toBeUndefined()
+  click('复核此版')
+  load.mockResolvedValueOnce({ ...jp, version: 2, confirmed: true, exportReady: true })
+  click('确认此版')
+  await settle()
+  expect(command()).toMatchObject({ operation: 'CONFIRM', version: 1, mapping: 'L-JP' })
+  expect(button('生成本地文件')).toBeUndefined()
+})
+
+it('编辑权不能替代复核权，切到免人工确认的合格稿后才可生成文件', async () => {
+  await mount(snapshot({ canConfirm: false }))
+  expect(button('复核此版')).toBeUndefined()
+  expect(button('生成本地文件')).toBeUndefined()
+  expect(find('.assessment').textContent).toContain('等待本站文案复核人确认')
+  const report = { ...readyReport, lines: readyReport.lines.map(line => ({ ...line, status: 'PASS' as const })) }
+  const direct = snapshot({ mapping: 'L-JP', draft: japanese, canConfirm: false, requiresReview: false,
+    report, savedReport: report, exportReady: true })
+  await switchTo(direct)
+  expect(find('.assessment').textContent).toContain('校验通过')
+  expect(button('复核此版')).toBeUndefined()
+  load.mockResolvedValueOnce({ ...direct, version: 2, deliveries: [delivery] })
+  click('生成本地文件')
+  await settle()
+  expect(command()).toMatchObject({ operation: 'EXPORT', version: 1, mapping: 'L-JP' })
+  expect(button('下载文件')).toBeDefined()
+  await type('标题', '新标题')
+  expect(button('生成本地文件')!.disabled).toBe(true)
 })
 
 it('新版本到达时本地改动先保留并提示冲突，核对前不能覆盖', async () => {

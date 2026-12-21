@@ -1,5 +1,6 @@
 package io.github.aiops.workbench.content;
 
+import java.time.Clock;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
@@ -11,12 +12,14 @@ import java.util.UUID;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.github.aiops.workbench.content.CopyRules.Basis;
 import io.github.aiops.workbench.content.CopyRules.Draft;
 import io.github.aiops.workbench.content.CopyRules.Report;
 import io.github.aiops.workbench.evidence.Revisions;
 import io.github.aiops.workbench.facts.Catalog;
 import io.github.aiops.workbench.facts.Catalog.Listing;
+import io.github.aiops.workbench.facts.CopyEvidence;
 import io.github.aiops.workbench.generation.Generations;
 import io.github.aiops.workbench.security.AccessControl;
 import io.github.aiops.workbench.security.AccessControl.Action;
@@ -36,19 +39,31 @@ import tools.jackson.databind.ObjectMapper;
 public class CopyDesk {
     public enum Operation { GENERATE, SAVE, CONFIRM, EXPORT, TIMEOUT, LATE }
 
-    public record Change(UUID requestId, String mapping, long version, Operation operation, Draft draft, UUID runId) {
+    public record Change(UUID requestId, String mapping, long version, Operation operation, Draft draft, UUID runId,
+                         @JsonInclude(JsonInclude.Include.NON_NULL) List<UUID> specDecisionIds) {
+        public Change(UUID requestId, String mapping, long version, Operation operation, Draft draft, UUID runId) {
+            this(requestId, mapping, version, operation, draft, runId, null);
+        }
+
         public Change {
             if (requestId == null || mapping == null || operation == null || version < 0
                     || (operation == Operation.SAVE) != (draft != null)
                     || operation != Operation.SAVE && (operation == Operation.LATE) != (runId != null)) {
                 throw new IllegalArgumentException("请核对稿件、请求编号和目标站点。");
             }
+            if (specDecisionIds != null) {
+                if (draft == null || draft.spec().isEmpty() || specDecisionIds.isEmpty() || specDecisionIds.size() > 20
+                        || specDecisionIds.stream().anyMatch(id -> id == null)) {
+                    throw new IllegalArgumentException("请核对厚度引用。");
+                }
+                specDecisionIds = specDecisionIds.stream().distinct().sorted().toList();
+            }
         }
     }
 
     public record State(String mapping, long version, long draftVersion, Draft draft, Report report, boolean confirmed,
                         boolean exportReady, List<Run> runs, List<Delivery> deliveries, List<Listing> listings,
-                        Report savedReport) {}
+                        Report savedReport, boolean requiresReview, boolean canConfirm, String generationBlock) {}
     public record Run(UUID id, String status, Draft draft, Instant at) {}
     public record Delivery(UUID id, long draftVersion, String name, Instant at, boolean available, UUID actorId,
                            List<String> affectedFields, List<UUID> readers, Report report) {}
@@ -56,8 +71,8 @@ public class CopyDesk {
     public static class Conflict extends RuntimeException {}
 
     private record Event(UUID id, long version, long draftVersion, Operation operation, UUID runId,
-                         Draft draft, Report report, String name, Instant at, UUID actorId) {}
-    private record View(State state, UUID confirmation) {}
+                         Draft draft, Report report, String name, Instant at, UUID actorId, List<UUID> stated) {}
+    private record View(State state, UUID releaseBasis) {}
 
     private static final String TARGET = """
             merchant_id = :merchant and store_id = :store and workspace = 'PRODUCT'
@@ -66,21 +81,25 @@ public class CopyDesk {
 
     private final AccessControl access;
     private final Catalog catalog;
+    private final CopyEvidence evidence;
     private final Revisions revisions;
     private final Generations generations;
     private final CopyRules rules;
     private final JdbcClient jdbc;
     private final ObjectMapper json;
+    private final Clock clock;
 
-    CopyDesk(AccessControl access, Catalog catalog, Revisions revisions, Generations generations,
-             CopyRules rules, JdbcClient jdbc, ObjectMapper json) {
+    CopyDesk(AccessControl access, Catalog catalog, CopyEvidence evidence, Revisions revisions, Generations generations,
+             CopyRules rules, JdbcClient jdbc, ObjectMapper json, Clock clock) {
         this.access = access;
         this.catalog = catalog;
+        this.evidence = evidence;
         this.revisions = revisions;
         this.generations = generations;
         this.rules = rules;
         this.jdbc = jdbc;
         this.json = json;
+        this.clock = clock;
     }
 
     private static Map<String, Object> key(ObjectKey target, String mapping) {
@@ -88,8 +107,8 @@ public class CopyDesk {
                 "object", target.objectId(), "mapping", mapping);
     }
 
-    private List<Listing> listings(ObjectKey target) {
-        var visible = catalog.visible(target).stream()
+    private List<Listing> listings(ObjectKey target, boolean limited) {
+        var visible = (limited ? evidence.listings(target) : catalog.visible(target)).stream()
                 .filter(l -> l.sku().equals("CABLE-01") && l.variant().equals("B")
                         && (l.mapping().equals("L-US") && l.market().equals("US")
                         || l.mapping().equals("L-JP") && l.market().equals("JP"))).toList();
@@ -103,23 +122,52 @@ public class CopyDesk {
 
     public State read(ObjectKey target, String mapping) {
         revisions.lockForRead(target);
-        var visible = listings(target);
+        boolean limited = !access.visible(target.workspace(), Field.ORIGINAL, Action.READ).contains(target);
+        var visible = listings(target, limited);
         var selected = mapping == null ? visible.getFirst().mapping() : mapping;
         requireListing(visible, selected);
-        var basis = rules.basis(target, selected, OffsetDateTime.now(ZoneOffset.UTC));
+        if (limited) return review(target, selected, visible);
+        var basis = rules.basis(target, selected, OffsetDateTime.now(clock));
         return view(target, selected, visible, basis).state();
+    }
+
+    // No privileged lookup under an editor's identity. The database exposes only the latest saved
+    // text, its checks and the current approved values for this reviewer's exact listing.
+    private State review(ObjectKey target, String mapping, List<Listing> visible) {
+        record Check(long version, long saved, Draft draft, Report report, List<UUID> stated) {}
+        var checks = jdbc.sql("""
+                select version, draft_version, draft, report, stated_decisions from copy_for_review where
+                """ + TARGET + " order by version desc").params(key(target, mapping))
+                .query((rs, n) -> new Check(rs.getLong("version"), rs.getLong("draft_version"),
+                        parse(rs.getString("draft"), Draft.class), parse(rs.getString("report"), Report.class),
+                        decisions(rs.getString("stated_decisions")))).list();
+        var head = checks.isEmpty() ? new Check(0, 0, null, null, null) : checks.getFirst();
+        var saved = checks.stream().filter(c -> c.draft() != null).findFirst().orElse(head);
+        var listing = visible.stream().filter(l -> l.mapping().equals(mapping)).findFirst().orElseThrow();
+        var current = saved.draft() == null ? null : rules.assessReview(listing, saved.draft(), saved.stated(),
+                evidence.terms(target, mapping));
+        boolean confirmed = current != null && !current.blocked() && checks.stream()
+                .anyMatch(c -> c.draft() == null && current.equals(c.report()));
+        return new State(mapping, head.version(), head.saved(), saved.draft(), current, confirmed, false, List.of(),
+                List.of(), visible, saved.report(), requiresReview(target, current), true, "当前身份仅可复核本站稿件。");
+    }
+
+    private List<UUID> decisions(String stated) {
+        return stated == null ? null : List.of(parse(stated, UUID[].class));
     }
 
     private List<Event> history(ObjectKey target, String mapping) {
         return jdbc.sql("""
-                select id, version, draft_version, operation, run_id, draft, report, file_name, created_at, actor_id
+                select id, version, draft_version, operation, run_id, draft, report, file_name, created_at, actor_id,
+                       stated_decisions
                 from copy_action where
                 """ + TARGET + " order by version desc").params(key(target, mapping))
                 .query((rs, n) -> new Event(rs.getObject("id", UUID.class), rs.getLong("version"),
                         rs.getLong("draft_version"), Operation.valueOf(rs.getString("operation")),
                         rs.getObject("run_id", UUID.class), parse(rs.getString("draft"), Draft.class),
                         parse(rs.getString("report"), Report.class), rs.getString("file_name"),
-                        rs.getTimestamp("created_at").toInstant(), rs.getObject("actor_id", UUID.class))).list();
+                        rs.getTimestamp("created_at").toInstant(), rs.getObject("actor_id", UUID.class),
+                        decisions(rs.getString("stated_decisions")))).list();
     }
 
     private <T> T parse(String value, Class<T> type) {
@@ -134,7 +182,7 @@ public class CopyDesk {
                 .collect(Collectors.toMap(Event::draftVersion, e -> e));
         var draft = saved == 0 ? null : drafts.get(saved).draft();
         var savedReport = saved == 0 ? null : drafts.get(saved).report();
-        var current = draft == null ? null : rules.assess(basis, draft);
+        var current = draft == null ? null : rules.assess(basis, draft, drafts.get(saved).stated());
 
         // A report contains the rule version and the precise decisions actually used by each sentence.
         // It excludes lookup time and unrelated future changes to supply or approvals.
@@ -143,7 +191,12 @@ public class CopyDesk {
                 .map(Event::id).findFirst().orElse(null);
         boolean hasFiles = events.stream().anyMatch(e -> e.operation() == Operation.EXPORT);
         var readers = hasFiles ? readers(target, mapping) : Map.<UUID, List<UUID>>of();
-        boolean exportReady = confirmation != null && canExport(target, mapping);
+        boolean requiresReview = requiresReview(target, current);
+        UUID release = confirmation;
+        if (release == null && current != null && !current.blocked() && !requiresReview) {
+            release = drafts.get(saved).id();
+        }
+        boolean exportReady = release != null && canExport(target, mapping);
         var delivered = new ArrayList<Delivery>();
         var runs = new ArrayList<Run>();
         var arrived = events.stream().filter(e -> e.operation() == Operation.LATE)
@@ -152,8 +205,8 @@ public class CopyDesk {
             if (event.operation() == Operation.EXPORT) {
                 boolean available = exportReady && event.draftVersion() == saved && event.report().equals(current);
                 // Check the exported revision itself, even after a later correction to the working draft.
-                var checked = event.draftVersion() == saved ? current
-                        : rules.assess(basis, drafts.get(event.draftVersion()).draft());
+                var source = drafts.get(event.draftVersion());
+                var checked = event.draftVersion() == saved ? current : rules.assess(basis, source.draft(), source.stated());
                 var affected = checked.lines().stream().filter(line -> line.status().equals("BLOCK"))
                         .map(CopyRules.Line::field).toList();
                 delivered.add(new Delivery(event.id(), event.draftVersion(), event.name(), event.at(), available,
@@ -172,8 +225,9 @@ public class CopyDesk {
             runs.add(new Run(event.id(), status, active ? event.draft() : null, event.at()));
         }
         var state = new State(mapping, version, saved, draft, current, confirmation != null, exportReady,
-                List.copyOf(runs), List.copyOf(delivered), visible, savedReport);
-        return new View(state, confirmation);
+                List.copyOf(runs), List.copyOf(delivered), visible, savedReport, requiresReview,
+                canConfirm(target, mapping), rules.generationBlock(basis));
+        return new View(state, release);
     }
 
     private Map<UUID, List<UUID>> readers(ObjectKey target, String mapping) {
@@ -190,12 +244,24 @@ public class CopyDesk {
         return allowed.contains(target) && allowed.contains(catalog.scope(target, mapping, Action.READ));
     }
 
+    private boolean requiresReview(ObjectKey target, Report current) {
+        if (current != null && current.lines().stream().anyMatch(line -> line.status().equals("REVIEW"))) return true;
+        return jdbc.sql("select require_human from copy_policy where merchant_id = ?")
+                .param(target.merchantId()).query(Boolean.class).optional().orElse(true);
+    }
+
+    private boolean canConfirm(ObjectKey target, String mapping) {
+        return jdbc.sql("select exists(select 1 from copy_review_scope where " + TARGET + ")")
+                .params(key(target, mapping)).query(Boolean.class).single();
+    }
+
     private UUID authorize(ObjectKey target, Change input) {
-        var action = switch (input.operation()) {
-            case CONFIRM -> Action.REVIEW;
-            case EXPORT -> Action.EXPORT;
-            default -> Action.EDIT;
-        };
+        if (input.operation() == Operation.CONFIRM) {
+            var actor = access.require(target, Field.SUMMARY, Action.READ);
+            if (!canConfirm(target, input.mapping())) throw new AccessDeniedException("Unavailable");
+            return actor.subjectId();
+        }
+        var action = input.operation() == Operation.EXPORT ? Action.EXPORT : Action.EDIT;
         catalog.require(target, input.mapping(), action);
         if (input.operation() == Operation.GENERATE || input.operation() == Operation.TIMEOUT) {
             catalog.require(target, input.mapping(), Action.MODEL_INPUT);
@@ -206,9 +272,19 @@ public class CopyDesk {
 
     public State apply(ObjectKey target, Change input) {
         authorize(target, input);
-        revisions.lockForEdit(target);
+        if (input.operation() == Operation.CONFIRM || input.operation() == Operation.EXPORT) {
+            // Exclude edits to the evidence while reviewing. Serialize two reviewers of this listing
+            // without granting either one permission to edit the material or the draft.
+            revisions.lockForRead(target);
+            jdbc.sql("select pg_advisory_xact_lock(hashtextextended(?, 0))")
+                    .param(target + "/" + input.mapping()).query((rs, n) -> true).single();
+        } else {
+            revisions.lockForEdit(target);
+        }
         var actor = authorize(target, input);
-        var visible = listings(target);
+        boolean limited = input.operation() == Operation.CONFIRM
+                && !access.visible(target.workspace(), Field.ORIGINAL, Action.READ).contains(target);
+        var visible = listings(target, limited);
         requireListing(visible, input.mapping());
         var params = key(target, input.mapping());
         var signature = json.writeValueAsString(input);
@@ -223,8 +299,9 @@ public class CopyDesk {
         }
 
         var now = OffsetDateTime.now(ZoneOffset.UTC).truncatedTo(ChronoUnit.MICROS);
-        var basis = rules.basis(target, input.mapping(), now);
-        var view = view(target, input.mapping(), visible, basis);
+        var basis = limited ? null : rules.basis(target, input.mapping(), OffsetDateTime.now(clock));
+        var view = limited ? new View(review(target, input.mapping(), visible), null)
+                : view(target, input.mapping(), visible, basis);
         var state = view.state();
         if (input.version() != state.version()) throw new Conflict();
         long saved = state.draftVersion();
@@ -247,7 +324,7 @@ public class CopyDesk {
                     var candidate = run(state, input.runId(), "READY").draft();
                     if (!usesCandidate(draft, candidate)) throw new Conflict();
                 }
-                report = rules.assess(basis, draft);
+                report = rules.assess(basis, draft, input.specDecisionIds());
                 saved++;
             }
             case LATE -> run(state, input.runId(), "TIMEOUT");
@@ -256,7 +333,7 @@ public class CopyDesk {
                 report = state.report();
             }
             case EXPORT -> {
-                if (!state.confirmed()) throw new Conflict();
+                if (view.releaseBasis() == null) throw new Conflict();
                 if (!state.exportReady()) throw new AccessDeniedException("Unavailable");
                 report = state.report();
                 file = render(state, now);
@@ -266,20 +343,21 @@ public class CopyDesk {
         jdbc.sql("""
                 insert into copy_action (merchant_id, store_id, workspace, object_id, mapping, version, id,
                     actor_id, request_id, parameter_digest, operation, draft_version, run_id, draft, report,
-                    confirmation_id, file_name, file_body, created_at)
+                    release_basis_id, file_name, file_body, created_at, stated_decisions)
                 values (:merchant, :store, 'PRODUCT', :object, :mapping, :version, :id,
                     :actor, :request, sha256(convert_to(:signature, 'UTF8')), :op, :saved, :run,
-                    cast(:draft as jsonb), cast(:report as jsonb), :confirmation, :name, :body, :at)
+                    cast(:draft as jsonb), cast(:report as jsonb), :release, :name, :body, :at, cast(:stated as jsonb))
                 """).params(params).param("version", state.version() + 1).param("id", id)
                 .param("actor", actor).param("request", input.requestId()).param("signature", signature)
                 .param("op", input.operation().name()).param("saved", saved).param("run", input.runId())
                 .param("draft", draft == null ? null : json.writeValueAsString(draft))
                 .param("report", report == null ? null : json.writeValueAsString(report))
-                .param("confirmation", file == null ? null : view.confirmation())
+                .param("release", file == null ? null : view.releaseBasis())
+                .param("stated", input.specDecisionIds() == null ? null : json.writeValueAsString(input.specDecisionIds()))
                 .param("name", file == null ? null : file.name()).param("body", file == null ? null : file.body())
                 .param("at", now).update();
         if (report != null) references(params, id, report);
-        return view(target, input.mapping(), visible, basis).state();
+        return limited ? review(target, input.mapping(), visible) : view(target, input.mapping(), visible, basis).state();
     }
 
     private static Run run(State state, UUID id, String expected) {

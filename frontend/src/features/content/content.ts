@@ -55,6 +55,9 @@ export interface State {
   savedReport: Report | null
   staff?: Record<string, string>
   confirmed: boolean
+  requiresReview: boolean
+  canConfirm: boolean
+  generationBlock: string
   exportReady: boolean
   runs: Run[]
   deliveries: Delivery[]

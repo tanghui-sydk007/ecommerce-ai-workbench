@@ -1,6 +1,7 @@
 package io.github.aiops.workbench.advice;
 
 import java.math.BigDecimal;
+import java.util.List;
 import java.util.Locale;
 import java.util.regex.Pattern;
 
@@ -31,7 +32,15 @@ final class Measurements {
     private static final Pattern THICKNESS = Pattern.compile("厚|\\bthick(?:ness)?\\b");
     private static final Pattern RANGE = Pattern.compile("([\\[(])([0-9.]+),([0-9.]+)([\\])])");
 
-    record Input(BigDecimal value, String missing) {
+    private static final String MEASURE = NUMBER + "\\h*" + LENGTH;
+    private static final Pattern ALTERNATIVES = Pattern.compile(
+            "(?<first>" + MEASURE + ")\\h*(?:or|或(?:者)?|か)\\h*(?<second>" + MEASURE + ")");
+
+    record Input(BigDecimal value, String missing, String convertedFrom) {
+        Input(BigDecimal value, String missing) {
+            this(value, missing, "");
+        }
+
         String display() {
             return value.stripTrailingZeros().toPlainString();
         }
@@ -39,12 +48,32 @@ final class Measurements {
 
     private Measurements() {}
 
-    static Input read(String text, boolean boxes) {
+    static List<Input> alternatives(String text) {
+        var s = normalize(text);
+        if (UNCERTAIN.matcher(s).find() || OTHER_DIMENSION.matcher(s).find()) return List.of();
+        var pair = ALTERNATIVES.matcher(s);
+        if (!pair.find()) return List.of();
+        var prefix = s.substring(0, pair.start()).stripTrailing();
+        var rest = prefix + " " + s.substring(pair.end());
+        if (NUMBER.matcher(rest).find() || LENGTH.matcher(rest).find() || prefix.matches("(?s).*[+./,\\-]")) {
+            return List.of();
+        }
+        var a = read(pair.group("first"), false);
+        var b = read(pair.group("second"), false);
+        if (a.value() == null || b.value() == null || a.value().compareTo(b.value()) == 0) return List.of();
+        return List.of(a, b);
+    }
+
+    private static String normalize(String text) {
         String s = text.toLowerCase(Locale.ROOT).replace('．', '.').replace('ｍ', 'm').replace('ｃ', 'c')
                 .replace('，', ',').replace('−', '-');
         for (char c = '０'; c <= '９'; c++) s = s.replace(c, (char) ('0' + c - '０'));
+        return s.strip();
+    }
+
+    static Input read(String text, boolean boxes) {
+        var s = normalize(text);
         if (UNCERTAIN.matcher(s).find()) return new Input(null, boxes ? "boxes" : "exact");
-        s = s.strip();
         if (boxes) {
             var count = BOXES.matcher(s);
             if (!count.matches()) return new Input(null, "boxes");
@@ -75,7 +104,7 @@ final class Measurements {
         boolean simple = prefix.isEmpty() && s.substring(unit.end()).strip().matches("[?？。.!]*");
         if (unit.find() || !simple && !THICKNESS.matcher(s).find()) return new Input(null, "exact");
         boolean cm = name.startsWith("c") || name.equals("厘米") || name.startsWith("センチ") || name.equals("㎝");
-        return new Input(cm ? value.movePointRight(1) : value, "");
+        return cm ? new Input(value.movePointRight(1), "", value.toPlainString() + " cm = ") : new Input(value, "");
     }
 
     static Conclusion compare(BigDecimal mm, Part part, String approved) {

@@ -3,6 +3,8 @@ package io.github.aiops.workbench.security;
 import java.util.List;
 import java.util.UUID;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.authentication.AuthenticationTrustResolverImpl;
@@ -12,12 +14,14 @@ import org.springframework.transaction.annotation.Transactional;
 
 /** Call inside the business transaction, before reading any protected rows. */
 public class AccessControl {
+    private static final Logger AUDIT = LoggerFactory.getLogger(AccessControl.class);
+
     /** Supplied by a trusted authentication provider after verifying membership. */
     public record Identity(UUID merchantId, UUID subjectId) {}
 
     public enum Workspace { PRODUCT, CASE }
     public enum Field { SUMMARY, ORIGINAL, ATTACHMENT }
-    public enum Action { READ, MODEL_INPUT, EXPORT, EDIT, REVIEW }
+    public enum Action { READ, MODEL_INPUT, EXPORT, EDIT, REVIEW, READ_PUBLIC }
 
     private final JdbcClient jdbc;
     private final AuthenticationTrustResolverImpl trust = new AuthenticationTrustResolverImpl();
@@ -84,6 +88,11 @@ public class AccessControl {
                 """).params(user.merchantId(), user.subjectId(), key.storeId(), key.workspace().name(), key.objectId(),
                         field.name(), action.name())
                 .query(Boolean.class).single()) {
+            // No business data, credentials or foreign tenant IDs. The denied transaction rolls back.
+            if (action == Action.REVIEW) {
+                AUDIT.warn("review_denied merchant={} subject={} store={} object={} field={}",
+                        user.merchantId(), user.subjectId(), key.storeId(), key.objectId(), field);
+            }
             throw denied();
         }
     }

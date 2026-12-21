@@ -8,10 +8,15 @@ import java.util.UUID;
 
 import io.github.aiops.workbench.evidence.Revisions;
 import io.github.aiops.workbench.facts.FactReviews.Decision;
+import io.github.aiops.workbench.facts.FactReviews.Part;
 import io.github.aiops.workbench.facts.FactReviews.Purpose;
+import io.github.aiops.workbench.security.AccessControl;
 import io.github.aiops.workbench.security.AccessControl.Action;
+import io.github.aiops.workbench.security.AccessControl.Field;
 import io.github.aiops.workbench.security.AccessControl.ObjectKey;
+import io.github.aiops.workbench.security.AccessControl.Workspace;
 import org.springframework.context.annotation.Lazy;
+import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -37,16 +42,48 @@ public class FactQuery {
                          long supplyVersion, List<String> lots, List<Decision> decisions, String pending,
                          FactSupply.Window window, UUID proofId) {}
 
+    /** The same limited value is sufficient to evaluate staff and restricted previews. */
+    public record Value(Part part, String value, String unit, String level) {
+        public static Value from(Decision decision) {
+            return new Value(decision.part(), decision.value(), decision.unit(), decision.level());
+        }
+    }
+    public record PublicFacts(String sku, boolean supplied, List<Value> values) {}
+
     private final Catalog catalog;
     private final Revisions revisions;
     private final FactReviews reviews;
     private final FactSupply supply;
+    private final AccessControl access;
+    private final JdbcClient jdbc;
 
-    FactQuery(Catalog catalog, Revisions revisions, FactReviews reviews, FactSupply supply) {
+    FactQuery(Catalog catalog, Revisions revisions, FactReviews reviews, FactSupply supply,
+              AccessControl access, JdbcClient jdbc) {
         this.catalog = catalog;
         this.revisions = revisions;
         this.reviews = reviews;
         this.supply = supply;
+        this.access = access;
+        this.jdbc = jdbc;
+    }
+
+    /** Current ANSWER approvals only. No historical lookup, lot selection, employee credentials or raw rows. */
+    public PublicFacts currentPublic(ObjectKey target, String mapping) {
+        if (target.workspace() != Workspace.PRODUCT) throw new AccessDeniedException("Access denied");
+        access.require(target, Field.SUMMARY, Action.READ_PUBLIC);
+        record Term(String sku, boolean supplied, Value field) {}
+        var terms = jdbc.sql("""
+                select sku, supplied, part, approved_value, unit, level
+                from public_answer
+                where merchant_id = ? and store_id = ? and workspace = 'PRODUCT' and object_id = ? and mapping = ?
+                """).params(target.merchantId(), target.storeId(), target.objectId(), mapping)
+                .query((rs, n) -> new Term(rs.getString("sku"), rs.getBoolean("supplied"),
+                        rs.getString("part") == null ? null : new Value(Part.valueOf(rs.getString("part")),
+                                rs.getString("approved_value"), rs.getString("unit"), rs.getString("level")))).list();
+        if (terms.isEmpty()) throw new AccessDeniedException("Access denied");
+        var values = terms.stream().anyMatch(t -> t.field() == null) ? List.<Value>of()
+                : terms.stream().map(Term::field).distinct().toList();
+        return new PublicFacts(terms.getFirst().sku(), terms.getFirst().supplied(), values);
     }
 
     public Result resolve(ObjectKey target, Query query) {

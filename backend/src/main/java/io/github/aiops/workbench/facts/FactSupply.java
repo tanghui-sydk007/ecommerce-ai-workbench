@@ -108,7 +108,7 @@ public class FactSupply {
 
     public State update(ObjectKey target, Change change) {
         catalog.require(target, change.mapping(), Action.REVIEW);
-        if (revisions.lockForEdit(target) == 0) throw new Conflict();
+        if (revisions.lockForReview(target) == 0) throw new Conflict();
         var listing = catalog.require(target, change.mapping(), Action.REVIEW);
         if (listing.market().equals("HISTORY")) throw new IllegalArgumentException("历史参考不能设置现售供货。");
         var actor = access.require(target, Field.SUMMARY, Action.REVIEW).subjectId();

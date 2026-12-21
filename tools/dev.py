@@ -61,6 +61,12 @@ def copy_sources(src, dest):
                 or item.match("eslint.config.*") or item.match("tsconfig*.json") or item.match("vite.config.*")
             ):
                 shutil.copy2(item, out / item.name)
+    # Integration tests read the synthetic inputs next to backend/, never from the packaged classpath.
+    pack = "AI运营工作台-验收样例.zip"
+    with ZipFile(src / pack) as original, ZipFile(dest / pack, "w") as inputs:
+        for name in original.namelist():
+            if name.startswith("inputs/"):
+                inputs.writestr(name, original.read(name))
 
 
 def build(root, env, db=None):

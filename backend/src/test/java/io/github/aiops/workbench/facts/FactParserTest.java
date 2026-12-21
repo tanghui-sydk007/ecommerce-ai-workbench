@@ -6,7 +6,6 @@ import io.github.aiops.workbench.facts.FactParser.Format;
 import io.github.aiops.workbench.facts.FactParser.Parsed;
 import org.junit.jupiter.api.Test;
 
-import static io.github.aiops.workbench.facts.FactParser.parse;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -14,6 +13,14 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class FactParserTest {
+    private static List<Parsed> parse(Format format, String content) {
+        return FactParser.parse(format, content, List.of(
+                new Catalog.Listing("L-US", "CABLE-01", "B", "US"),
+                new Catalog.Listing("L-JP", "CABLE-01", "B", "JP"),
+                new Catalog.Listing("H-A", "CABLE-01", "A", "HISTORY"),
+                new Catalog.Listing("L-BOX", "REFILL-01", "盒装", "US")));
+    }
+
     private static final String HEADER = "record,sku,variant,lot,attribute,value,unit,level,qualifiers\n";
 
     @Test
