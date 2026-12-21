@@ -34,6 +34,7 @@ export interface Ticket extends Task {
   revision: number
   evidenceRevision: number
   canClaim: boolean
+  canReadMaterials: boolean
   recipient: Operator | null
   history: Assignment[]
   generation: {

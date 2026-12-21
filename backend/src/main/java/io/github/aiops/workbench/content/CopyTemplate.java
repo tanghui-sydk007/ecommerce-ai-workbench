@@ -68,6 +68,9 @@ enum CopyTemplate {
             return new Line("condition", "PASS", "没有安装或厚度声明。", List.of());
         }
         var phrase = normalize(draft.condition());
+        if (phrase.contains("必ず") || phrase.contains("絶対") || phrase.contains("guarantee")) {
+            return new Line("condition", "BLOCK", "没有依据保证一定能够安装，请删除绝对承诺并保留三项核对提醒。", List.of());
+        }
         if (conditions.stream().map(CopyTemplate::normalize).anyMatch(phrase::equals)) {
             return new Line("condition", "PASS", "已提醒核对桌沿、底部结构和安装空间。", List.of());
         }
@@ -139,19 +142,29 @@ enum CopyTemplate {
         }
     }
 
-    boolean matchesRange(String text, Range expected) {
+    Line spec(String text, Range expected, List<Reference> refs) {
         var match = MEASUREMENT.matcher(normalize(text));
-        if (!match.find()) return false;
+        if (!match.find()) return new Line("spec", "BLOCK", "请核对厚度范围和单位。", refs);
         var firstUnit = match.group(2) == null ? match.group(4) : match.group(2);
         var stated = new Range(Range.mm(match.group(1), firstUnit), Range.mm(match.group(3), match.group(4)));
-        if (!expected.equals(stated)) return false;
+        if (!expected.equals(stated)) {
+            String difference = mismatch("下限", stated.min(), expected.min()) + mismatch("上限", stated.max(), expected.max());
+            return new Line("spec", "BLOCK", difference, refs);
+        }
         // Check the entire sentence after substituting exactly one checked measurement.
         var frame = match.replaceFirst("#");
-        return this == EN
+        boolean accepted = this == EN
                 ? Set.of("for desks # thick", "fits desk thicknesses of #", "compatible desk thickness: #",
                         "suitable for desks # thick", "desk thickness: #").contains(frame)
-                : Set.of("対応する天板の厚さは#です", "天板厚#に対応", "天板の厚さ#に対応",
+                : Set.of("対応する天板の厚さは#です", "天板厚#に対応", "天板厚#対応", "天板の厚さ#に対応",
                         "対応天板厚:#", "対応天板厚: #").contains(frame);
+        return accepted ? new Line("spec", "PASS", "厚度范围和单位与现售批次一致。", refs)
+                : new Line("spec", "BLOCK", "请核对上下限、单位和写法，不可保证安装效果。", refs);
+    }
+
+    private static String mismatch(String label, BigDecimal actual, BigDecimal approved) {
+        return actual.equals(approved) ? "" : label + "换算为 " + actual.toPlainString()
+                + " mm，批准值为 " + approved.toPlainString() + " mm。";
     }
 
     private static String normalize(String text) {

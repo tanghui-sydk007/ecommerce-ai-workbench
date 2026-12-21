@@ -33,9 +33,9 @@ python3 -m http.server 3000 --bind 127.0.0.1 --directory prototype
 | --- | --- |
 | 已做 | 四个入口、健康检查、[服务端权限](#access)、[来源与修订](#revisions)、[待办交接和固定响应任务](#demo)、[资料导入与核对](./docs/商品与内容.md)。协作演示使用独立 PostgreSQL 和 Redis。[模块边界](./docs/技术架构与选型.md#modules)已加入构建检查。 |
 | 商品路径 | [按店铺审定与登记供货](./docs/商品与内容.md#review)，[英日稿件逐句核对、反查和交付](./docs/商品与内容.md#copies)，[员工试问](./docs/商品与内容.md#questions)。仅使用合成资料、本地固定句式与规则。 |
-| 验收进度 | [R1A 首轮记录](./docs/商品路径验收.md)覆盖 46 项的证据与缺口，5 项通过，7 项受阻，34 项未完整执行。生产身份源、正式模型、真实渠道和商家效果未验证。 |
-| 下一步 | 继续 [#13](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/13)。按[分工与交接](#coordination)先验证日店跨零点换批和同店混发，核对客服答复与实际下载。 |
-| 以后再做 | 先补齐商品路径的完整验收，再做问题交接与重开。数字人、真实渠道和其他扩展按[阶段计划](./AI运营工作台-PRD.md#acceptance)另行决定。 |
+| 验收进度 | [R1A 本地软件验收](./docs/商品路径验收.md) 46 项全部通过，覆盖两商家、理线架和耗材、英日两站。已复查跨零点换批、同店混发、换人重启、撤权和文件回读。生产身份源、真实模型质量、渠道结果与商家效果未验证。 |
+| 下一步 | 进入 [R1B](./AI运营工作台-PRD.md#acceptance)。可按[分工与交接](#coordination)并行推进 [#14 区分提交回执和页面现状](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/14) 与 [#15 多次来信和客服交接](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/15)。两条路径都保留来源、版本和时间。 |
+| 后续核验 | R1B 复验 R1A。模型质量使用另外的留出样本。真实渠道和商家效果分别取证，数字人等扩展按阶段计划另行决定。 |
 
 <a id="coordination"></a>
 
@@ -70,6 +70,8 @@ python3 -m http.server 3000 --bind 127.0.0.1 --directory prototype
 默认 `dev`、`run` 和普通 JAR 关闭协作接口。仅本机 `demo` 在回环地址启用[临时账号](./backend/src/main/java/io/github/aiops/workbench/demo/DemoAccounts.java)和[独立授权迁移](./backend/src/main/resources/demo/V1000__local_accounts.sql)。口令对应服务端确定的商家和用户。链接、预览身份和请求参数不能授予权限。`demo` 不接受外部库。
 
 另开一次空白演示，按[换批操作步骤](./docs/商品与内容.md#review)从 US-103 进入「商品资料核对」。先登记旧批供货并交付两份稿，再切换美店供货。按[专项脚本](./validation/products.py)复跑时，用最新合包执行 `python3 -I -B -X utf8 validation/products.py --bulk`。浏览器准备方法同下方共用骨架验收。
+
+复跑 [R1A 逐项验收](./docs/商品路径验收.md)时，运行 `python3 -I -B -X utf8 validation/r1a.py`。它会在临时目录独立构建和验证，使用同一成品重启、换人和撤权，在 `.local/validation/r1a-*/results.json` 留下逐项结果。已有系统 Chromium 可加 `--chromium /usr/bin/chromium`。下方离线检查只核对样例与检查入口，不计入实测通过数。
 
 [待办](./backend/src/main/java/io/github/aiops/workbench/assignment/Assignments.java)按原对象保留唯一位置和交接历史。认领与变更按当前授权、预期修订和请求号核对。失去办理权后，同事可重新认领。[共用执行器](./backend/src/main/java/io/github/aiops/workbench/generation/Generations.java)只在当前处理人发起时运行两种[固定响应](./backend/src/main/java/io/github/aiops/workbench/generation/FixedCapability.java)。Redis 负责限流，PostgreSQL 保存任务、尝试、预算和人工版本。每个商家每天按 UTC 分配 100 个模拟单位。结果未知先保留额度，核对回执前不能重发。候选和手工稿分开保存，迟到结果仅供对比。
 
@@ -108,7 +110,7 @@ python -I -B -X utf8 validation/collaboration.py
 
 执行 `python3 -I -B -X utf8 tools/dev.py verify`。[RevisionsIT](./backend/src/test/java/io/github/aiops/workbench/RevisionsIT.java) 用 PostgreSQL 验证跨工作区引用、并发修改、撤权、撤回和重建应用上下文后换人回读。查找 `Revision history P95`，预热 10 次后测 30 次双修订历史查询。计时含服务和数据库，不含浏览器、网络登录及模型。基线 `33dd26e` 尚无该服务。
 
-### 第一个业务版本做到哪里停
+### 第一个业务版本的演示路径
 
 用一款理线架、英日两份稿件和一笔有旧批证明的订单。导入有冲突的资料。先用固定样例模拟 AI 提取和生成，走完审核、出稿、试问和本地导出。然后让美国站切换供货，检查以下结果。
 
@@ -117,7 +119,7 @@ python -I -B -X utf8 validation/collaboration.py
 3. **日本站和旧批订单**不随美国站切换。日文人工稿原样保留。证实买到 B 款旧批时仍按 35 mm 判断，仅确认厚度。缺少批次证明且答案会变时先追问。
 4. **换人接手后**，另一位有权限的同事在新会话中能从共享记录查到依据、审核人、被拦原因和导出版本。
 
-能演示以上结果就收尾。这只覆盖 [R1A](./AI运营工作台-PRD.md#acceptance) 的一部分，真实模型质量另评。这个版本不连接真实店铺，不发消息，不改订单。
+这段演示只覆盖 [R1A](./AI运营工作台-PRD.md#acceptance) 的一部分。完整范围与实测结果见[商品路径验收](./docs/商品路径验收.md)。真实模型质量另评。这个版本不连接真实店铺，不发消息，不改订单。
 
 <a id="run"></a>
 

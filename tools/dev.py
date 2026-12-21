@@ -61,6 +61,12 @@ def copy_sources(src, dest):
                 or item.match("eslint.config.*") or item.match("tsconfig*.json") or item.match("vite.config.*")
             ):
                 shutil.copy2(item, out / item.name)
+    # Integration tests read the synthetic inputs next to backend/, never from the packaged classpath.
+    pack = "AI运营工作台-验收样例.zip"
+    with ZipFile(src / pack) as original, ZipFile(dest / pack, "w") as inputs:
+        for name in original.namelist():
+            if name.startswith("inputs/"):
+                inputs.writestr(name, original.read(name))
 
 
 def build(root, env, db=None):
@@ -154,6 +160,17 @@ def develop(env, runtime, classpath, web):
             wait_for_exit(("前端", ui), ("Java 服务", api))
 
 
+def verify(root, env, *, external=False):
+    """Build into a fresh directory, leaving this exact JAR and its test reports for the caller."""
+    with services.connection(env, verify=True, external=external) as db:
+        copy_sources(ROOT, root)
+        jar = build(root, env, db)
+        smoke.verify(jar, toolchain.java(env), env | db)
+        if not external:
+            demo.verify(jar, toolchain.java(env), env | db)
+    return jar
+
+
 def main(argv=None):
     args = parse_args(argv)
     if args.command == "stop":
@@ -173,14 +190,8 @@ def main(argv=None):
     skip = args.command in ("run", "demo") and args.skip_build
     toolchain.check(env, docker=not args.external, runtime_only=skip)
     if args.command == "verify":
-        with services.connection(env, verify=True, external=args.external) as db:
-            with tempfile.TemporaryDirectory(prefix="workbench-verify-") as tmp:
-                root = Path(tmp)
-                copy_sources(ROOT, root)
-                jar = build(root, env, db)
-                smoke.verify(jar, toolchain.java(env), env | db)
-                if not args.external:
-                    demo.verify(jar, toolchain.java(env), env | db)
+        with tempfile.TemporaryDirectory(prefix="workbench-verify-") as tmp:
+            verify(Path(tmp), env, external=args.external)
         print("独立构建、集成测试和成品验收通过，验证目录已清理")
         return
 

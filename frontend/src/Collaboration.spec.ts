@@ -55,7 +55,7 @@ beforeEach(() => {
   })
   task = {
     ...visibleTasks('op', 'us')[0]!, owner: 'op', revision: 2, evidenceRevision: 3,
-    canClaim: false, recipient: 'cs', due: '01月02日 08:00',
+    canClaim: false, canReadMaterials: true, recipient: 'cs', due: '01月02日 08:00',
     history: [{ revision: 2, actor: 'op', owner: 'op', operation: 'CLAIM', reason: 'HANDOFF', at }],
     generation: { version: 0, draft: '', adoptedRunId: null, runs: [] },
   }
@@ -114,12 +114,41 @@ it('转交必须确认，重复点击只提交一次，接手前只读且不提�
   expect(find('textarea')).toBeNull()
 })
 
+it('文案复核人只看到获权入口，从审定旧链接返回事项后仍能进入稿件', async () => {
+  task = { ...task, owner: 'cs', canReadMaterials: false }
+  history.replaceState(null, '', '/?demo=1#/goods/US-103?panel=review')
+  await login()
+  expect(api).toHaveBeenCalledTimes(1)
+  expect(find('.imports-link')).toBeNull()
+  const links = document.querySelectorAll<HTMLAnchorElement>('.product-links a')
+  expect(links).toHaveLength(1)
+  const toContent = links[0]!.hash
+  expect(toContent).toContain('panel=content')
+  api.mockResolvedValueOnce(response()).mockResolvedValueOnce(Response.json({
+    mapping: 'L-JP', version: 1, draftVersion: 1, runs: [], deliveries: [], confirmed: false,
+    requiresReview: true, canConfirm: true, generationBlock: '当前身份仅可复核本站稿件。',
+    draft: { title: '日本語', feature: '', spec: '', condition: '' },
+    listings: [{ mapping: 'L-JP', sku: 'CABLE-01', variant: 'B' }],
+    report: { ruleVersion: 'test', blocked: false, lines: [] },
+  }))
+  history.replaceState(null, '', toContent)
+  window.dispatchEvent(new HashChangeEvent('hashchange'))
+  await settle()
+  expect(button('复核此版')).toBeDefined()
+  expect(find('.content-desk a[href*="panel=review"]')).toBeNull()
+  expect(button('保存并校验')).toBeUndefined()
+  expect(api.mock.calls.map(([path]) => path)).toEqual([
+    '/api/demo/desk', '/api/demo/desk', '/api/demo/tasks/US-103/copies',
+  ])
+})
+
 it.each([403, 409])('文件返回 %i 后只重查稿件，保留获权店铺未保存内容，读取也被拒时清空', async status => {
   const report = { ruleVersion: 'test', blocked: false, lines: [] }
   const file = { id: 'test-file', draftVersion: 1, name: 'JP.txt', at, actorId: 'author',
     affectedFields: [], readers: [], report }
   const page = (mapping: string, available = false) => Response.json({
     mapping, version: 3, draftVersion: 1, runs: [], report, savedReport: report, confirmed: true, exportReady: available,
+    requiresReview: true, canConfirm: true, generationBlock: '',
     listings: ['L-US', 'L-JP'].map(mapping => ({ mapping, sku: 'CABLE-01', variant: 'B' })),
     draft: { title: mapping + ' 已保存', feature: '', spec: '', condition: '' },
     deliveries: mapping === 'L-JP' ? [{ ...file, available }] : [],

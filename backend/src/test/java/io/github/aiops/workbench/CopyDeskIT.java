@@ -77,6 +77,11 @@ class CopyDeskIT {
         new TransactionTemplate(new JdbcTransactionManager(source)).executeWithoutResult(tx -> {
             var admin = JdbcClient.create(source);
             ProductFixture.provision(admin, editor, target);
+            admin.sql("""
+                    insert into copy_review_grant
+                    select merchant_id,store_id,workspace,object_id,mapping,? from product_listing
+                    where mapping in ('L-US','L-JP')
+                    """).param(editor.subjectId()).update();
             ProductFixture.provision(admin, reviewer, target);
         });
         login(editor);

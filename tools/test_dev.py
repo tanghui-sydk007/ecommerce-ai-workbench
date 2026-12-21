@@ -4,6 +4,7 @@ import unittest
 from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import Mock, patch
+from zipfile import ZipFile
 
 import dev
 
@@ -67,7 +68,15 @@ class LauncherTest(unittest.TestCase):
             for name in inputs + excluded:
                 (src / name).parent.mkdir(exist_ok=True, parents=True)
                 (src / name).write_text("original", encoding="utf-8")
+            pack = "AI运营工作台-验收样例.zip"
+            with ZipFile(src / pack, "w") as z:
+                z.writestr("inputs/context.json", "{}")
+                z.writestr("judging/expected.json", "private")
+                z.writestr("review/scorecard.json", "private")
             dev.copy_sources(src, dest)
+            with ZipFile(dest / pack) as copied:
+                self.assertEqual(["inputs/context.json"], copied.namelist())
+                self.assertEqual(b"{}", copied.read("inputs/context.json"))
             self.assertTrue(all((dest / name).is_file() for name in inputs))
             self.assertFalse(any((dest / name).exists() for name in excluded))
             (dest / inputs[0]).write_text("changed", encoding="utf-8")

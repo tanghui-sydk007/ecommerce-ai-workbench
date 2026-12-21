@@ -115,6 +115,13 @@ public class Revisions {
         return lockExisting(target);
     }
 
+    /** Reviewing approved uses serializes with imports but never grants the right to edit a source. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public long lockForReview(ObjectKey target) {
+        access.require(target, Field.SUMMARY, Action.REVIEW);
+        return lockExisting(target);
+    }
+
     private long lockExisting(ObjectKey target) {
         return jdbc.sql("select revision from object_revision where " + TARGET + " for update")
                 .params(key(target)).query(Long.class).optional().orElse(0L);

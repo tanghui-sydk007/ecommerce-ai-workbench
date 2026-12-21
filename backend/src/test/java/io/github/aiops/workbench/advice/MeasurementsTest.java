@@ -37,6 +37,20 @@ class MeasurementsTest {
     }
 
     @Test
+    void onlySuggestsTwoDistinctExplicitCandidateThicknesses() {
+        for (var text : List.of("My desktop may be 3 cm or 40 mm thick. Will this work?",
+                "桌板厚 30 毫米或者 4 厘米", "天板の厚みは３ｃｍか４ｃｍですか？")) {
+            assertNull(Measurements.read(text, false).value());
+            assertEquals(List.of("30", "40"),
+                    Measurements.alternatives(text).stream().map(Measurements.Input::display).toList());
+        }
+        for (var text : List.of("3 cm or 30 mm", "3 or 4 cm", "3 cm or 4 cm or 5 cm",
+                "3 cm or 4 cm wide", "not 3 cm or 4 cm", "3 cm or 4 cm/inch", "-3 cm or 4 cm", ".3 cm or 4 cm")) {
+            assertEquals(List.of(), Measurements.alternatives(text), text);
+        }
+    }
+
+    @Test
     void boxCountsNeverUseTheNumberOfIndividualItems() {
         for (var question : List.of("两盒", "2 盒", "two boxes", "2 boxes", "2箱", "买两盒一共多少枚？",
                 "2箱で合計何枚ですか？", "I bought two boxes. How many pieces?")) {

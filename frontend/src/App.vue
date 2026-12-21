@@ -62,8 +62,9 @@ const ticket = computed(() => desk.value?.tasks.find(t => t === current.value))
 const product = computed(() => ticket.value?.workspace === 'goods' ? ticket.value : undefined)
 const productKey = computed(() => [desk.value?.merchant, member.value, product.value?.id,
   product.value?.owner, product.value?.revision, route.value.mapping, route.value.history].join('-'))
-const reviewLink = computed(() => product.value && recordLink(product.value, route.value) + '&panel=review')
-const importsLink = computed(() => product.value && recordLink(product.value, route.value) + '&panel=imports')
+const materials = computed(() => product.value?.canReadMaterials ? product.value : undefined)
+const reviewLink = computed(() => materials.value && recordLink(materials.value, route.value) + '&panel=review')
+const importsLink = computed(() => materials.value && recordLink(materials.value, route.value) + '&panel=imports')
 
 async function review(mapping?: string, change?: Change) {
   if (!product.value) return
@@ -221,8 +222,8 @@ onUnmounted(() => {
       <p>{{ desk ? '请联系管理员补充授权。' : '请联系管理员授权，或切换演示身份。' }}</p><a href="#/settings">查看管理设置</a>
     </main>
 
-    <ContentDesk v-else-if="desk && product && reviewLink && route.panel === 'content'"
-                 :key="productKey" :task="product" :editable="product.owner === desk.actor" :busy="busy"
+    <ContentDesk v-else-if="desk && product && route.panel === 'content'"
+                 :key="productKey" :task="product" :editable="product.canReadMaterials && product.owner === desk.actor" :busy="busy"
                  :return-url="recordLink(product, route)" :review-url="reviewLink"
                  :load="loadCopies" :download="download" />
 
@@ -280,11 +281,11 @@ onUnmounted(() => {
       <TaskDetail v-if="current" :key="[member, market, current.id, ticket?.evidenceRevision].join('-')" :task="current"
                   :shared="shared" :recheck="shared ? reload : undefined"
                   :return-url="listLink(page, route.mine)" :origin="heading" :explicit="!!route.target">
-        <div v-if="product && importsLink && reviewLink" class="product-links" aria-label="商品操作">
-          <a :href="importsLink"><Document />商品资料核对<ArrowRight /></a>
-          <a :href="reviewLink"><Tickets />审定与供货<ArrowRight /></a>
+        <div v-if="product" class="product-links" aria-label="商品操作">
+          <a v-if="importsLink" :href="importsLink"><Document />商品资料核对<ArrowRight /></a>
+          <a v-if="reviewLink" :href="reviewLink"><Tickets />审定与供货<ArrowRight /></a>
           <a :href="recordLink(product, route) + '&panel=content'"><EditPen />多语言稿件<ArrowRight /></a>
-          <a :href="recordLink(product, route) + '&panel=advice'"><ChatLineRound />员工试问<ArrowRight /></a>
+          <a v-if="product.canReadMaterials" :href="recordLink(product, route) + '&panel=advice'"><ChatLineRound />员工试问<ArrowRight /></a>
         </div>
         <TaskCollaboration v-if="ticket && desk" :ticket="ticket" :actor="desk.actor" :busy="busy"
                        @submit="submit(ticket, $event)" />

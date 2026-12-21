@@ -34,6 +34,31 @@ public class FactReviews {
     public enum Part { FULL, MAX }
     public enum Purpose { CONTENT, ANSWER, INTERNAL }
 
+    /** Resolve two competing sources together, using the same expected revision for each named shop. */
+    public record Resolution(UUID requestId, long version, long importVersion, UUID acceptedId, UUID rejectedId,
+                             List<String> mappings, String lot, Part part, List<Purpose> purposes, OffsetDateTime from,
+                             OffsetDateTime until, String reason, String condition) {
+        public Resolution {
+            if (acceptedId == null || rejectedId == null || acceptedId.equals(rejectedId)
+                    || mappings == null || mappings.isEmpty() || mappings.stream().distinct().count() != mappings.size()
+                    || mappings.stream().anyMatch(m -> m == null || m.isBlank() || m.length() > 100)
+                    || condition == null || condition.isBlank() || condition.strip().length() > 500
+                    || condition.indexOf('\0') >= 0) throw new IllegalArgumentException("请核对冲突来源、店铺和适用条件。");
+            mappings = List.copyOf(mappings);
+            condition = condition.strip();
+        }
+
+        Change approval(String mapping) {
+            return new Change(requestId, version, importVersion, acceptedId, mapping, lot, ActionType.APPROVE, part,
+                    purposes, from, until, reason, null);
+        }
+
+        String signature() {
+            return "resolve/" + rejectedId + "/" + mappings.stream().sorted().map(m -> m.length() + ":" + m)
+                    .collect(Collectors.joining()) + "/" + condition.length() + ":" + condition;
+        }
+    }
+
     public record Change(UUID requestId, long version, long importVersion, UUID rowId, String mapping, String lot,
                          ActionType action, Part part, List<Purpose> purposes, OffsetDateTime from,
                          OffsetDateTime until, String reason, UUID predecessorId) {
@@ -92,11 +117,21 @@ public class FactReviews {
                            long evidenceRevision, String mapping, String lot, String attribute, Part part, String value,
                            String unit, String level, ActionType action, List<Purpose> purposes, OffsetDateTime from,
                            OffsetDateTime until, String reason, UUID predecessorId, List<Grant> grants,
-                           UUID authorityId, boolean selfReview) {
+                           UUID authorityId, boolean selfReview, UUID rejectedId, String condition) {
+        public Decision(UUID id, long version, UUID actorId, Instant at, UUID rowId, long sourceVersion,
+                        long evidenceRevision, String mapping, String lot, String attribute, Part part, String value,
+                        String unit, String level, ActionType action, List<Purpose> purposes, OffsetDateTime from,
+                        OffsetDateTime until, String reason, UUID predecessorId, List<Grant> grants,
+                        UUID authorityId, boolean selfReview) {
+            this(id, version, actorId, at, rowId, sourceVersion, evidenceRevision, mapping, lot, attribute, part,
+                    value, unit, level, action, purposes, from, until, reason, predecessorId, grants,
+                    authorityId, selfReview, null, "");
+        }
+
         Decision scoped(Grant grant) {
             return new Decision(id, version, actorId, at, rowId, sourceVersion, evidenceRevision, mapping, lot,
                     attribute, part, value, unit, level, action, List.of(grant.purpose()), grant.from(), grant.until(),
-                    reason, predecessorId, List.of(grant), authorityId, selfReview);
+                    reason, predecessorId, List.of(grant), authorityId, selfReview, rejectedId, condition);
         }
     }
 
@@ -104,7 +139,15 @@ public class FactReviews {
 
     public static class Conflict extends RuntimeException {
         Conflict() {
-            super("Review or evidence changed");
+            this("STALE_REVISION");
+        }
+
+        private Conflict(String code) {
+            super(code);
+        }
+
+        public String code() {
+            return getMessage();
         }
     }
 
@@ -171,15 +214,9 @@ public class FactReviews {
         var history = jdbc.sql("""
                 select d.*, lower(d.valid_during) as start_at, upper(d.valid_during) as end_at,
                     d.authority_id is null or exists (
-                        select 1 from review_authority a
-                        where (a.merchant_id,a.store_id,a.workspace,a.object_id,a.mapping,a.id) =
-                              (d.merchant_id,d.store_id,d.workspace,d.object_id,d.mapping,d.authority_id)
-                          and a.revoked_at is null and a.trusted_during @> clock_timestamp()
-                          and (a.row_id,a.source_version,a.lot,a.part,a.purposes) =
-                              (d.row_id,d.source_version,d.lot,d.part,d.purposes)
-                          and a.valid_during @> d.valid_during
-                          and ((a.kind = 'UPSTREAM' and not d.self_review)
-                            or (a.kind = 'SELF' and d.self_review and a.subject_id = d.actor_id))
+                        select 1 from staff_trust t
+                        where (t.merchant_id,t.store_id,t.workspace,t.object_id,t.mapping,t.id) =
+                              (d.merchant_id,d.store_id,d.workspace,d.object_id,d.mapping,d.id)
                     ) as trusted
                 from fact_decision d where
                 """ + TARGET + " order by version desc").params(key).query((rs, n) -> {
@@ -193,7 +230,8 @@ public class FactReviews {
                             purposes, instant(rs, "start"), instant(rs, "end"), rs.getString("reason"),
                             rs.getObject("predecessor_id", UUID.class),
                             rs.getBoolean("trusted") ? slices.getOrDefault(id, List.of()) : List.of(),
-                            rs.getObject("authority_id", UUID.class), rs.getBoolean("self_review"));
+                            rs.getObject("authority_id", UUID.class), rs.getBoolean("self_review"),
+                            rs.getObject("rejected_id", UUID.class), rs.getString("condition_text"));
                 }).list();
         return new State(history.isEmpty() ? 0 : history.getFirst().version(),
                 history.stream().filter(d -> visible.contains(d.evidenceRevision())).toList());
@@ -201,19 +239,33 @@ public class FactReviews {
 
     public State decide(ObjectKey target, Change change) {
         catalog.require(target, change.mapping(), Action.REVIEW);
-        if (revisions.lockForEdit(target) == 0) throw new Conflict();
+        if (revisions.lockForReview(target) == 0) throw new Conflict();
+        return decide(target, change, null);
+    }
+
+    public List<Decision> resolve(ObjectKey target, Resolution resolution) {
+        for (var mapping : resolution.mappings()) catalog.require(target, mapping, Action.REVIEW);
+        if (revisions.lockForReview(target) == 0) throw new Conflict();
+        return resolution.mappings().stream().map(mapping -> {
+            var state = decide(target, resolution.approval(mapping), resolution);
+            return state.decisions().stream().filter(d -> d.version() == resolution.version() + 1)
+                    .findFirst().orElseThrow(Conflict::new);
+        }).toList();
+    }
+
+    private State decide(ObjectKey target, Change change, Resolution resolution) {
         var listing = catalog.require(target, change.mapping(), Action.REVIEW);
         var actor = access.require(target, Field.SUMMARY, Action.REVIEW).subjectId();
         var params = new HashMap<>(key(target, change.mapping()));
         params.put("actor", actor);
         params.put("request", change.requestId());
-        params.put("signature", change.signature());
+        params.put("signature", resolution == null ? change.signature() : resolution.signature() + change.signature());
         var replay = jdbc.sql("""
                 select parameter_digest = sha256(convert_to(:signature, 'UTF8'))
                 from fact_decision where actor_id = :actor and request_id = :request and
                 """ + TARGET).params(params).query(Boolean.class).optional();
         if (replay.isPresent()) {
-            if (!replay.get()) throw new Conflict();
+            if (!replay.get()) throw new Conflict("KEY_CONFLICT");
             return history(target, change.mapping());
         }
         var current = history(target, change.mapping());
@@ -224,6 +276,18 @@ public class FactReviews {
         var row = rows.filter(r -> r.id().equals(change.rowId())).findFirst().orElseThrow(Conflict::new);
         checkScope(change, listing, row, current);
         String value = change.approving() ? approvedValue(change.part(), row) : "";
+        boolean self = !change.closing() && row.conflict() && actor.equals(row.actorId());
+        if (resolution != null) {
+            var rejected = materials.candidates().stream().filter(r -> r.id().equals(resolution.rejectedId()))
+                    .findFirst().orElseThrow(Conflict::new);
+            checkScope(change, listing, rejected, current);
+            if (!row.lot().equals(rejected.lot()) || !row.attribute().equals(rejected.attribute())
+                    || !row.level().equals(rejected.level()) || !row.normalizedUnit().equals(rejected.normalizedUnit())
+                    || value.equals(approvedValue(change.part(), rejected))) {
+                throw new IllegalArgumentException("请核对同一批次、属性和口径上有冲突的两项依据。");
+            }
+            self |= actor.equals(rejected.actorId());
+        }
 
         var time = jdbc.sql("""
                 select greatest(clock_timestamp(), max(created_at) + interval '1 microsecond')
@@ -244,20 +308,21 @@ public class FactReviews {
         params.put("end", change.until());
         params.put("startOffset", change.from().getOffset().getTotalSeconds());
         params.put("endOffset", change.until() == null ? 0 : change.until().getOffset().getTotalSeconds());
-        boolean self = !change.closing() && row.conflict() && actor.equals(row.actorId());
         var authority = authority(params, self, change.action());
         if (self && authority == null) throw new AccessDeniedException("Independent review required");
         jdbc.sql("""
                 insert into fact_decision (merchant_id,store_id,workspace,object_id,mapping,id,version,actor_id,
                     request_id,parameter_digest,created_at,import_version,row_id,source_version,evidence_revision,
                     lot,attribute,part,approved_value,unit,level,action,purposes,valid_during,start_offset,end_offset,
-                    reason,predecessor_id,authority_id,self_review)
+                    reason,predecessor_id,authority_id,self_review,rejected_id,condition_text)
                 values (:merchant,:store,'PRODUCT',:object,:mapping,:id,:version,:actor,:request,
                     sha256(convert_to(:signature, 'UTF8')),:time,:importVersion,:row,:source,:revision,
                     :lot,:attribute,:part,:value,:unit,:level,:action,:purposes,tstzrange(:start,:end,'[)'),
-                    :startOffset,:endOffset,:reason,:previous,:authority,:self)
+                    :startOffset,:endOffset,:reason,:previous,:authority,:self,:rejected,:condition)
                 """).params(params).param("value", value).param("unit", row.normalizedUnit()).param("level", row.level())
                 .param("action", change.action().name()).param("reason", change.reason())
+                .param("rejected", resolution == null ? null : resolution.rejectedId())
+                .param("condition", resolution == null ? "" : resolution.condition())
                 .param("previous", change.predecessorId()).param("authority", authority).param("self", self).update();
         if (change.approving() || change.closing()) replace(params, change.approving());
         return read(target, change.mapping());

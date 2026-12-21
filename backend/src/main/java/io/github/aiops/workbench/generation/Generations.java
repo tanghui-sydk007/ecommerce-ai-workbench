@@ -5,10 +5,12 @@ import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 import io.github.aiops.workbench.evidence.Revisions;
 import io.github.aiops.workbench.evidence.Revisions.Citation;
+import io.github.aiops.workbench.generation.FixedCapability.Proposal;
 import io.github.aiops.workbench.security.AccessControl;
 import io.github.aiops.workbench.security.AccessControl.Action;
 import io.github.aiops.workbench.security.AccessControl.Field;
@@ -37,6 +39,8 @@ public class Generations {
                       String candidate, String evidence, String unresolved, String nextStep,
                       int calls, Integer cost, Instant createdAt) {}
     public record State(long version, String draft, UUID adoptedRunId, List<Run> runs) {}
+    public record Trial(UUID id, String template, String proposedVersion, long evidenceRevision, Status status,
+                        String candidate, int simulatedUnits, Instant startedAt, Instant finishedAt) {}
 
     public static class Conflict extends RuntimeException {
         Conflict(String message) {
@@ -99,7 +103,8 @@ public class Generations {
                        row_number() over (partition by a.status order by j.job_no desc) as priority
                 from generation_job j join generation_attempt a on j.merchant_id = a.merchant_id and j.id = a.job_id
                 where j.merchant_id = :merchant and j.store_id = :store and j.workspace = :workspace
-                    and j.object_id = :object and a.status <> 'LOCAL' order by j.job_no desc
+                    and j.object_id = :object and j.trial_version is null
+                    and a.status <> 'LOCAL' order by j.job_no desc
                 """).params(key(target)).query((rs, n) -> {
                     var status = Status.valueOf(rs.getString("status"));
                     long source = rs.getLong("evidence_revision");
@@ -171,13 +176,38 @@ public class Generations {
     @Transactional(propagation = Propagation.NEVER)
     public State start(ObjectKey target, long evidenceRevision, long expectedVersion, UUID requestId,
                        Mode mode, Runnable checkOwner) {
+        return execute(target, evidenceRevision, expectedVersion, requestId, mode, checkOwner, null, id -> read(target));
+    }
+
+    /** No free-form template body, provider credentials, publication or adoption path is accepted here. */
+    @Transactional(propagation = Propagation.NEVER)
+    public Trial trial(ObjectKey target, long evidenceRevision, long expectedVersion, UUID requestId, Proposal proposal) {
+        FixedCapability.forWorkspace(target.workspace()).requireTrial(proposal);
+        return execute(target, evidenceRevision, expectedVersion, requestId, Mode.NORMAL, () -> {}, proposal, id ->
+                jdbc.sql("""
+                        select j.template, j.trial_version, j.evidence_revision, a.status, a.candidate, a.cost,
+                               j.created_at, a.updated_at
+                        from generation_job j join generation_attempt a
+                          on j.merchant_id = a.merchant_id and j.id = a.job_id
+                        where j.merchant_id = ? and j.id = ? and j.trial_version is not null
+                        """).params(target.merchantId(), id).query((rs, n) ->
+                        new Trial(id, rs.getString("template"), rs.getString("trial_version"),
+                                rs.getLong("evidence_revision"), Status.valueOf(rs.getString("status")),
+                                rs.getString("candidate"), rs.getInt("cost"),
+                                rs.getTimestamp("created_at").toInstant(), rs.getTimestamp("updated_at").toInstant()))
+                        .single());
+    }
+
+    private <T> T execute(ObjectKey target, long evidenceRevision, long expectedVersion, UUID requestId,
+                          Mode mode, Runnable checkOwner, Proposal proposal, Function<UUID, T> result) {
         if (mode == null || requestId == null) throw new IllegalArgumentException("Missing mode or request id");
         var capability = FixedCapability.forWorkspace(target.workspace());
         var previous = transaction.execute(tx -> {
             checkOwner.run();
             var actor = lock(target);
             checkedInput(target, evidenceRevision);
-            return replay(target, actor, requestId, evidenceRevision, expectedVersion, mode);
+            var id = replay(target, actor, requestId, evidenceRevision, expectedVersion, mode, proposal);
+            return id == null ? null : result.apply(id);
         });
         if (previous != null) return previous;
 
@@ -186,17 +216,20 @@ public class Generations {
             checkOwner.run();
             var actor = lock(target);
             var input = checkedInput(target, evidenceRevision);
-            var replay = replay(target, actor, requestId, evidenceRevision, expectedVersion, mode);
-            if (replay != null) return replay;
+            var replay = replay(target, actor, requestId, evidenceRevision, expectedVersion, mode, proposal);
+            if (replay != null) return result.apply(replay);
 
             UUID id = jdbc.sql("""
                     insert into generation_job (merchant_id, store_id, workspace, object_id, actor_id, request_id,
-                        evidence_revision, draft_version, template, mode)
-                    values (:merchant, :store, :workspace, :object, :actor, :request, :source, :draft, :template, :mode)
+                        evidence_revision, draft_version, template, mode, trial_version, trial_budget)
+                    values (:merchant, :store, :workspace, :object, :actor, :request, :source, :draft, :template,
+                            :mode, :trial, :budget)
                     returning id
                     """).params(key(target)).param("actor", actor).param("request", requestId)
                     .param("source", evidenceRevision).param("draft", expectedVersion)
-                    .param("template", capability.template.version()).param("mode", mode.name()).query(UUID.class).single();
+                    .param("template", capability.template.version()).param("mode", mode.name())
+                    .param("trial", proposal == null ? null : proposal.version())
+                    .param("budget", proposal == null ? null : proposal.maxUnits()).query(UUID.class).single();
 
             var day = permitted ? reserve(target) : null;
             Status status;
@@ -220,20 +253,24 @@ public class Generations {
                     insert into generation_attempt (merchant_id, job_id, status, budget_day, cost, candidate)
                     values (?, ?, ?, ?, ?, ?)
                     """).params(target.merchantId(), id, status.name(), day, cost, candidate).update();
-            return read(target);
+            return result.apply(id);
         });
     }
 
-    private State replay(ObjectKey target, UUID actor, UUID requestId, long source, long draft, Mode mode) {
+    private UUID replay(ObjectKey target, UUID actor, UUID requestId, long source, long draft, Mode mode, Proposal proposal) {
         var existing = jdbc.sql("""
-                select evidence_revision = :source and draft_version = :draft and mode = :mode
+                select id, evidence_revision = :source and draft_version = :draft and mode = :mode
+                    and trial_version is not distinct from :trial and trial_budget is not distinct from :budget as matches
                 from generation_job where actor_id = :actor and request_id = :request and
                 """ + TARGET).params(key(target)).param("actor", actor).param("request", requestId)
-                .param("source", source).param("draft", draft).param("mode", mode.name()).query(Boolean.class).optional();
-        if (existing.isPresent()) {
-            if (!existing.get()) throw new Conflict("Request parameters changed");
-            return read(target);
-        }
+                .param("source", source).param("draft", draft).param("mode", mode.name())
+                .param("trial", proposal == null ? null : proposal.version())
+                .param("budget", proposal == null ? null : proposal.maxUnits())
+                .query((rs, n) -> {
+                    if (!rs.getBoolean("matches")) throw new Conflict("Request parameters changed");
+                    return rs.getObject("id", UUID.class);
+                }).optional();
+        if (existing.isPresent()) return existing.get();
         long latest = jdbc.sql("select coalesce(max(version), 0) from generation_review where " + TARGET)
                 .params(key(target)).query(Long.class).single();
         if (latest != draft) throw new Conflict("Draft changed");

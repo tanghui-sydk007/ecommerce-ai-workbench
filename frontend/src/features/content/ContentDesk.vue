@@ -9,7 +9,7 @@ import { actorName, copy, fields, positions, same, targets, validLine, when, typ
 import './content.css'
 
 const props = defineProps<{
-  task: Task, editable: boolean, busy: boolean, returnUrl: string, reviewUrl: string,
+  task: Task, editable: boolean, busy: boolean, returnUrl: string, reviewUrl?: string,
   load: (mapping?: string, change?: Change) => Promise<State | undefined>,
   download: (mapping: string, id: string, name: string) => Promise<boolean>,
 }>()
@@ -33,13 +33,16 @@ const error = ref('')
 function name(id: string) {
   return state.value ? actorName(state.value, id) : '经授权人员'
 }
-const historyLink = computed(() => state.value
+const historyLink = computed(() => props.reviewUrl && state.value
   ? props.reviewUrl + '&mapping=' + encodeURIComponent(state.value.mapping) + '&history=1'
   : props.reviewUrl)
 const confirmation = ref<HTMLDialogElement>()
 const eligible = computed(() => !!state.value?.draft && !!state.value.report && !state.value.report.blocked
   && !state.value.report.lines.some(line => line.status === 'BLOCK'))
 const current = computed(() => eligible.value && !dirty.value && !stale.value)
+const pendingReview = computed(() => state.value?.requiresReview && !state.value.confirmed)
+const canReview = computed(() => pendingReview.value && state.value?.canConfirm)
+const released = computed(() => state.value?.exportReady && !pendingReview.value)
 let turn = 0
 let loaded: Task | undefined
 
@@ -131,16 +134,17 @@ function switchStore(event: Event) {
   if (!busy.value) void read((event.target as HTMLSelectElement).value)
 }
 function review() {
-  if (props.editable && current.value && !busy.value && !state.value?.confirmed) confirmation.value?.showModal()
+  if (canReview.value && current.value && !busy.value) confirmation.value?.showModal()
 }
 async function submit(operation: Change['operation'], runId?: string) {
   const snapshot = state.value
   const local = edit.value
-  if (busy.value || !snapshot || !local || !props.editable) return
+  if (busy.value || !snapshot || !local || (operation !== 'CONFIRM' && !props.editable)) return
+  if ((operation === 'GENERATE' || operation === 'TIMEOUT') && snapshot.generationBlock) return
   if (operation === 'SAVE' && (!dirty.value || stale.value || !local.draft.title.trim() ||
     !positions.every(key => validLine(local.draft[key])))) return
-  if (operation === 'CONFIRM' && (!confirmation.value?.open || !current.value || snapshot.confirmed)) return
-  if (operation === 'EXPORT' && (!current.value || !snapshot.confirmed || !snapshot.exportReady)) return
+  if (operation === 'CONFIRM' && (!confirmation.value?.open || !current.value || !canReview.value)) return
+  if (operation === 'EXPORT' && (!current.value || !released.value)) return
   if (operation === 'LATE' && !snapshot.runs.some(r => r.id === runId && r.status === 'TIMEOUT')) return
   const request = ++turn
   const saving = operation === 'SAVE'
@@ -176,7 +180,7 @@ async function submit(operation: Change['operation'], runId?: string) {
 
 async function downloadFile(item: Delivery) {
   const snapshot = state.value
-  if (busy.value || !snapshot || !item.available || item.affectedFields.length || !snapshot.confirmed ||
+  if (busy.value || !snapshot || !item.available || item.affectedFields.length || !released.value ||
     !eligible.value || item.draftVersion !== snapshot.draftVersion) return
   const request = ++turn
   pending.value = true
@@ -201,7 +205,7 @@ async function downloadFile(item: Delivery) {
     <div class="bounds">
       <header class="group">
         <a :href="returnUrl"><ArrowLeft />返回原事项</a>
-        <a :href="historyLink">审定与供货<ArrowRight /></a>
+        <a v-if="historyLink" :href="historyLink">审定与供货<ArrowRight /></a>
         <span>{{ task.id }} · {{ task.title }}</span>
       </header>
       <div class="heading group">
@@ -218,18 +222,22 @@ async function downloadFile(item: Delivery) {
       <p v-else-if="notice" role="status" class="success">{{ notice }}</p>
       <p v-if="!state && !error" role="status">正在核对稿件与授权…</p>
       <template v-if="state && edit">
-        <p v-if="!editable" class="muted">当前为只读。请由原事项的处理人编辑、复核和生成文件。</p>
+        <p v-if="!editable" class="muted">稿件由事项处理人编辑和生成文件。获授权的同事可以单独复核本站文案。</p>
+        <p v-if="state.generationBlock" class="caution">{{ state.generationBlock }}
+          <a v-if="historyLink" :href="historyLink">查看本站审定与供货</a>
+        </p>
         <div class="columns">
           <CopyEditor :key="state.mapping" :model-value="edit.draft" :state="state" :busy="busy" :editable="editable"
                       :dirty="dirty" :stale="stale" @submit="submit" @reset="reset(state)" @rebase="rebase"
                       @update:model-value="replace" @adopt="adopt" />
           <div class="right">
             <CheckReport :state="state" :dirty="dirty">
-              <div v-if="editable && state.draft" class="group">
-                <button v-if="!state.confirmed" type="button" class="primary" :disabled="busy || !current" @click="review">复核此版</button>
-                <button v-else-if="state.exportReady" type="button" class="primary" :disabled="busy || !current" @click="submit('EXPORT')">生成本地文件</button>
-                <span v-else class="muted">稿件已确认，当前账号无本站导出权限。</span>
-                <span v-if="state.exportReady" class="muted">需人工转录</span>
+              <div v-if="state.draft" class="group">
+                <button v-if="canReview" type="button" class="primary" :disabled="busy || !current" @click="review">复核此版</button>
+                <span v-else-if="pendingReview && eligible" class="muted">等待本站文案复核人确认。</span>
+                <button v-else-if="editable && released" type="button" class="primary" :disabled="busy || !current" @click="submit('EXPORT')">生成本地文件</button>
+                <span v-else-if="editable && eligible" class="muted">当前账号无本站导出权限。</span>
+                <span v-if="editable && released" class="muted">需人工转录</span>
               </div>
             </CheckReport>
             <section class="deliveries">
@@ -254,7 +262,7 @@ async function downloadFile(item: Delivery) {
                     </p>
                   </div>
                 </details>
-                <button v-if="item.available && !item.affectedFields.length && state.confirmed && eligible && item.draftVersion === state.draftVersion"
+                <button v-if="item.available && !item.affectedFields.length && released && eligible && item.draftVersion === state.draftVersion"
                         class="minor" type="button" :disabled="busy" @click="downloadFile(item)"><Download />下载文件</button>
                 <p v-else class="blocked">此文件已不可用。请核对当前版本、批准依据与下载权限。</p>
               </div>
@@ -272,7 +280,7 @@ async function downloadFile(item: Delivery) {
             </div>
             <div class="group">
               <button class="outline" type="button" autofocus @click="confirmation?.close()">取消</button>
-              <button class="primary" :disabled="busy || !current || state.confirmed || !editable">确认此版</button>
+              <button class="primary" :disabled="busy || !current || !canReview">确认此版</button>
             </div>
           </form>
         </dialog>

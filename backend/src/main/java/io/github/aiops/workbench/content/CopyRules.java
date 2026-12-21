@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.UUID;
 
 import io.github.aiops.workbench.facts.Catalog;
+import io.github.aiops.workbench.facts.CopyEvidence.Term;
 import io.github.aiops.workbench.facts.FactQuery;
 import io.github.aiops.workbench.facts.FactReviews.ActionType;
 import io.github.aiops.workbench.facts.FactReviews.Part;
@@ -66,21 +67,56 @@ public class CopyRules {
     public Draft generate(Basis basis) {
         var template = CopyTemplate.forListing(basis.listing());
         var range = CopyTemplate.Range.common(references(basis.listing(), "thickness", basis.thickness()));
-        if (range == null) throw new IllegalArgumentException("请先核实全部现售批次的厚度范围及两个端点。");
+        if (range == null) throw new IllegalArgumentException(generationBlock(basis));
         var color = CopyTemplate.Color.common(references(basis.listing(), "color", basis.color()));
         return template.draft(range, color);
     }
 
+    public String generationBlock(Basis basis) {
+        var thickness = basis.thickness();
+        if (thickness.lots().isEmpty()) return "请先核实本站供货范围及供货凭据。";
+        if (!thickness.pending().isEmpty()) {
+            return "本站现售批次的桌板厚度尚未获准用于文案，请到资料核对中检查上下限冲突、批次及批准用途。";
+        }
+        var refs = references(basis.listing(), "thickness", thickness);
+        if (CopyTemplate.Range.common(refs) != null) return "";
+        if (refs.stream().map(Reference::value).distinct().count() > 1) {
+            return "本站各批次的桌板厚度范围不同，不能作统一承诺。可单独撰写已核准的颜色。";
+        }
+        return "请先核实全部现售批次的厚度范围及两个端点。";
+    }
+
     public Report assess(Basis basis, Draft draft) {
-        var template = CopyTemplate.forListing(basis.listing());
-        var lines = List.of(template.title(draft.title()), feature(template, basis, draft),
-                spec(template, basis, draft), template.condition(draft));
+        return assess(basis, draft, null);
+    }
+
+    public Report assess(Basis basis, Draft draft, List<UUID> stated) {
+        return check(basis.listing(), draft, stated, references(basis.listing(), "color", basis.color()),
+                references(basis.listing(), "thickness", basis.thickness()));
+    }
+
+    Report assessReview(Catalog.Listing listing, Draft draft, List<UUID> stated, List<Term> terms) {
+        return check(listing, draft, stated, projected(listing, terms, "color"), projected(listing, terms, "thickness"));
+    }
+
+    private static List<Reference> projected(Catalog.Listing listing, List<Term> terms, String attribute) {
+        var rows = terms.stream().filter(t -> t.attribute().equals(attribute)).toList();
+        if (rows.stream().anyMatch(t -> t.decisionId() == null)) return List.of();
+        return rows.stream().map(t -> new Reference(listing.mapping(), t.lot(), attribute, t.decisionId(),
+                        t.rowId(), t.sourceVersion(), t.evidenceRevision(), t.approvedValue(), t.unit()))
+                .sorted(Comparator.comparing(Reference::lot).thenComparing(Reference::decisionId)).toList();
+    }
+
+    private static Report check(Catalog.Listing listing, Draft draft, List<UUID> stated,
+                                List<Reference> colors, List<Reference> ranges) {
+        var template = CopyTemplate.forListing(listing);
+        var lines = List.of(template.title(draft.title()), feature(template, colors, draft),
+                spec(template, ranges, draft, stated), template.condition(draft));
         return new Report(lines.stream().anyMatch(line -> line.status().equals("BLOCK")), lines, "copy-rules-v1");
     }
 
-    private static Line feature(CopyTemplate template, Basis basis, Draft draft) {
+    private static Line feature(CopyTemplate template, List<Reference> refs, Draft draft) {
         if (draft.feature().isEmpty()) return new Line("feature", "PASS", "未使用颜色信息。", List.of());
-        var refs = references(basis.listing(), "color", basis.color());
         var color = CopyTemplate.Color.common(refs);
         if (color == null) {
             return new Line("feature", "BLOCK", "缺少覆盖全部现售批次的一致颜色依据。", refs);
@@ -90,20 +126,20 @@ public class CopyRules {
                 : new Line("feature", "BLOCK", "请只写已核准的颜色，核对色名和语言。", refs);
     }
 
-    private static Line spec(CopyTemplate template, Basis basis, Draft draft) {
+    private static Line spec(CopyTemplate template, List<Reference> refs, Draft draft, List<UUID> stated) {
         if (draft.spec().isEmpty()) {
             return draft.feature().isEmpty()
                     ? new Line("spec", "BLOCK", "请填写已核准的厚度或颜色。", List.of())
                     : new Line("spec", "PASS", "仅说明颜色，未承诺适用厚度。", List.of());
         }
-        var refs = references(basis.listing(), "thickness", basis.thickness());
         var range = CopyTemplate.Range.common(refs);
         if (range == null) {
             return new Line("spec", "BLOCK", "缺少全部现售批次一致且包含两端的完整厚度范围。", refs);
         }
-        return template.matchesRange(draft.spec(), range)
-                ? new Line("spec", "PASS", "厚度范围和单位与现售批次一致。", refs)
-                : new Line("spec", "BLOCK", "请核对上下限、单位和写法，不可保证安装效果。", refs);
+        if (stated != null && !stated.equals(refs.stream().map(Reference::decisionId).sorted().toList())) {
+            return new Line("spec", "BLOCK", "引用与本站 B 款的当前批准不一致，请按下列依据更正并重审。", refs);
+        }
+        return template.spec(draft.spec(), range, refs);
     }
 
     // The server resolves references afresh. Never accept a client-supplied citation or publish a partial lot set.

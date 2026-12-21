@@ -85,9 +85,8 @@ class FactImportsIT {
         var source = flyway.getConfiguration().getDataSource();
         var admin = JdbcClient.create(source);
         new TransactionTemplate(new JdbcTransactionManager(source)).executeWithoutResult(status -> {
-            admin.sql("select set_config('workbench.merchant', ?, true), set_config('workbench.subject', ?, true)")
-                    .params(actor.merchantId().toString(), actor.subjectId().toString())
-                    .query((rs, row) -> rs.getString(1)).single();
+            ProductFixture.provision(admin, actor,
+                    new ObjectKey(actor.merchantId(), target.storeId(), target.workspace(), target.objectId()));
             admin.sql("delete from object_access where store_id = ? and object_id = ?")
                     .params(target.storeId(), target.objectId()).update();
             admin.sql("""

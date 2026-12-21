@@ -12,6 +12,9 @@ import io.github.aiops.workbench.demo.DemoAccounts.Merchant;
 import io.github.aiops.workbench.evidence.Revisions;
 import io.github.aiops.workbench.generation.FixedCapability;
 import io.github.aiops.workbench.generation.Generations;
+import io.github.aiops.workbench.security.AccessControl;
+import io.github.aiops.workbench.security.AccessControl.Action;
+import io.github.aiops.workbench.security.AccessControl.Field;
 import io.github.aiops.workbench.security.AccessControl.Identity;
 import io.github.aiops.workbench.security.AccessControl.Workspace;
 import org.springframework.context.annotation.Profile;
@@ -31,7 +34,7 @@ class DemoDesk {
                  Assignments.Reason reason, Instant at, Long evidenceRevision) {}
     record Ticket(String id, String workspace, String shop, String owner, String kind, String title,
                   String summary, String due, String state, String next, List<Source> sources,
-                  long revision, long evidenceRevision, boolean canClaim, String recipient,
+                  long revision, long evidenceRevision, boolean canClaim, boolean canReadMaterials, String recipient,
                   List<Event> history, Generations.State generation) {}
     record Desk(String merchant, String actor, List<Ticket> tasks) {}
 
@@ -48,12 +51,15 @@ class DemoDesk {
     private final Assignments assignments;
     private final Revisions revisions;
     private final Generations generations;
+    private final AccessControl access;
 
-    DemoDesk(DemoAccounts accounts, Assignments assignments, Revisions revisions, Generations generations) {
+    DemoDesk(DemoAccounts accounts, Assignments assignments, Revisions revisions, Generations generations,
+             AccessControl access) {
         this.accounts = accounts;
         this.assignments = assignments;
         this.revisions = revisions;
         this.generations = generations;
+        this.access = access;
     }
 
     @Transactional(isolation = Isolation.REPEATABLE_READ)
@@ -87,6 +93,10 @@ class DemoDesk {
                         e.reason(), e.at(), e.evidenceRevision())).toList();
         var recipient = task.mine() && assignments.canReceive(target, colleague(user)) ? actor(colleague(user)) : null;
         boolean product = target.workspace() == Workspace.PRODUCT;
+        // The task, its imported materials and the right to review copy are separate grants.
+        boolean canReadMaterials = product
+                && access.visible(Workspace.PRODUCT, Field.SUMMARY, Action.READ).contains(merchant.materials())
+                && access.visible(Workspace.PRODUCT, Field.ORIGINAL, Action.READ).contains(merchant.materials());
         return new Ticket(merchant.label(target.workspace()), product ? "goods" : "cases", "us", actor(task.ownerId()),
                 product ? "规格差异" : "客户来信",
                 product ? "美国站 B 款夹持上限变更" : "35 mm 的桌板能安装吗？",
@@ -95,6 +105,7 @@ class DemoDesk {
                 product ? "补齐美国站的供货切换依据，再交给审核员确认适用范围。切换前仍按旧批判断。"
                         : "请客户收货后提供包装上的批次标签。批次未知时不能承诺安装。",
                 product ? List.of(B2, B1) : manuals ? List.of(MAIL, B1, B2) : List.of(MAIL),
-                task.revision(), evidenceRevision, task.canClaim(), recipient, history, generations.read(target));
+                task.revision(), evidenceRevision, task.canClaim(), canReadMaterials, recipient, history,
+                generations.read(target));
     }
 }

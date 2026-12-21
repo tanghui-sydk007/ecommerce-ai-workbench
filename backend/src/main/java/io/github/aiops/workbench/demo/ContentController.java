@@ -58,6 +58,7 @@ class ContentController {
                     @RequestBody CopyDesk.Change change) {
         var target = switch (change.operation()) {
             case GENERATE, TIMEOUT -> tasks.materialEdit(user, id, true);
+            case CONFIRM -> tasks.read(user, id); // Independent shop reviewer. CopyDesk checks the exact grant.
             default -> tasks.write(user, id);
         };
         return new CopyPage(copies.apply(target, change), DemoAccounts.STAFF);
