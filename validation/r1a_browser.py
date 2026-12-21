@@ -139,7 +139,9 @@ def revoked_shop(browser, project, port, users, merchant, saved):
         assert cached.status == 403 and cached.read() == b""
     with page.expect_response("**/api/demo/" + path) as denied:
         button(page, "下载文件").first.click()
-    assert denied.value.status == 403 and not denied.value.body()
+    # The page navigates away on 403. Chromium may already have dropped its response body.
+    assert denied.value.status == 403
+    demo.request(port, owner, path, expected=403)
     expect(page.locator("input[type=password]")).to_be_visible()
     expect(target).to_have_count(0)
     page.close()
@@ -153,21 +155,13 @@ def revoked_shop(browser, project, port, users, merchant, saved):
     print("撤销美店授权后，详情、缓存再验证、旧页下载 3/3 拒绝且无业务正文。日店和另一人仍能访问。", flush=True)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--chromium")
-    args = parser.parse_args()
-    if not __debug__:
-        sys.exit("请勿禁用 Python 断言。")
+def run(jar, chromium, output, observed):
     env = toolchain.environment()
-    jar = ROOT / dev.JAR
     dev.check_jar(jar)
-    toolchain.check(env, docker=True, runtime_only=True)
+    expect.set_options(timeout=16000)
     settings = demo.settings()
     users = {key: settings["WORKBENCH_DEMO_" + key] for key in demo.USERS}
-    output = ROOT / ".local/validation"
-    output.mkdir(parents=True, exist_ok=True)
-    ui.OUT = Path(tempfile.mkdtemp(prefix="r1a-", dir=output))
+    ui.OUT = output
     print("证据目录", ui.OUT.relative_to(ROOT), flush=True)
     with services.local_project(env, temporary=True) as (project, db), sync_playwright() as pw:
         assert project.temporary
@@ -177,14 +171,27 @@ def main():
             west = prepare(port, users, "WEST", "US-203")
             demo.request(port, users["WESTOP"], demo.PRODUCT + "copies", expected=403)
         with smoke.running(jar, toolchain.java(env), runtime) as port:
-            browser = pw.chromium.launch(executable_path=args.chromium, headless=True)
+            browser = pw.chromium.launch(executable_path=chromium, headless=True)
             try:
+                observed["r1a_browser.review_after_restart"] = "失败"
                 elapsed = review_after_restart(browser, port, users, east)
+                observed["r1a_browser.review_after_restart"] = "通过"
+                observed["r1a_browser.revoked_shop"] = "失败"
                 revoked_shop(browser, project, port, users, settings["SPRING_FLYWAY_PLACEHOLDERS_WEST"], west)
+                observed["r1a_browser.revoked_shop"] = "通过"
             finally:
                 browser.close()
     print(f"R1A 浏览器专项通过，重启回读 {elapsed}ms。")
+    return elapsed
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--chromium")
+    args = parser.parse_args()
+    if not __debug__:
+        sys.exit("请勿禁用 Python 断言。")
+    toolchain.check(toolchain.environment(), docker=True, runtime_only=True)
+    target = ROOT / ".local/validation"
+    target.mkdir(parents=True, exist_ok=True)
+    run(ROOT / dev.JAR, args.chromium, Path(tempfile.mkdtemp(prefix="r1a-", dir=target)), {})

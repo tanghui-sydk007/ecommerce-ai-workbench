@@ -3,7 +3,6 @@ package io.github.aiops.workbench.content;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.OffsetDateTime;
-import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
@@ -298,8 +297,9 @@ public class CopyDesk {
             return read(target, input.mapping());
         }
 
-        var now = OffsetDateTime.now(ZoneOffset.UTC).truncatedTo(ChronoUnit.MICROS);
-        var basis = limited ? null : rules.basis(target, input.mapping(), OffsetDateTime.now(clock));
+        // A cutover can fall between two clock reads. Use the recorded instant for the whole delivery.
+        var now = OffsetDateTime.now(clock).truncatedTo(ChronoUnit.MICROS);
+        var basis = limited ? null : rules.basis(target, input.mapping(), now);
         var view = limited ? new View(review(target, input.mapping(), visible), null)
                 : view(target, input.mapping(), visible, basis);
         var state = view.state();

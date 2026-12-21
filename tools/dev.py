@@ -160,6 +160,17 @@ def develop(env, runtime, classpath, web):
             wait_for_exit(("前端", ui), ("Java 服务", api))
 
 
+def verify(root, env, *, external=False):
+    """Build into a fresh directory, leaving this exact JAR and its test reports for the caller."""
+    with services.connection(env, verify=True, external=external) as db:
+        copy_sources(ROOT, root)
+        jar = build(root, env, db)
+        smoke.verify(jar, toolchain.java(env), env | db)
+        if not external:
+            demo.verify(jar, toolchain.java(env), env | db)
+    return jar
+
+
 def main(argv=None):
     args = parse_args(argv)
     if args.command == "stop":
@@ -179,14 +190,8 @@ def main(argv=None):
     skip = args.command in ("run", "demo") and args.skip_build
     toolchain.check(env, docker=not args.external, runtime_only=skip)
     if args.command == "verify":
-        with services.connection(env, verify=True, external=args.external) as db:
-            with tempfile.TemporaryDirectory(prefix="workbench-verify-") as tmp:
-                root = Path(tmp)
-                copy_sources(ROOT, root)
-                jar = build(root, env, db)
-                smoke.verify(jar, toolchain.java(env), env | db)
-                if not args.external:
-                    demo.verify(jar, toolchain.java(env), env | db)
+        with tempfile.TemporaryDirectory(prefix="workbench-verify-") as tmp:
+            verify(Path(tmp), env, external=args.external)
         print("独立构建、集成测试和成品验收通过，验证目录已清理")
         return
 

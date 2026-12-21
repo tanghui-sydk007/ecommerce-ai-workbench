@@ -300,10 +300,10 @@ class R1aAnswerIT extends R1aFixture {
         transaction.executeWithoutResult(tx -> {
             access.require(target, Field.SUMMARY, Action.READ_PUBLIC);
             for (var table : List.of("import_row", "product_listing", "product_proof", "fact_decision",
-                    "fact_grant", "review_authority", "supply_event", "supply_window")) {
+                    "fact_grant", "review_authority", "supply_event", "supply_window", "staff_trust")) {
                 assertEquals(0, jdbc.sql("select count(*) from " + table).query(Integer.class).single(), table);
             }
-            for (var view : List.of("current_approved", "current_supply", "available_evidence")) {
+            for (var view : List.of("current_approved", "current_supply", "available_evidence", "trusted_decision")) {
                 assertFalse(jdbc.sql("select has_table_privilege(?, 'SELECT')").param(view)
                         .query(Boolean.class).single(), view);
             }

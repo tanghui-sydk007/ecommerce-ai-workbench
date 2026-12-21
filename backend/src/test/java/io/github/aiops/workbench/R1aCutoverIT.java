@@ -174,6 +174,7 @@ class R1aCutoverIT extends R1aFixture {
         at(before);
         check(JP, before, Use.CURRENT, null, Conclusion.FIT, "B1#2", "[15,35]");
         var old = deliver(JP);
+        assertEquals(before.toInstant(), old.deliveries().getFirst().at());
         at(midnight);
         check(JP, midnight, Use.CURRENT, null, Conclusion.OUTSIDE, "B2#2", "[15,32]");
         blocked(old);

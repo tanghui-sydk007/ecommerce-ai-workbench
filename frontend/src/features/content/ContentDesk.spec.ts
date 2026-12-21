@@ -110,6 +110,16 @@ it('首稿为空时先生成候选，明确采用和保存后才产生稿件版�
   expect(find('.assessment').textContent).toContain('v1')
 })
 
+it('当前店铺未决时点明缺少的依据，禁用生成但保留人工核对', async () => {
+  await mount(snapshot({ generationBlock: '美国站厚度未获批准，请核对两份冲突的资料。' }))
+  expect(find('.content-desk').textContent).toContain('美国站厚度未获批准')
+  expect(button('生成候选')!.disabled).toBe(true)
+  expect(button('模拟超时')!.disabled).toBe(true)
+  expect(button('粘贴人工稿')!.disabled).toBe(false)
+  await switchTo(snapshot({ mapping: 'L-JP' }))
+  expect(button('生成候选')!.disabled).toBe(false)
+})
+
 it('仅采用参数，保留自写的标题与颜色，重写全部采纳段时去掉候选引用', async () => {
   await mount(snapshot({ runs: [candidate] }))
   await type('标题', 'Model B cable tidy')
