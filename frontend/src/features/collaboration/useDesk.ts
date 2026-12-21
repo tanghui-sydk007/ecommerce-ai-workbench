@@ -1,5 +1,5 @@
 import { onMounted, onUnmounted, ref, shallowRef } from 'vue'
-import type { Task } from './demo'
+import type { Task } from '../desk/model'
 
 type Operator = 'op' | 'cs'
 type Reason = 'HANDOFF' | 'CORRECTION' | 'ABSENCE' | 'REASSIGNED'

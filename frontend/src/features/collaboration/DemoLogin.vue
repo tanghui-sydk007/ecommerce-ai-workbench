@@ -13,7 +13,7 @@ function enter() {
 <template>
   <main class="login">
     <form autocomplete="off" @submit.prevent="enter">
-      <header><img src="./mark.svg" alt="" width="32" height="32" />AI 运营工作台</header>
+      <header><img src="../../mark.svg" alt="" width="32" height="32" />AI 运营工作台</header>
       <h1>本机协作演示</h1>
       <p>使用启动终端中对应账号的临时口令。本页仅处理合成资料，不会发布或发送消息。</p>
       <label>临时口令

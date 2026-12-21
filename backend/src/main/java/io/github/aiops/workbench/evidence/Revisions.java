@@ -17,6 +17,7 @@ import org.springframework.context.annotation.Lazy;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 /** Shared provenance only. Business modules own their decisions and call these operations in their transaction. */
@@ -96,13 +97,32 @@ public class Revisions {
             merchant_id = :merchant and store_id = :store and workspace = :workspace and object_id = :object
             """;
 
-    private long lock(ObjectKey target) {
+    /** Pin an existing revision for the caller's transaction. A missing object has revision zero. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public long lockForRead(ObjectKey target) {
+        access.require(target, Field.SUMMARY, Action.READ);
+        return jdbc.sql("select revision from object_revision where " + TARGET + " for share")
+                .params(key(target)).query(Long.class).optional().orElse(0L);
+    }
+
+    /** Serialize dependent writes without creating an object or advancing its revision. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public long lockForEdit(ObjectKey target) {
+        access.require(target, Field.SUMMARY, Action.EDIT);
+        return lockExisting(target);
+    }
+
+    private long lockExisting(ObjectKey target) {
+        return jdbc.sql("select revision from object_revision where " + TARGET + " for update")
+                .params(key(target)).query(Long.class).optional().orElse(0L);
+    }
+
+    private long lockOrCreate(ObjectKey target) {
         jdbc.sql("""
                 insert into object_revision (merchant_id, store_id, workspace, object_id)
                 values (:merchant, :store, :workspace, :object) on conflict do nothing
                 """).params(key(target)).update();
-        return jdbc.sql("select revision from object_revision where " + TARGET + " for update")
-                .params(key(target)).query(Long.class).single();
+        return lockExisting(target);
     }
 
     private UUID authorize(ObjectKey target, Operation operation, Source source) {
@@ -114,7 +134,7 @@ public class Revisions {
 
     private long record(ObjectKey target, Operation operation, Source source, Location location, Change change) {
         authorize(target, operation, source);
-        long current = lock(target);
+        long current = lockOrCreate(target);
         // A second writer may have waited for the object lock. Recheck both grants before any replay.
         var actor = authorize(target, operation, source);
 

@@ -1,4 +1,4 @@
-import type { Page, Task } from './demo'
+import type { Page, Task } from './model'
 
 export interface Route {
   page: Page | 'health'

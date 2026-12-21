@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { Close, MagicStick, User } from '@element-plus/icons-vue'
-import { people } from './demo'
-import type { Command, Desk, Ticket } from './desk'
+import { people } from '../desk/model'
+import type { Command, Desk, Ticket } from './useDesk'
 
 const props = defineProps<{ ticket: Ticket, actor: Desk['actor'], busy: boolean }>()
 const emit = defineEmits<{ submit: [command: Command] }>()

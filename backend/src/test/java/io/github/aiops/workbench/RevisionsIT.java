@@ -39,6 +39,7 @@ import org.springframework.security.authentication.UsernamePasswordAuthenticatio
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ContextConfiguration;
+import org.springframework.transaction.IllegalTransactionStateException;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -212,6 +213,31 @@ class RevisionsIT {
                     .query(Boolean.class).single());
         });
         assertEquals(0, jdbc.sql("select count(*) from audit_entry").query(Integer.class).single());
+    }
+
+    @Test
+    void dependentOperationsMustHoldATransactionAndUseTheirOwnGrant() {
+        var target = new ObjectKey(merchant, store, Workspace.CASE, UUID.randomUUID());
+        login(alice);
+        grants(alice, target, Field.SUMMARY, Action.READ, Action.EDIT);
+        grants(alice, target, Field.ORIGINAL, Action.EDIT);
+        assertThrows(IllegalTransactionStateException.class, () -> revisions.lockForRead(target));
+        assertThrows(IllegalTransactionStateException.class, () -> revisions.lockForEdit(target));
+        transaction.executeWithoutResult(tx -> {
+            assertEquals(0, revisions.lockForRead(target));
+            assertEquals(0, revisions.lockForEdit(target));
+            assertEquals(0, jdbc.sql("select count(*) from object_revision where object_id = ?")
+                    .param(target.objectId()).query(Integer.class).single());
+        });
+        revisions.register(new Source(target, UUID.randomUUID(), 1, DataClass.TEST), change(0, Reason.RECEIVED));
+        transaction.executeWithoutResult(tx -> assertEquals(1, revisions.lockForEdit(target)));
+        grants(alice, target, Field.SUMMARY, Action.READ);
+        transaction.executeWithoutResult(tx -> assertEquals(1, revisions.lockForRead(target)));
+        assertThrows(AccessDeniedException.class,
+                () -> transaction.executeWithoutResult(tx -> revisions.lockForEdit(target)));
+        grants(alice, target, Field.SUMMARY);
+        assertThrows(AccessDeniedException.class,
+                () -> transaction.executeWithoutResult(tx -> revisions.lockForRead(target)));
     }
 
     @Test

@@ -14,7 +14,7 @@
 
 ### 继续打磨 AI 能力中心
 
-检出仓库后，用浏览器打开 `prototype/capabilities/index.html`，保留旁边的 JS、CSS 和图片。也可以在仓库根目录运行以下命令，Windows 可将 `python3` 换为 `python`。用运行命令的电脑上的浏览器打开 [AI 能力中心预览](http://127.0.0.1:3000/capabilities/)。服务只提供原型目录，无需数据库、模型密钥或安装前端依赖。
+检出仓库后，用浏览器打开 `prototype/capabilities/index.html`。复制原型时保留整个 `prototype/` 目录，两个页面共用[厚度换算和范围判断](./prototype/thickness.js)。也可以在仓库根目录运行以下命令，Windows 可将 `python3` 换为 `python`。用运行命令的电脑上的浏览器打开 [AI 能力中心预览](http://127.0.0.1:3000/capabilities/)。服务只提供原型目录，无需数据库、模型密钥或安装前端依赖。
 
 ```sh
 python3 -m http.server 3000 --bind 127.0.0.1 --directory prototype
@@ -24,13 +24,14 @@ python3 -m http.server 3000 --bind 127.0.0.1 --directory prototype
 
 - **从客服待办开始**。选择「完成客服查证」，打开「安装条件查证」并核对。美国站 CS-204 缺少批次证据，应提示补证。编辑草稿并带回待办，刷新后应能找到它。到「运行监控」检查引用的版本和采用情况。
 - **从版本发布开始**。选择「比较版本」并运行评测。初始库存查询 v1 无法满足库存简报的版本要求，候选 v2 的两条样例应通过。灰度给客服后，商品核对助手仍应使用 v1。撤销依赖授权后，相关旧试跑不能用于全量发布。
+- **核对安装条件**。安装查证的九条评测从待办文本开始。已证实 B1 时，35.1 mm 超限，3.5 cm 仅厚度符合，缺单位时追问。准备好前端依赖后，在仓库根目录运行 `node --test prototype/fit.test.cjs`，复查两个页面和同类技能的独立授权。
 - **下一项设计任务**。对照商品核对和客服查证两个助手，检查能否复用同一套商品规格和资料授权。比较缺证、撤权、恢复后的实际结果，保留手工处理入口。真实模型质量和真实渠道写入尚未验证。
 
 回看取舍时可打开[工作台布局比选](./prototype/capabilities/alternatives/workbench.html)和[能力中心入口比选](./prototype/capabilities/alternatives/center.html)。这两份早期方案只作对照，继续迭代使用上面的整合版。
 
 | 进度 | 结果 |
 | --- | --- |
-| 已做 | 四个入口、健康检查、[服务端权限](#access)、[来源与修订](#revisions)、[待办交接和固定响应任务](#demo)。协作演示使用独立 PostgreSQL 和 Redis。 |
+| 已做 | 四个入口、健康检查、[服务端权限](#access)、[来源与修订](#revisions)、[待办交接和固定响应任务](#demo)。协作演示使用独立 PostgreSQL 和 Redis。[模块边界](./docs/技术架构与选型.md#modules)已加入构建检查。 |
 | 还缺 | 生产身份源、正式模型、真实渠道和商家效果未验证。商品审定、供货切换和导出尚未实现。 |
 | 下一步 | 从 [#9 商品资料导入](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/9)开始，逐行核对候选字段、来源和冲突。共用骨架验收只覆盖两条合成路径，R1A 业务验收尚未执行。 |
 | 以后再做 | 先补齐商品路径的完整验收，再做问题交接与重开。数字人、真实渠道和其他扩展按[阶段计划](./AI运营工作台-PRD.md#acceptance)另行决定。 |

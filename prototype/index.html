@@ -1670,6 +1670,7 @@ dialog.copilot[open]{display:flex;flex-direction:column;animation:slide .2s ease
   <path d="M7 12h8" /></symbol>
 </defs></svg>
 <div id="app"></div><dialog id="side" class="side"></dialog><dialog id="popup" aria-labelledby="dlg-title"></dialog><div class="toast" role="status" id="toast"></div>
+<script src="./thickness.js"></script>
 <script>
 
 'use strict';
@@ -2097,12 +2098,12 @@ function sources(k){
 }
 function answer(){
  let edit=$('ver').value,u=$('unit').value,v=$('thick').value.trim(),lang=$('askLang').value,txt='',type='amber',info='';
- let limit=edit==='A'?45:35;
+ const limit=edit==='A'?45:35,mm=u?thickness.millimeters(v+' '+u):null;
  if(edit==='?')txt='请先核对订单行或实物标签上的款式。不能用当前在售款替代历史订单。';
  else if(edit==='B'&&s.fact!=='ok')txt='B 款厚度尚未审定，先补齐可信材料。';
- else if(!/^\d{1,4}(?:\.\d{1,4})?$/.test(v)||!u)txt='请提供一个带单位的桌板厚度值。';
+ else if(mm===null)txt='请提供一个带单位的桌板厚度值。';
  else{
- const mm=Math.round(Number(v)*(u==='cm'?10:1)*10000)/10000,ok=mm>=15&&mm<=limit;
+ const ok=thickness.fits(mm,15,limit);
  info=`<div class="wrap"><b>${v} ${u} ${u==='cm'?'= '+mm+' mm':''}</b>${tag(edit+' 款 · 15–'+limit+' mm','gray')}</div>`;
  type=ok?'teal':'coral';
  txt=lang==='ja'?`${edit}モデルの対応範囲は15〜${limit} mmです。${ok?'厚さは範囲内です。天板の端と取り付けスペースもご確認ください。':mm+' mmは範囲外です。'}`:lang==='en'?`Model ${edit} supports 15–${limit} mm. ${ok?'The thickness fits. Please also check the desk edge and clearance.':mm+' mm is outside this range.'}`:`${edit} 款支持 15–${limit} mm。${ok?'仅厚度符合，还需核对桌沿和安装空间。':mm+' mm '+(mm>limit?'超过上限':'低于下限')+'，厚度不符合。'}`;

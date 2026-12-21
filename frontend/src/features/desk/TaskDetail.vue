@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
 import { ArrowLeft, ArrowRight, Clock, Close, Document, Link, Right, Reading, Shop } from '@element-plus/icons-vue'
-import { people, shops, type Task } from './demo'
+import { people, shops, type Task } from './model'
 import { recordLink } from './navigation'
 
 const props = defineProps<{

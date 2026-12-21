@@ -1,8 +1,8 @@
 import { createApp, nextTick } from 'vue'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import App from './App.vue'
-import type { Desk, Ticket } from './desk'
-import { visibleTasks } from './demo'
+import type { Desk, Ticket } from './features/collaboration/useDesk'
+import { visibleTasks } from './features/desk/preview'
 
 const code = 'local-test-session'
 const api = vi.fn<typeof fetch>()
