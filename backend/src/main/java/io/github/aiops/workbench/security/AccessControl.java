@@ -59,17 +59,33 @@ public class AccessControl {
     @Transactional(propagation = Propagation.MANDATORY)
     public ObjectKey require(UUID store, Workspace workspace, UUID object, Field field, Action action) {
         Identity user = bindCurrentIdentity();
+        var key = new ObjectKey(user.merchantId(), store, workspace, object);
+        check(user, key, field, action);
+        return key;
+    }
+
+    /** Recheck a stored reference and obtain the authenticated actor for this operation. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Identity require(ObjectKey key, Field field, Action action) {
+        Identity user = bindCurrentIdentity();
+        check(user, key, field, action);
+        return user;
+    }
+
+    private void check(Identity user, ObjectKey key, Field field, Action action) {
+        if (!user.merchantId().equals(key.merchantId())) {
+            throw denied();
+        }
         if (!jdbc.sql("""
                 select exists (select 1 from object_access
                     where merchant_id = ? and subject_id = ?
                       and store_id = ? and workspace = ? and object_id = ?
                       and field_name = ? and operation = ?)
-                """).params(user.merchantId(), user.subjectId(), store, workspace.name(), object,
+                """).params(user.merchantId(), user.subjectId(), key.storeId(), key.workspace().name(), key.objectId(),
                         field.name(), action.name())
                 .query(Boolean.class).single()) {
             throw denied();
         }
-        return new ObjectKey(user.merchantId(), store, workspace, object);
     }
 
     private static AccessDeniedException denied() {
