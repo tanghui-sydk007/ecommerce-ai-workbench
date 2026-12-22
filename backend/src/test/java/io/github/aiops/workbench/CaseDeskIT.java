@@ -4,6 +4,7 @@ import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.util.List;
 import java.util.UUID;
+import java.util.function.Consumer;
 
 import io.github.aiops.workbench.cases.CaseDesk;
 import io.github.aiops.workbench.cases.CaseDesk.Command;
@@ -17,6 +18,9 @@ import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -42,13 +46,19 @@ class CaseDeskIT {
     @Autowired CaseDesk desk;
     @Autowired Flyway flyway;
 
-    @BeforeEach
-    void setup() {
+    private void provision(Consumer<JdbcClient> changes) {
         var source = flyway.getConfiguration().getDataSource();
         var admin = JdbcClient.create(source);
         new TransactionTemplate(new JdbcTransactionManager(source)).executeWithoutResult(status -> {
             admin.sql("select set_config('workbench.merchant', ?, true), set_config('workbench.subject', ?, true)")
                     .params(merchant.toString(), staff.toString()).query((rs, row) -> rs.getString(1)).single();
+            changes.accept(admin);
+        });
+    }
+
+    @BeforeEach
+    void setup() {
+        provision(admin -> {
             for (var key : List.of(first, second)) {
                 admin.sql("""
                         insert into object_access(merchant_id,subject_id,store_id,workspace,object_id,field_name,operation)
@@ -72,7 +82,11 @@ class CaseDeskIT {
     }
 
     private Ticket ticket(String id, String buyer, String line, Mail... mail) {
-        return new Ticket("local", id, buyer, "order-" + id, line, "JP", at, at, ZoneId.of("Asia/Tokyo"),
+        return linkedTicket(id, buyer, "order-" + id, line, mail);
+    }
+
+    private Ticket linkedTicket(String id, String buyer, String order, String line, Mail... mail) {
+        return new Ticket("local", id, buyer, order, line, "JP", at, at, ZoneId.of("Asia/Tokyo"),
                 new Deadline(new Evidence(id, "期限", at), at.plusDays(1), "原期限"), staff, List.of(mail), null);
     }
 
@@ -126,6 +140,121 @@ class CaseDeskIT {
                     new Evidence(row.item().ticket(), "实物", at)));
             assertThrows(CaseDesk.Conflict.class, () -> write(key, new Command(UUID.randomUUID(), 1, 1, Kind.LABEL, null, null)));
         }
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = "order-B")
+    void completeMissingOrderOrLineAlongsideAnotherTicket(String originalOrder) {
+        var a = mail("1", "m", 1, "a", 40);
+        var b = mail("2", "n", 1, "b", 32);
+        when(feed.ticket(first)).thenReturn(ticket("A", "buyer", "a", a));
+        when(feed.ticket(second)).thenReturn(linkedTicket("B", "buyer", originalOrder, null, b));
+        var before = desk.sync(feed, merchant, shop);
+        assertEquals(originalOrder == null ? 1 : 0, before.counts().unlinked());
+        var unresolved = read(second);
+        assertNull(unresolved.line());
+        assertNull(unresolved.advice().publicText());
+
+        when(feed.ticket(first)).thenReturn(ticket("A", "buyer", "a", a, mail("3", "follow", 1, "a", 40)));
+        when(feed.ticket(second)).thenReturn(ticket("B", "buyer", "b", b));
+        assertAll(
+                () -> desk.sync(feed, merchant, shop),
+                () -> assertEquals(2, read(first).item().messages(), "sibling follow-up"),
+                () -> assertEquals("b", read(second).line(), "completed line"));
+        var completed = read(second);
+        var queue = desk.queue(feed, merchant, shop);
+        assertEquals("order-B", completed.item().order());
+        assertEquals(unresolved.version() + 1, completed.version());
+        assertEquals(unresolved.assignment(), completed.assignment());
+        assertEquals("32 mm", completed.intake().measurement());
+        assertNotNull(completed.advice().publicText());
+        assertFalse(completed.conflict());
+        assertTrue(queue.items().contains(completed.item()));
+        assertEquals(2, queue.counts().orders());
+        assertEquals(2, queue.counts().pending());
+        assertEquals(0, queue.counts().unlinked());
+        assertEquals(3, queue.counts().messages());
+        assertEquals(queue, desk.sync(feed, merchant, shop));
+        assertEquals(completed, read(second));
+    }
+
+    @Test
+    void fillOrderThenLineWithoutChangingTheOriginalMessage() {
+        var unknown = mail("1", "m", 1, null, 40);
+        when(feed.ticket(first)).thenReturn(linkedTicket("A", "buyer", "　", null, unknown));
+        when(feed.ticket(second)).thenReturn(ticket("B", "buyer", "b", mail("2", "n", 1, "b", 32)));
+        assertEquals(1, desk.sync(feed, merchant, shop).counts().unlinked());
+        var before = read(first);
+        when(feed.ticket(first)).thenReturn(linkedTicket("A", "buyer", "order-B", null, unknown));
+        var orders = desk.sync(feed, merchant, shop).counts();
+        assertEquals(0, orders.unlinked());
+        assertEquals(1, orders.orders(), "two contacts for one order");
+        assertEquals("order-B", read(first).item().order());
+        assertNull(read(first).line());
+        assertNull(read(first).advice().publicText());
+
+        var linked = mail("1", "m", 1, "a", 40);
+        when(feed.ticket(first)).thenReturn(linkedTicket("A", "buyer", "order-B", "a", linked));
+        assertEquals(orders, desk.sync(feed, merchant, shop).counts());
+        var after = read(first);
+        assertEquals("a", after.line());
+        assertFalse(after.conflict());
+        assertEquals(before.mail(), after.mail(), "the original source revision stays immutable");
+        assertEquals(before.version() + 2, after.version());
+        assertEquals("40 mm", after.intake().measurement());
+        assertNotNull(after.advice().publicText());
+        assertEquals(orders, desk.sync(feed, merchant, shop).counts());
+        assertEquals(after, read(first));
+
+        when(feed.ticket(first)).thenReturn(linkedTicket("A", "buyer", "order-X", "a", linked));
+        assertThrows(CaseDesk.Conflict.class, () -> desk.sync(feed, merchant, shop));
+        when(feed.ticket(first)).thenReturn(linkedTicket("A", "buyer", "order-B", "x", mail("3", "next", 1, "x", 40)));
+        assertThrows(CaseDesk.Conflict.class, () -> desk.sync(feed, merchant, shop));
+        assertEquals(after, read(first));
+        assertEquals(orders, desk.queue(feed, merchant, shop).counts());
+    }
+
+    @Test
+    void linkCompletionDoesNotAuthorizeRewritingAnExcerptOrUsingAnotherLine() {
+        when(feed.ticket(first)).thenReturn(ticket("A", "buyer", null, mail("1", "m", 1, null, 40)));
+        when(feed.ticket(second)).thenReturn(ticket("B", "buyer", null, mail("2", "n", 1, "elsewhere", 32)));
+        var before = desk.sync(feed, merchant, shop);
+        when(feed.ticket(first)).thenReturn(ticket("A", "buyer", "a", mail("1", "m", 1, "a", 45)));
+        assertEquals(before.counts(), desk.sync(feed, merchant, shop).counts());
+        assertTrue(read(first).conflict());
+        assertNull(read(first).line());
+        assertNull(read(first).advice().publicText());
+        assertEquals("トレー取付。天板は40 mmです。", read(first).mail().getFirst().excerpt());
+
+        when(feed.ticket(second)).thenReturn(ticket("B", "buyer", "b", mail("3", "next", 1, "b", 32)));
+        assertThrows(CaseDesk.Conflict.class, () -> desk.sync(feed, merchant, shop));
+        assertNull(read(second).line());
+        assertNull(read(second).intake().measurement());
+        assertEquals(before.counts(), desk.queue(feed, merchant, shop).counts());
+    }
+
+    @Test
+    void cannotCompleteAnUneditableTicketEvenIfAnotherOneIsWritable() {
+        var b = mail("2", "n", 1, "b", 32);
+        when(feed.ticket(first)).thenReturn(ticket("A", "buyer", "a", mail("1", "m", 1, "a", 40)));
+        when(feed.ticket(second)).thenReturn(linkedTicket("B", "buyer", null, null, b));
+        desk.sync(feed, merchant, shop);
+        var before = read(second);
+        provision(admin -> {
+            assertEquals(1, admin.sql("""
+                    delete from object_access where store_id=? and workspace='CASE' and object_id=?
+                        and field_name='ORIGINAL' and operation='EDIT'
+                    """).params(shop, second.objectId()).update());
+        });
+        when(feed.ticket(second)).thenReturn(ticket("B", "buyer", "b", b));
+        when(feed.ticket(first)).thenReturn(ticket("A", "buyer", "a", mail("3", "follow", 1, "a", 40)));
+        clearInvocations(feed);
+        var result = desk.sync(feed, merchant, shop);
+        verify(feed, never()).ticket(second);
+        assertEquals(1, result.counts().unlinked());
+        assertEquals(2, read(first).item().messages());
+        assertEquals(before, read(second));
     }
 
     @Test

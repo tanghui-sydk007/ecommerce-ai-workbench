@@ -95,6 +95,8 @@ class CaseStore {
         record Identity(String ticketKey, String buyerKey) {}
         var active = sql(key, "select ticket_key,buyer_key from case_contact where " + KEY + " for update")
                 .query(Identity.class).optional().orElseThrow(CaseDesk.Conflict::new);
+        access.require(key, Field.SUMMARY, Action.EDIT);
+        access.require(key, Field.ORIGINAL, Action.EDIT);
         var buyerKey = scoped(key, source, ticket.buyer());
         if (!ticketKey.equals(active.ticketKey()) || active.buyerKey() != null && buyerKey != null
                 && !active.buyerKey().equals(buyerKey)) throw new CaseDesk.Conflict();
@@ -102,25 +104,60 @@ class CaseStore {
             sql(key, "update case_contact set buyer_key=:buyer,revision=revision+1 where " + KEY)
                     .param("buyer", buyerKey).update();
         }
-        access.require(key, Field.ORIGINAL, Action.EDIT);
-        if (!created) {
-            var original = read(key);
-            if (!java.util.Objects.equals(original.orderRef(), ticket.order())
-                    || !java.util.Objects.equals(original.lineRef(), ticket.line())) throw new CaseDesk.Conflict();
-        }
-        for (var mail : ticket.mail()) ingestMail(key, source, mail);
+        for (var mail : ticket.mail()) ingestMail(key, ticket, mail);
+        if (!created) completeLink(key, ticket);
     }
 
-    private void ingestMail(ObjectKey key, String source, Mail mail) {
-        String digest = digest(key.objectId(), mail.message(), mail.revision(), mail.excerpt(), mail.line());
+    // The contact lock serializes source updates. A refresh may fill gaps, never move a known link.
+    private void completeLink(ObjectKey key, Ticket ticket) {
+        var row = read(key);
+        if (row.orderRef() != null && !row.orderRef().equals(ticket.order())
+                || row.lineRef() != null && !row.lineRef().equals(ticket.line())) {
+            throw new CaseDesk.Conflict();
+        }
+        boolean addOrder = row.orderRef() == null && ticket.order() != null;
+        boolean addLine = row.lineRef() == null && ticket.line() != null;
+        if ((!addOrder && !addLine) || row.conflict()) return;
+        // A delta delivery may omit earlier messages. Do not reuse a measurement from a different line.
+        if (addLine && sql(key, """
+                select line_ref from (select distinct on (external_message) line_ref
+                    from case_message where
+                """ + KEY + " order by external_message,source_rev desc) latest where line_ref is not null")
+                .query(String.class).list().stream().anyMatch(line -> !line.isBlank() && !line.equals(ticket.line()))) {
+            throw new CaseDesk.Conflict();
+        }
+        int linked = sql(key, """
+                update case_order_ref set order_ref=coalesce(order_ref,:order),line_ref=coalesce(line_ref,:line)
+                where
+                """ + KEY).param("order", ticket.order()).param("line", ticket.line()).update();
+        int updated = sql(key, """
+                update case_contact set order_key=coalesce(order_key,:order),edition=coalesce(edition,:edition),
+                    revision=revision+1 where
+                """ + KEY).param("order", scoped(key, ticket.source(), ticket.order()))
+                .param("edition", matches(ticket, ticket.initialLabel()) ? ticket.initialLabel().edition() : null)
+                .update();
+        if (linked != 1 || updated != 1) throw new CaseDesk.Conflict();
+    }
+
+    private void ingestMail(ObjectKey key, Ticket ticket, Mail mail) {
+        String source = ticket.source();
+        record Original(String digest, String lineRef) {}
+        var same = sql(key, "select digest,line_ref from case_message where " + KEY +
+                " and source=:src and external_message=:msg and source_rev=:rev")
+                .param("src", source).param("msg", mail.message()).param("rev", mail.revision())
+                .query(Original.class).optional();
+        // The line can arrive as metadata on an unchanged source revision. Keep the original digest
+        // and text immutable. A changed excerpt or a different established line still conflicts.
+        String line = mail.line();
+        if (ticket.line() != null && same.isPresent()) {
+            String previous = same.get().lineRef();
+            if (previous == null || previous.isBlank()) line = previous;
+        }
+        String digest = digest(key.objectId(), mail.message(), mail.revision(), mail.excerpt(), line);
         var known = sql(key, "select digest from case_delivery where " + KEY +
                 " and source=:src and delivery=:delivery and disposition <> 'CONFLICT'")
                 .param("src", source).param("delivery", mail.delivery()).query(String.class).optional();
         if (known.filter(digest::equals).isPresent()) return;
-        var same = sql(key, "select digest from case_message where " + KEY +
-                " and source=:src and external_message=:msg and source_rev=:rev")
-                .param("src", source).param("msg", mail.message()).param("rev", mail.revision())
-                .query(String.class).optional();
         boolean acceptedOwner = false;
         if (known.isEmpty()) {
             int created = sql(key, """
@@ -132,7 +169,7 @@ class CaseStore {
                     .param("src", source).param("msg", mail.message()).query(Boolean.class).single();
         }
         var disposition = !acceptedOwner ? "CONFLICT" : same.isEmpty() ? "ACCEPTED"
-                : same.get().equals(digest) ? "DUPLICATE" : "CONFLICT";
+                : same.get().digest().equals(digest) ? "DUPLICATE" : "CONFLICT";
         int inserted = delivery(key, source, mail, digest, disposition);
         if (inserted == 0 && !"CONFLICT".equals(disposition)) {
             disposition = "CONFLICT";
