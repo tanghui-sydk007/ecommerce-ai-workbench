@@ -34,7 +34,7 @@ class CaseStore {
                long revision, int messages, boolean ended, boolean conflict, String market,
                Instant originalDue, String originalDeadlineRef, Instant deadlineObservedAt, String correctionReason,
                boolean orderDisputed, boolean applicationDisputed,
-               String labelMapping, String labelLot, String labelRef, Instant labelObservedAt) {}
+               String labelMapping, String labelLot, String labelRef, Instant labelObservedAt, boolean supplementedLabel) {}
     record Entry(long revision, UUID actorId, CaseDesk.Kind kind, String draft, String basis, String sourceRef,
                  Instant observedAt, Instant dueAt, Instant createdAt) {}
     private static final String KEY = " merchant_id=:m and store_id=:s and object_id=:id ";
@@ -101,13 +101,21 @@ class CaseStore {
     Label confirmedLabel(CaseFeed feed, ObjectKey key, Ticket ticket, Row row, String line) {
         if (row.conflict() || row.edition() == null || line == null || !row.ticket().equals(ticket.ticket())
                 || !row.source().equals(ticket.source()) || !row.market().equals(ticket.market())) return null;
-        var label = ticket.initialLabel() == null ? feed.label(key) : ticket.initialLabel();
-        if (!matches(ticket, label) || !row.edition().equals(label.edition())
-                || !label.mapping().equals(row.labelMapping()) || !label.lot().equals(row.labelLot())
-                || !label.proof().reference().equals(row.labelRef())
-                || !label.proof().observed().toInstant().equals(row.labelObservedAt())
-                || !label.order().equals(row.orderRef()) || !line.equals(label.line())) return null;
-        return label;
+        // A LABEL activity can originate from a later sync or a manual check. The original
+        // ticket may still contain the rejected label. Only the exact recorded proof qualifies.
+        var initial = ticket.initialLabel();
+        if (sameProof(ticket, initial, row, line)) return initial;
+        if (!row.supplementedLabel()) return null;
+        var supplement = feed.label(key);
+        return sameProof(ticket, supplement, row, line) ? supplement : null;
+    }
+
+    private boolean sameProof(Ticket ticket, Label label, Row row, String line) {
+        return matches(ticket, label) && row.edition().equals(label.edition())
+                && label.mapping().equals(row.labelMapping()) && label.lot().equals(row.labelLot())
+                && label.proof().reference().equals(row.labelRef())
+                && label.proof().observed().toInstant().equals(row.labelObservedAt())
+                && label.order().equals(row.orderRef()) && line.equals(label.line());
     }
 
     private void ingestTicket(ObjectKey key, Ticket ticket) {
@@ -172,16 +180,17 @@ class CaseStore {
         }
     }
 
-    // Effective lines belong to individual source revisions, not to the latest delivery batch.
-    private List<String> currentLines(ObjectKey key) {
-        return sql(key, """
-                select distinct on (m.external_message) coalesce(l.line_ref,m.line_ref,'')
+    // Replay checks and current detail must resolve the same effective link for a source revision.
+    private static final String MESSAGE_LINKS = """
                 from case_message m left join case_delivery l on l.disposition='LINKED' and
                     (l.merchant_id,l.store_id,l.object_id,l.source,l.event_key,l.source_rev)=
                     (m.merchant_id,m.store_id,m.object_id,m.source,m.external_message,m.source_rev)
                 where m.merchant_id=:m and m.store_id=:s and m.object_id=:id
-                order by m.external_message,m.source_rev desc
-                """).query(String.class).list();
+                """;
+
+    private List<String> currentLines(ObjectKey key) {
+        return sql(key, "select distinct on (m.external_message) coalesce(l.line_ref,m.line_ref,'') "
+                + MESSAGE_LINKS + " order by m.external_message,m.source_rev desc").query(String.class).list();
     }
 
     String confirmedLine(ObjectKey key, Row row) {
@@ -251,9 +260,9 @@ class CaseStore {
 
     private boolean ingestMail(ObjectKey key, Ticket ticket, Mail mail) {
         String source = ticket.source();
-        record Original(String digest, String lineRef) {}
-        var same = sql(key, "select digest,line_ref from case_message where " + KEY +
-                " and source=:src and external_message=:msg and source_rev=:rev")
+        record Original(String digest, String lineRef, String effectiveLine) {}
+        var same = sql(key, "select m.digest,m.line_ref,coalesce(l.line_ref,m.line_ref) as effective_line "
+                + MESSAGE_LINKS + " and m.source=:src and m.external_message=:msg and m.source_rev=:rev")
                 .param("src", source).param("msg", mail.message()).param("rev", mail.revision())
                 .query(Original.class).optional();
         // The line can arrive as metadata on an unchanged source revision. Keep the original digest
@@ -261,8 +270,10 @@ class CaseStore {
         String line = mail.line();
         // A line hint can precede its order. Only completeOrderMetadata can bind a validated pair.
         if (same.isPresent()) {
-            String previous = same.get().lineRef();
-            if (previous == null || line == null) line = previous;
+            var original = same.get();
+            if (line == null || original.effectiveLine() == null || line.equals(original.effectiveLine())) {
+                line = original.lineRef();
+            }
         }
         String digest = digest(key.objectId(), mail.message(), mail.revision(), mail.excerpt(), line);
         var known = sql(key, "select digest from case_delivery where " + KEY +
@@ -359,6 +370,7 @@ class CaseStore {
                    coalesce(l.label_lot,r.label_lot) as label_lot,
                    coalesce(l.source_ref,r.label_ref) as label_ref,
                    coalesce(l.observed_at,r.label_observed_at) as label_observed_at,
+                   l.source_ref is not null as supplemented_label,
                    exists(select from case_activity a where (a.merchant_id,a.store_id,a.object_id)=
                        (c.merchant_id,c.store_id,c.object_id) and a.kind='END' and a.observed_at<=a.created_at
                        and a.observed_at<=statement_timestamp()

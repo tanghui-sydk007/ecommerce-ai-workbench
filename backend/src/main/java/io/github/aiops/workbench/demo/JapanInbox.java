@@ -23,6 +23,9 @@ class JapanInbox implements CaseFeed {
     private static final UUID SECOND = new UUID(0, 0x102);
     private static final OffsetDateTime ORDER = OffsetDateTime.parse("2026-12-01T09:00:00+09:00");
     private static final OffsetDateTime APPLICATION = ORDER.plusDays(11);
+    // The archived case attachment has its own observation clock, independent of subsequent display reviews.
+    private static final Observation SNAPSHOT = new Observation("L-JP", "image-2", "45 mm", "35 mm",
+            APPLICATION.plusHours(3));
     private static final OffsetDateTime SWITCH = OffsetDateTime.parse("2026-12-10T00:00:00+09:00");
 
     private final JdbcClient jdbc;
@@ -68,8 +71,7 @@ class JapanInbox implements CaseFeed {
     }
 
     public Observation currentPage(String mapping) {
-        if (!"L-JP".equals(mapping)) return null;
-        return new Observation(mapping, "image-2", "45 mm", "35 mm", APPLICATION.plusHours(3));
+        return SNAPSHOT.mapping().equals(mapping) ? SNAPSHOT : null;
     }
 
     public List<Provision> policies(String market) {

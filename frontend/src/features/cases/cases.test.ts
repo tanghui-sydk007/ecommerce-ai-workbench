@@ -25,8 +25,38 @@ describe('日店工单', () => {
     const app = createApp(CaseDetail, { data, staff: {}, busy: false, back: '#' })
     app.mount(root)
     try {
+      expect(root.textContent).toContain('历史快照')
+      expect(root.textContent).toContain('当前展示待核')
       expect(root.textContent).toContain('缺购买时页面，无法确定买家当时所见')
       expect(root.textContent?.includes('矛盾')).toBe(different)
+    } finally {
+      app.unmount()
+    }
+  })
+
+  it('没有可靠快照时保留待核信息，区分已知政策时点、缺时间和未知事件', () => {
+    const at = '2026-10-12T10:00:00+09:00'
+    const data = {
+      item: { ticket: 'JP', due: at, ended: false },
+      mail: [], history: [], handoffs: [],
+      policies: [
+        { name: '下单规则', event: 'ORDER', at, rule: null, noCoverage: true },
+        { name: '申请规则', event: 'APPLICATION', at: null, rule: null },
+        { name: '其他规则', event: 'UNKNOWN', at: null, rule: null },
+      ],
+      advice: { citations: [{ decision: 'ok' }], page: null },
+    } as unknown as Detail
+    const root = document.createElement('div')
+    const app = createApp(CaseDetail, { data, staff: {}, busy: false, back: '#' })
+    app.mount(root)
+    try {
+      expect(root.textContent).toContain('当前展示待核')
+      expect(root.textContent).toContain('缺购买时页面')
+      expect(root.textContent).not.toContain('矛盾')
+      const rows = root.querySelectorAll('.case-policy p')
+      expect(rows[0]?.textContent).toMatch(/下单 10\/12 10:00.*无覆盖版本/)
+      expect(rows[1]?.textContent).toContain('申请时间待补')
+      expect(rows[2]?.textContent).toContain('事件待补')
     } finally {
       app.unmount()
     }

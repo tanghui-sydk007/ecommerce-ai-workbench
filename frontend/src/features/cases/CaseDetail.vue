@@ -21,6 +21,12 @@ const variants = computed(() => {
 })
 const policyClock = { ORDER: '下单', APPLICATION: '申请', UNKNOWN: '事件待补' }
 
+function policyMoment(policy: Detail['policies'][number]) {
+  const event = policyClock[policy.event]
+  if (policy.timeDisputed || policy.event === 'UNKNOWN') return event
+  return policy.at ? `${event} ${when(policy.at)}` : `${event}时间待补`
+}
+
 function millimeters(text: string | null) {
   const match = /^(\d+(?:\.\d+)?)\s*(mm|cm)$/i.exec(text?.trim() ?? '')
   if (!match) return null
@@ -93,24 +99,29 @@ const different = computed(() => {
           厚度 {{ fact.value }} {{ fact.unit }} · 对外答复 v{{ fact.version }} · 证据 #{{ fact.evidenceRevision }}
         </dd>
         <template v-if="data.advice.page">
-          <dt>当前展示</dt><dd>{{ data.advice.page.mapping }} · {{ data.advice.page.position }}
+          <dt>历史快照</dt><dd>{{ data.advice.page.mapping }} · {{ data.advice.page.position }}
             图片 {{ data.advice.page.image }}，正文 {{ data.advice.page.body }} · {{ when(data.advice.page.observed) }}</dd>
-          <dt>推测与反证</dt>
-          <dd><template v-if="different">图片可能误导，正文与图片相矛盾。</template>缺购买时页面，无法确定买家当时所见。</dd>
+        </template>
+        <template v-if="data.advice.page || data.advice.citations.length">
+          <dt>页面待核</dt>
+          <dd><template v-if="different">快照中正文与图片相矛盾，图片可能误导。</template>当前展示待核。缺购买时页面，无法确定买家当时所见。</dd>
         </template>
       </dl>
     </section>
     <section class="case-policy">
       <h3>政策依据 · 日本站</h3>
       <p v-for="policy in data.policies" :key="policy.name">
-        <strong>{{ policy.name }}</strong> · {{ policyClock[policy.event] }}
+        <strong>{{ policy.name }}</strong> · {{ policyMoment(policy) }}
         <template v-if="policy.rule && policy.at">
-          {{ when(policy.at) }} → {{ policy.rule.market }} {{ policy.rule.version }}
+          → {{ policy.rule.market }} {{ policy.rule.version }}
           <small>{{ policy.rule.basis }} · {{ when(policy.rule.from) }} 起
             {{ policy.rule.until ? '至 ' + when(policy.rule.until) + ' 前' : '，未设结束' }}</small>
         </template>
         <template v-else-if="policy.timeDisputed"> · 来源时间有变，核实前暂停引用政策</template>
-        <template v-else> · 暂不适用任何版本，转人工查证</template>
+        <template v-else-if="policy.at">
+          · {{ policy.noCoverage ? '该时点无覆盖版本' : '版本或依据待核' }}，转人工查证
+        </template>
+        <template v-else> · 转人工查证</template>
       </p>
     </section>
     <section class="case-reply">

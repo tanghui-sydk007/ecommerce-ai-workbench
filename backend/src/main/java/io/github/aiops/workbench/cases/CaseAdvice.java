@@ -1,7 +1,7 @@
 package io.github.aiops.workbench.cases;
 
+import java.time.Clock;
 import java.time.OffsetDateTime;
-import java.time.ZoneOffset;
 import java.util.List;
 import java.util.UUID;
 import java.util.stream.Stream;
@@ -28,11 +28,13 @@ public class CaseAdvice {
     private final Catalog catalog;
     private final AnswerPreview answers;
     private final AccessControl access;
+    private final Clock clock;
 
-    CaseAdvice(Catalog catalog, AnswerPreview answers, AccessControl access) {
+    CaseAdvice(Catalog catalog, AnswerPreview answers, AccessControl access, Clock clock) {
         this.catalog = catalog;
         this.answers = answers;
         this.access = access;
+        this.clock = clock;
     }
 
     private static Finding pending(String reason) {
@@ -63,9 +65,12 @@ public class CaseAdvice {
         var proof = catalog.proofs(ledger).stream().filter(p -> p.mapping().equals(label.mapping())
                 && p.lot().equals(label.lot())).findFirst().orElse(null);
         if (proof == null) return pending("先核标签批次与商品映射");
+        var now = OffsetDateTime.now(clock);
         var result = answers.ask(ledger, new AnswerPreview.Question(label.mapping(), FactQuery.Use.OWNED, proof.id(),
-                OffsetDateTime.now(ZoneOffset.UTC), intake.language(), intake.measurement()));
+                now, intake.language(), intake.measurement()));
         var page = feed.currentPage(label.mapping());
+        if (page != null && (!label.mapping().equals(page.mapping()) || page.observed() == null
+                || page.observed().isAfter(now) || page.position() == null || page.position().isBlank())) page = null;
         if (!result.basis().pending().isEmpty() || result.basis().decisions().isEmpty()) {
             return new Finding("等候可对外答复的审核依据，无需再次索取标签", null, List.of(), null, page);
         }
@@ -74,7 +79,7 @@ public class CaseAdvice {
         var reply = result.reply();
         var text = String.join(" ", Stream.of(List.of(reply.text()), reply.excerpts(), reply.conditions(),
                 List.of(reply.followUp())).flatMap(List::stream).filter(s -> !s.isBlank()).toList());
-        return new Finding(reply.followUp().isBlank() ? "只说明已核厚度条件，购买时页面与责任待查" : intake.missing(),
+        return new Finding(reply.followUp().isBlank() ? "只说明已核厚度条件，当前展示待核，购买时页面与责任待查" : intake.missing(),
                 text, citations, CaseStore.digest(result.ruleVersion(), row.market(), label, proof.id(), citations, text), page);
     }
 }

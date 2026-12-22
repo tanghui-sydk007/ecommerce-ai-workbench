@@ -1000,6 +1000,10 @@ class CaseDeskIT {
 
     private static Stream<Arguments> changedEvidence() {
         return Stream.of(true, false).flatMap(revision -> Stream.of(
+                Arguments.of(revision, false, "先ほどお伝えしたのは横幅です。厚みを測ったことはありません。", "厚度及单位"),
+                Arguments.of(revision, false, "先ほどの数字は推測で、実測値ではありません。", "厚度及单位"),
+                Arguments.of(revision, false, "取り付けはもう大丈夫です。欠品しているネジを送ってください。", "当前诉求"),
+                Arguments.of(revision, false, "今は、領収書の再発行だけお願いします。", "当前诉求"),
                 Arguments.of(revision, false, "先ほどの数字はカタログから引用しました。手元の板はまだ測っていません。", "厚度及单位"),
                 Arguments.of(revision, false, "天板はまだ測っておりません。先ほどの数値は推測です。", "厚度及单位"),
                 Arguments.of(revision, false, "設置は終わりました。今は領収書の再発行だけお願いします。", "当前诉求"),
@@ -1053,6 +1057,146 @@ class CaseDeskIT {
         assertEquals("32 mm", resumed.intake().measurement());
         assertTrue(resumed.advice().publicText().contains("32 mm"));
         assertEquals(released.missingAtHandoff(), resumed.missingAtHandoff());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void supplementalLabelIsVerifiedByItsOwnProof(boolean wrongInitial) {
+        approveRanges();
+        when(feed.inbox(merchant)).thenReturn(List.of(first));
+        var original = ticket("A", "one", "a", mail("1", "m", 1, "a", 40));
+        var wrong = label("B", "a", "L-JP", "LOT-1", "B/proof");
+        when(feed.ticket(first)).thenReturn(wrongInitial ? withLabel(original, wrong) : original);
+        desk.sync(feed, merchant, shop);
+        var before = read(first);
+        assertNull(before.label());
+        var verifyLabel = new Command(UUID.randomUUID(), before.version(), before.assignment(), Kind.LABEL, null, null);
+        when(feed.label(first)).thenReturn(wrong);
+        assertThrows(CaseDesk.Conflict.class, () -> write(first, verifyLabel));
+        var valid = label("A", "a", "L-JP", "LOT-1", "A/manual");
+        when(feed.label(first)).thenReturn(valid);
+        var after = write(first, verifyLabel);
+        assertEquals("A/manual", after.history().getFirst().ref());
+        assertEquals(valid, after.label());
+        assertTrue(after.advice().publicText().contains("範囲外"));
+        assertEquals(after, write(first, verifyLabel));
+        assertEquals(1, desk.sync(feed, merchant, shop).counts().verifiedB());
+        assertEquals(after, read(first));
+        when(feed.label(first)).thenReturn(new Label(valid.order(), valid.line(), valid.edition(), valid.mapping(),
+                valid.lot(), new Evidence("A", valid.proof().reference(), at.plusMinutes(1))));
+        assertNull(read(first).label());
+        assertEquals(0, desk.queue(feed, merchant, shop).counts().verifiedB());
+        assertEquals(after.history(), read(first).history());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aSupplementedLineCannotBeChangedByReplayingTheUnlinkedRevision(boolean newDelivery) {
+        when(feed.inbox(merchant)).thenReturn(List.of(first));
+        var missing = ticket("A", "one", null, mail("1", "m", 1, null, 31));
+        when(feed.ticket(first)).thenReturn(missing);
+        desk.sync(feed, merchant, shop);
+        assertNull(read(first).line());
+        var linked = ticket("A", "one", "a", mail("1", "m", 1, "a", 31));
+        when(feed.ticket(first)).thenReturn(linked);
+        desk.sync(feed, merchant, shop);
+        var active = read(first);
+        assertEquals("a", active.line());
+        assertEquals("31 mm", active.intake().measurement());
+        assertEquals(2, active.version());
+        var before = newDelivery ? write(first, useAnswer(active, Kind.DRAFT, active)) : active;
+        for (var replay : List.of(missing, linked)) {
+            when(feed.ticket(first)).thenReturn(replay);
+            desk.sync(feed, merchant, shop);
+            assertEquals(before, read(first));
+        }
+        String delivery = newDelivery ? "new-delivery" : "1";
+        when(feed.ticket(first)).thenReturn(ticket("A", "one", "a", mail(delivery, "m", 1, "b", 31)));
+        desk.sync(feed, merchant, shop);
+        var disputed = read(first);
+        var old = useAnswer(disputed, Kind.ADOPT, active);
+        assertAll(() -> assertTrue(disputed.conflict()), () -> assertNull(disputed.advice().publicText()),
+                () -> assertTrue(disputed.history().stream().allMatch(CaseDesk.Activity::stale)),
+                () -> assertThrows(CaseDesk.Conflict.class, () -> write(first, old)));
+        assertEquals(before.version() + 1, disputed.version());
+        assertEquals(before.mail(), disputed.mail());
+        assertEquals(before.history().size(), disputed.history().size());
+        desk.sync(feed, merchant, shop);
+        assertThrows(CaseDesk.Conflict.class, () -> write(first, old));
+        assertEquals(disputed, read(first));
+    }
+
+    @Test
+    void continuingTheSameQuestionKeepsTheOriginalAnswerAndOneAdoption() {
+        approveRanges();
+        when(feed.inbox(merchant)).thenReturn(List.of(first));
+        var original = receive(installation().mail().getFirst());
+        write(first, useAnswer(original, Kind.DRAFT, original));
+        var next = receive(new Mail("2", "follow", 1, "引き続き同じトレーの件です。", "a", at.plusMinutes(1)));
+        assertEquals("40 mm", next.intake().measurement());
+        assertEquals(original.advice(), next.advice());
+        var adopt = useAnswer(next, Kind.ADOPT, original);
+        var saved = write(first, adopt);
+        assertEquals(saved, write(first, adopt));
+        assertEquals(List.of(Kind.DRAFT, Kind.ADOPT), read(first).history().stream().map(CaseDesk.Activity::kind).toList());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"other", "future", "missing", "valid"})
+    void onlyObservedEvidenceForTheRequestedMappingCanReachTheDetail(String scenario) {
+        approveRanges();
+        when(feed.inbox(merchant)).thenReturn(List.of(first));
+        when(feed.ticket(first)).thenReturn(installation());
+        var page = new Observation(scenario.equals("other") ? "L-US" : "L-JP", "image-2", "45 mm", "35 mm",
+                switch (scenario) {
+                    case "future" -> at.plusYears(100);
+                    case "missing" -> null;
+                    default -> at;
+                });
+        when(feed.currentPage("L-JP")).thenReturn(page);
+        desk.sync(feed, merchant, shop);
+        var advice = read(first).advice();
+        assertEquals(scenario.equals("valid") ? page : null, advice.page());
+        assertTrue(advice.publicText().contains("範囲外"));
+        assertTrue(advice.next().contains("购买时页面"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aKnownPolicyClockIsIndependentOfVersionCoverage(boolean covered) {
+        when(feed.inbox(merchant)).thenReturn(List.of(first));
+        var ordered = at.minusMonths(2);
+        when(feed.ticket(first)).thenReturn(withEvents(installation(), ordered, null));
+        var rule = new Policy.Rule("JP", "v1", Policy.Event.ORDER, covered ? ordered : at.minusMonths(1), null, "手册");
+        var application = new Policy.Rule("JP", "v2", Policy.Event.APPLICATION, ordered, null, "手册");
+        when(feed.policies("JP")).thenReturn(List.of(new Provision("下单", List.of(rule)),
+                new Provision("申请", List.of(application)), new Provision("不明", List.of(rule, application))));
+        desk.sync(feed, merchant, shop);
+        var policies = read(first).policies();
+        assertEquals(Policy.Event.ORDER, policies.get(0).event());
+        assertEquals(ordered, policies.get(0).at());
+        assertEquals(covered ? rule : null, policies.get(0).rule());
+        assertEquals(Policy.Event.APPLICATION, policies.get(1).event());
+        assertNull(policies.get(1).at());
+        assertNull(policies.get(1).rule());
+        assertEquals(Policy.Event.UNKNOWN, policies.get(2).event());
+        assertNull(policies.get(2).at());
+        assertNull(policies.get(2).rule());
+    }
+
+    @Test
+    void aPublishableAnswerDoesNotResolvePurchaseEvidenceAtHandoff() {
+        approveRanges();
+        when(feed.inbox(merchant)).thenReturn(List.of(first));
+        var before = receive(installation().mail().getFirst());
+        assertTrue(before.advice().publicText().contains("範囲外"));
+        assertTrue(before.advice().next().contains("购买时页面与责任"));
+        var release = new Assignments.Change(UUID.randomUUID(), before.assignment(), Assignments.Reason.MISSING_PROOF);
+        desk.assign(feed, first, ledger, null, Assignments.Operation.RELEASE, release);
+        var after = read(first);
+        assertEquals(before.advice().next(), after.missingAtHandoff().get(after.assignment()));
+        desk.assign(feed, first, ledger, null, Assignments.Operation.RELEASE, release);
+        assertEquals(after, read(first));
     }
 
     private void approveRanges() {

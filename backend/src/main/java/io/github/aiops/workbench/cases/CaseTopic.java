@@ -17,12 +17,13 @@ enum CaseTopic {
             + "|(?:が|は)?(?:でき|出来|られ|可能)(?:ます|る|です)?(?:か|でしょうか))"
             + "(?=$|[。!?、,])");
     private static final Pattern RESOLVED = Pattern.compile(INSTALL
-            + "(?:の件|の問題|作業)?(?:は|が|も|を)?(?:無事に?)?"
+            + "(?:の件|の問題|作業)?(?:は|が|も|を)?(?:無事に?|もう|既に|すでに)?"
             + "(?:解決し(?:た|ました)|解決済み?|完了し(?:た|ました)|不要になった|不要になりました"
+            + "|大丈夫(?:です)?|問題(?:は|が)?ありません"
             + "|終わ(?:った|りました)|終え(?:た|ました)|(?:でき|出来|られ)(?:た|ました))(?=$|[。!、,]|ので|から)");
     private static final Pattern ONLY_REQUEST = Pattern.compile(
-            "(?:今は|今回は|次は|あとは|代わりに)([^。!?、,]+?)(?:だけ|のみ)(?:を|が)?"
-            + "(?:お願い|希望|知りたい|教えて|してほしい)");
+            "(?:今は|今回は|次は|あとは|代わりに)[、,:]?\\s*([^。!?、,]+?)(?:だけ|のみ)(?:を|が)?"
+            + "(?:お願い|希望|知りたい|教えて|してほしい|送って|ください|下さい)");
     private static final String OTHER = "(?:返品|返金|交換|キャンセル)";
     private static final Pattern OTHER_REQUEST = Pattern.compile(OTHER);
     // Suppress only an explicitly negated request, never other requests in the same message.

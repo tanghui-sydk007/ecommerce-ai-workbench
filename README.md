@@ -85,6 +85,7 @@ python3 -m http.server 3000 --bind 127.0.0.1 --directory prototype
 - 第二单先索取实物标签。用「核对本单补充标签」回读合成来源，核对两单已核 B。对外拟答允许改写问候与落款。分别查看采纳、原工单发送凭据和沟通结束记录。第二单没有发送凭据。
 - 「同步原工单改期」只在有较新的同票凭据时显示。改期原因和期限一起回读，旧凭据不会撤销新提醒。人员变动后从原待办认领，回读当时的缺项、原因和证据。授权调整只在专项测试的一次性数据库中执行。没有获权人时，岗位维护者仅见配置提示。
 - 同步遇到买家或订单关联冲突时，先核对原工单。该票回滚，其他获准工单仍可同步。日期更正未经核实时，暂停引用依赖该时点的政策。实物标签与原凭据不符时，详情、统计和交接均待核。
+- 「历史快照」只反映标注时点的图文。当前展示、购买时页面和责任要分别核实。已审的安装条件可用于拟答，退回时仍保留页面和责任待查。政策缺少覆盖版本时保留已知事件和时间。
 
 <a id="cases-check"></a>
 
@@ -108,6 +109,12 @@ python3 -I -B -X utf8 validation/cases.py --load
 ```sh
 python3 -I -B -X utf8 validation/case_followups.py --chromium /usr/bin/chromium
 python3 -I -B -X utf8 validation/case_followups.py --replay
+```
+
+[补证、来源与页面时点复验](./docs/日店客服验收.md#补证来源与页面时点复验)包括标签错单后补证、已补行的重放、量错尺寸、改问其他事项、缺少覆盖版本和待核事项交接。只复跑本轮来信时，在浏览器命令末尾加 `--sample width guess resolved exclusive`。另运行以下命令核对客服证据。在包含 #33 的组合版本末尾追加 `--display`，同时核对获准的较新图文观测。
+
+```sh
+python3 -I -B -X utf8 validation/case_evidence.py --chromium /usr/bin/chromium
 ```
 
 ### 复跑共用骨架验收（#8）

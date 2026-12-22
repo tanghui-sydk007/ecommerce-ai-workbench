@@ -16,7 +16,7 @@ import io.github.aiops.workbench.cases.CaseFeed.Mail;
 
 /** Deterministic local extraction. Only the latest revision of an excerpt is an input. */
 public final class CaseIntake {
-    static final String VERSION = "local-intake-ja-v7";
+    static final String VERSION = "local-intake-ja-v8";
     static final String MANUAL = "未识别语言或意图，转人工核对";
     private static final String BOARD = "(?:(?:うち|自宅|私|机|デスク)の|この)?"
             + "(?:天板(?:の厚(?:み|さ))?|(?:机|デスク)の厚(?:み|さ))(?:は|が|:)?";
@@ -45,13 +45,20 @@ public final class CaseIntake {
             + "|カタログ|仕様書|説明書|商品ページ|商品説明|マニュアル)";
     private static final Pattern REFERENCE_MENTION = Pattern.compile(REFERENCE);
     // Attribute the reported reading itself. A separate comparison with a catalog does not retract it.
-    private static final String ESTIMATE = "(?:推測|推定|目測|概算|見込み|予想|目安|想像|憶測)"
-            + "(?:です|でした|した|しました|にすぎません|に過ぎません|になります|[、,]|$)";
+    private static final String REPORT = "(?:その|この|" + PREVIOUS + "の?)?" + MEASURE
+            + "|" + PREVIOUS + "(?:お?伝えした|書いた|記載した|回答した|お?知らせした)の";
+    // The predicate refers to the prior number. A new remark about width alone says nothing about thickness.
+    private static final String NON_THICKNESS = "(?:横幅|横の長さ|幅|奥行き?|高さ|長さ|縦幅|横寸法)";
+    private static final String ESTIMATE = "(?:推測|推定|目測|概算|見込み|予想|目安|想像|憶測)";
+    private static final String NON_MEASUREMENT = "(?:" + NON_THICKNESS + "|" + ESTIMATE + ")"
+            + "(?:です|でした|だ|した|しました|にすぎません|に過ぎません|になります|で?(?=[、,]|$))";
+    private static final String NOT_MEASURED = "実測(?:値|したもの)?(?:では|じゃ)(?:ありません|ない|なく)";
+    private static final Pattern NO_ACTUAL_VALUE = Pattern.compile("(?:^|[、,])" + NOT_MEASURED);
     private static final Pattern INDIRECT_READING = Pattern.compile(
-            "(?:(?<![0-9.])" + LENGTH + "|(?:その|この|" + PREVIOUS + "の?)?" + MEASURE + ")"
+            "(?:(?<![0-9.])" + LENGTH + "|" + REPORT + ")"
             + "(?:というの)?(?:は|が|って)(?:実は|あくまで|単なる)?"
-            + "(?:" + REFERENCE + "(?:の|に|から|より|で|を|値)|" + ESTIMATE
-            + "|実測(?:値|したもの)?(?:では|じゃ)(?:ありません|ない|なく))", Pattern.CASE_INSENSITIVE);
+            + "(?:" + REFERENCE + "(?:の|に|から|より|で|を|値)|" + NON_MEASUREMENT
+            + "|" + NOT_MEASURED + ")", Pattern.CASE_INSENSITIVE);
     private static final Pattern NOT_YET_MEASURED = Pattern.compile(
             "(?:^|(?:" + DESK + "|" + MEASURE + ")[^。!?]*)(?:これから|今から|後で|あとで|後ほど|後日|明日)"
             + "(?:改めて)?(?:測り|測る|測定|実測|計測)"
@@ -64,6 +71,7 @@ public final class CaseIntake {
     private static final Pattern UNKNOWN = Pattern.compile(MEASURE
             + "[^。!]*(?:不明|未確認|(?:分|わ)か(?:らな|りません))"
             + "|(?:" + MEASURE + "|" + DESK + ")[^。!]*(?:未(?:計測|測定|実測)"
+            + "|(?:測った|(?:測定|計測|実測)した)こと(?:が|は|も)?(?:ありません|ない|無い|なく)"
             + "|(?:測[っれ]|(?:測定|計測|実測)し)て(?:は)?(?:いな|いません|ません|おりません|おらず|ない))");
     private static final Pattern UNITLESS = Pattern.compile(
             "(?:" + BOARD + "|(?:厚さ|厚み|実測値?|寸法)(?:は|が|:)?)"
@@ -183,7 +191,8 @@ public final class CaseIntake {
                 // A postscript can retract an assertion earlier in this very message.
                 if (CORRECTION_NOTICE.matcher(clause).matches()) {
                     correctionNotice = true;
-                } else if (WITHDRAWAL.matcher(clause).find() || OTHER_DESK.matcher(clause).find()) {
+                } else if (WITHDRAWAL.matcher(clause).find() || OTHER_DESK.matcher(clause).find()
+                        || NO_ACTUAL_VALUE.matcher(clause).find()) {
                     assertions.clear();
                     withdrawal = true;
                 }

@@ -53,6 +53,7 @@ public interface CaseFeed {
     List<ObjectKey> inbox(UUID merchant);
     Ticket ticket(ObjectKey key);
     List<Provision> policies(String market);
+    /** The case source's dated snapshot. This cannot establish the live page or the page at purchase. */
     Observation currentPage(String mapping);
     Label label(ObjectKey key);
     Deadline correction(ObjectKey key);

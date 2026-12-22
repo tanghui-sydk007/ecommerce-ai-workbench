@@ -42,7 +42,8 @@ public class CaseDesk {
     public record Item(UUID id, String ticket, String order, String edition, Instant due, int messages,
                        UUID owner, boolean mine, boolean canClaim, boolean ended) {}
     public record Queue(CaseRules.Counts counts, List<Item> items, boolean canSync) {}
-    public record Match(String name, Policy.Event event, OffsetDateTime at, Policy.Rule rule, boolean timeDisputed) {}
+    public record Match(String name, Policy.Event event, OffsetDateTime at, Policy.Rule rule,
+                        boolean timeDisputed, boolean noCoverage) {}
     public record Activity(long revision, UUID actor, Kind kind, String ref, Instant observed, Instant due,
                            Instant at, String draft, boolean stale) {}
     public record Detail(Item item, String source, String line, String zone, String deadlineRef,
@@ -133,17 +134,11 @@ public class CaseDesk {
     private Match lookup(Provision provision, String market, CaseStore.Row row) {
         var order = row.orderDisputed() ? null : zoned(row.orderedAt(), row.sourceZone());
         var applied = row.applicationDisputed() ? null : zoned(row.appliedAt(), row.sourceZone());
-        var rule = Policy.select(market, provision.revisions(), order, applied);
-        var event = rule == null ? Policy.Event.UNKNOWN : rule.event();
-        var at = switch (event) {
-            case ORDER -> order;
-            case APPLICATION -> applied;
-            case UNKNOWN -> null;
-        };
+        var match = Policy.resolve(market, provision.revisions(), order, applied);
         boolean disputed = provision.revisions().stream().filter(r -> market.equals(r.market())).anyMatch(r ->
                 r.event() == Policy.Event.ORDER && row.orderDisputed()
                         || r.event() == Policy.Event.APPLICATION && row.applicationDisputed());
-        return new Match(provision.name(), event, at, rule, disputed);
+        return new Match(provision.name(), match.event(), match.at(), match.rule(), disputed, match.noCoverage());
     }
 
     private static Ticket source(CaseFeed feed, ObjectKey key, CaseStore.Row row) {
@@ -273,9 +268,8 @@ public class CaseDesk {
         var label = store.confirmedLabel(feed, key, source(feed, key, row), row, line);
         var intake = CaseIntake.extract(store.mail(key), true, label != null);
         if (!intake.missing().isEmpty()) return intake.missing();
-        // A complete buyer report can still lack an authorized, approved answer.
-        var finding = advice.check(ledger, feed, row, line, label, intake);
-        return finding.publicText() == null ? finding.next() : "";
+        // An approved fit answer does not establish what the buyer saw at purchase.
+        return advice.check(ledger, feed, row, line, label, intake).next();
     }
 
     private static Attachment checked(Attachment attachment, CaseStore.Row row) {

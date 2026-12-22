@@ -160,16 +160,20 @@ def main():
     options = argparse.ArgumentParser(description=__doc__)
     options.add_argument("--chromium")
     options.add_argument("--replay", action="store_true", help="单独观察四路同键采纳与超时后的回读及重放")
-    options.add_argument("--sample", nargs="+", choices=("catalog", "estimate", "receipt", "photo"),
-                         help="仅复跑选中的独立场景")
-    options.add_argument("--baseline", action="store_true", help="只对 7207e94a 的合包复现旧行为")
-    args = options.parse_args()
     samples = [
         ("catalog", [("C3", 2, "先ほどの数字はカタログから引用しました。手元の板はまだ測っていません。")], "厚度及单位"),
         ("estimate", [("C3", 2, "天板はまだ測っておりません。先ほどの数値は推測です。")], "厚度及单位"),
         ("receipt", [("next", 1, "設置は終わりました。今は領収書の再発行だけお願いします。")], "当前诉求"),
         ("photo", [("other", 1, "返品を希望します。"), ("extra", 1, "先日取り付けたときの写真を添付します。")], "当前诉求"),
+        ("width", [("follow", 1, "先ほどお伝えしたのは横幅です。厚みを測ったことはありません。")], "厚度及单位"),
+        ("guess", [("follow", 1, "先ほどの数字は推測で、実測値ではありません。")], "厚度及单位"),
+        ("resolved", [("follow", 1, "取り付けはもう大丈夫です。欠品しているネジを送ってください。")], "当前诉求"),
+        ("exclusive", [("follow", 1, "今は、領収書の再発行だけお願いします。")], "当前诉求"),
     ]
+    options.add_argument("--sample", nargs="+", choices=[sample[0] for sample in samples],
+                         help="仅复跑选中的独立场景")
+    options.add_argument("--baseline", action="store_true", help="在旧合包复现所选场景的错误采纳")
+    args = options.parse_args()
     env = toolchain.environment()
     jar = ROOT / dev.JAR
     dev.check_jar(jar)

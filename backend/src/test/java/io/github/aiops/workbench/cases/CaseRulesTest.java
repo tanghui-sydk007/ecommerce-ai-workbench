@@ -37,6 +37,46 @@ class CaseRulesTest {
     }
 
     @ParameterizedTest
+    @ValueSource(strings = {"先ほどお伝えしたのは横幅です。厚みを測ったことはありません。",
+            "先ほどの数字は推測で、実測値ではありません。", "前回の数値は奥行きでした。",
+            "先ほどお伝えしたのは幅です。", "厚さを測ったことがないです。", "天板は計測したことがありません。",
+            "先ほどの40mmは横幅です。", "先ほどの寸法は目測で、まだ確認中です。", "実測値ではありません。"})
+    void aDifferentDimensionOrExplicitNonMeasurementRetractsThickness(String text) {
+        var result = followUp(text);
+        assertNull(result.measurement());
+        assertTrue(result.needsReview());
+        assertTrue(result.missing().contains("厚度及单位"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"取り付けはもう大丈夫です。欠品しているネジを送ってください。",
+            "今は、領収書の再発行だけお願いします。", "今は領収書の再発行だけお願いします。",
+            "設置の件は大丈夫です。", "今回は、納品書の送付のみを希望します。", "あとは、説明書だけ送ってください。"})
+    void aResolvedInstallationOrAnExclusiveNewRequestSuspendsInstallation(String text) {
+        var result = followUp(text);
+        assertNull(result.measurement());
+        assertTrue(result.needsReview());
+        assertTrue(result.missing().contains("当前诉求"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"引き続き同じトレーの件です。", "横幅はまだ測っていません。",
+            "先ほどの数字は推測ではなく、実測値です。", "取り付けはもう大丈夫ですか？",
+            "取り付けはまだ大丈夫ではありません。", "今は、取り付け方法だけ教えてください。"})
+    void anUnrelatedDimensionOrAnInstallationQuestionKeepsTheReading(String text) {
+        var result = followUp(text);
+        assertEquals("40 mm", result.measurement());
+        assertEquals("安装适配", result.intent());
+        assertFalse(result.needsReview());
+    }
+
+    @Test
+    void aCorrectionCanDistinguishWidthFromThickness() {
+        assertEquals("32 mm", followUp("先ほどの数字は横幅です。天板の厚さは32mmです。").measurement());
+        assertEquals("32 mm", followUp("先ほどの数値は推測で、実測値ではありません。実測は32mmです。").measurement());
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {"先ほどの数字はカタログから引用しました。手元の板はまだ測っていません。",
             "天板はまだ測っておりません。先ほどの数値は推測です。", "手元の板はまだ測っていません。",
             "天板はまだ測っておりません。", "天板はまだ測っていません。", "天板の厚さはまだ分かりません。",

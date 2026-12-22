@@ -164,9 +164,11 @@ def screenshot(page, name):
 
 
 def observations(page):
-    # Vary only the synthetic current image in the detail response. Keep all other evidence identical.
+    # Vary only the synthetic snapshot in the detail response. Keep all other evidence identical.
     path = "**/api/demo/cases/" + J1
     detail = page.locator(".case-detail")
+    expect(detail).to_contain_text("历史快照")
+    expect(detail).to_contain_text("当前展示待核")
     expect(detail).to_contain_text("图片 45 mm，正文 35 mm")
     expect(detail).to_contain_text("正文与图片相矛盾")
 

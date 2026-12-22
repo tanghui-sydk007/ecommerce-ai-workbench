@@ -10,23 +10,31 @@ public final class Policy {
     public enum Event { ORDER, APPLICATION, UNKNOWN }
     public record Rule(String market, String version, Event event, OffsetDateTime from, OffsetDateTime until,
                        String basis) {}
+    record Resolution(Event event, OffsetDateTime at, Rule rule, boolean noCoverage) {}
 
     public static Rule select(String market, List<Rule> versions, OffsetDateTime ordered, OffsetDateTime applied) {
+        return resolve(market, versions, ordered, applied).rule();
+    }
+
+    static Resolution resolve(String market, List<Rule> versions, OffsetDateTime ordered, OffsetDateTime applied) {
         var candidates = versions.stream().filter(rule -> market.equals(rule.market())).toList();
-        // A missing lower bound could overlap any other revision of this provision.
-        if (candidates.isEmpty() || candidates.stream().anyMatch(rule -> rule.event() == null || rule.from() == null)
-                || candidates.stream().map(Rule::event).distinct().count() != 1) return null;
-        var at = switch (candidates.getFirst().event()) {
+        var clocks = candidates.stream().map(Rule::event).distinct().toList();
+        var event = clocks.size() == 1 && clocks.getFirst() != null ? clocks.getFirst() : Event.UNKNOWN;
+        var at = switch (event) {
             case ORDER -> ordered;
             case APPLICATION -> applied;
             case UNKNOWN -> null;
         };
-        if (at == null) return null;
+        // The event can be known even if the source cannot establish a single usable interval.
+        if (at == null || candidates.stream().anyMatch(rule -> rule.from() == null
+                || rule.until() != null && !rule.from().isBefore(rule.until()))) {
+            return new Resolution(event, at, null, false);
+        }
         var matches = candidates.stream().filter(rule -> !at.isBefore(rule.from())
                 && (rule.until() == null || at.isBefore(rule.until()))).toList();
-        if (matches.size() != 1) return null;
-        var match = matches.getFirst();
-        return blank(match.version()) || blank(match.basis()) ? null : match;
+        var rule = matches.size() == 1 ? matches.getFirst() : null;
+        if (rule != null && (blank(rule.version()) || blank(rule.basis()))) rule = null;
+        return new Resolution(event, at, rule, matches.isEmpty());
     }
 
     private static boolean blank(String value) {

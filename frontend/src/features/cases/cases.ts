@@ -50,7 +50,7 @@ export interface Detail {
   correctionReason: string | null
   correctionAvailable: boolean
   mail: { message: string, revision: number, excerpt: string, received: string }[]
-  policies: { name: string, event: 'ORDER' | 'APPLICATION' | 'UNKNOWN', at: string | null, timeDisputed: boolean,
+  policies: { name: string, event: 'ORDER' | 'APPLICATION' | 'UNKNOWN', at: string | null, timeDisputed: boolean, noCoverage: boolean,
     rule: null | { market: string, version: string, basis: string, from: string, until: string | null } }[]
   intake: null | { model: string, language: string, intent: string, product: string, measurement: string | null }
   label: null | { edition: string, lot: string, proof: { reference: string } }
