@@ -30,6 +30,8 @@ public interface CaseFeed {
         public Ticket {
             if (ticket == null || ticket.isBlank() || source == null || source.isBlank()) throw new IllegalArgumentException();
             if (order != null && order.isBlank()) order = null;
+            if (ordered != null) ordered = ordered.truncatedTo(ChronoUnit.MICROS);
+            if (applied != null) applied = applied.truncatedTo(ChronoUnit.MICROS);
             mail = List.copyOf(mail);
             var latest = new HashMap<String, Integer>();
             var linked = new HashMap<String, Integer>();

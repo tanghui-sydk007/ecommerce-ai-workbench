@@ -159,6 +159,34 @@ def screenshot(page, name):
     page.screenshot(path=OUT / f"{name}.png", animations="disabled")
 
 
+def observations(page):
+    # Vary only the synthetic current image in the detail response. Keep all other evidence identical.
+    path = "**/api/demo/cases/" + J1
+    detail = page.locator(".case-detail")
+    expect(detail).to_contain_text("图片 45 mm，正文 35 mm")
+    expect(detail).to_contain_text("正文与图片相矛盾")
+
+    def same(route):
+        response = route.fetch()
+        data = response.json()
+        data["advice"]["page"]["image"] = "35 mm"
+        route.fulfill(response=response, json=data)
+
+    page.route(path, same)
+    try:
+        page.reload()
+        expect(detail).to_contain_text("图片 35 mm，正文 35 mm")
+        expect(detail).not_to_contain_text("矛盾")
+        expect(detail).to_contain_text("缺购买时页面")
+        screenshot(page, "same")
+    finally:
+        page.unroute(path, same)
+    page.reload()
+    expect(detail).to_contain_text("图片 45 mm，正文 35 mm")
+    expect(detail).to_contain_text("正文与图片相矛盾")
+    print("同视口回读图文。45/35 提示差异，35/35 不推断矛盾，均保留购买页缺证。", flush=True)
+
+
 def initial(browser, port, cs, op, west):
     first = login(browser, port, cs)
     second = login(browser, port, op, "cases")
@@ -178,6 +206,7 @@ def initial(browser, port, cs, op, west):
     expect(first.locator(".case-detail")).to_contain_text("[15,35] mm")
     assert "範囲外" in first.locator(".case-reply textarea").input_value()
     screenshot(first, "evidence")
+    observations(first)
     for title, marker in (("att1.txt", "JP-J1"), ("导出本单来信", "C3")):
         with first.expect_download() as download:
             button(first, title).click()
@@ -215,6 +244,22 @@ def initial(browser, port, cs, op, west):
 
 
 def handoffs(browser, port, cs, op, project, tenant, first, second):
+    # Simulate a mismatch in the disposable ticket identity, then restore exactly the same fixture.
+    original = query(port, op, J2)
+    mismatch = f"UPDATE case_contact SET buyer_key=reverse(buyer_key) WHERE store_id='{SHOP}' AND object_id='{J2}'"
+    provision(project, tenant, OP, mismatch + ";")
+    try:
+        with second.expect_response(lambda r: r.url.endswith("/api/demo/cases/sync")) as response:
+            button(second, "同步获准来信").click()
+        assert response.value.status == 409
+        expect(second.locator(".notice")).to_contain_text("来源冲突")
+        expect(second.locator(".case-detail h2")).to_contain_text("JP-J2")
+        assert query(port, op, J2) == original
+    finally:
+        provision(project, tenant, OP, mismatch + ";")
+    query(port, op, "sync", {})
+    assert query(port, op, J2) == original
+    print("冲突工单返回 409，界面提示来源冲突，回读原记录未改，来源恢复后重放一致。", flush=True)
     grant(project, tenant, CS, J2)
     revoke(project, tenant, OP, partial=True)
     private(port, op, J2)
@@ -394,6 +439,33 @@ def measurements(browser, port, users, project, tenant):
     expect(page.locator(".case-status")).to_contain_text("沟通中")
     expect(page.locator(".case-next")).to_contain_text("转人工")
     expect(button(page, "采纳拟答")).to_have_count(0)
+    for excerpt in ("先ほどの数字は誤記です。天板の厚さは未計測です。", "天板の厚さはまだ測定していません。"):
+        lost = revision(excerpt, "C3")
+        reject_old(lost, original)
+        assert lost["intake"]["measurement"] is None and not lost["advice"]["publicText"]
+        page.reload()
+        expect(page.locator(".case-detail")).to_contain_text(excerpt)
+        expect(page.locator(".case-next")).to_contain_text("转人工")
+        expect(button(page, "采纳拟答")).to_have_count(0)
+    revision("もう一度ご確認ください。", "C3")
+    other = revision("トレー取付。天板は3.4cmです。")
+    assert other["intake"]["measurement"] == "34 mm"
+    lost = revision("その数値は隣の机のものです。対象の机はまだ測っていません。", "C3")
+    reject_old(lost, other["advice"])
+    assert lost["intake"]["measurement"] is None and not lost["advice"]["publicText"]
+    page.reload()
+    expect(page.locator(".case-next")).to_contain_text("转人工")
+    expect(button(page, "采纳拟答")).to_have_count(0)
+    confirmed = revision("訂正します。天板は32mmです。", "C3")
+    assert confirmed["intake"]["measurement"] == "32 mm" and "32 mm" in confirmed["advice"]["publicText"]
+    changed = revision("取り付けの件は解決しました。今は返品の申請方法だけを知りたいです。", "C3")
+    reject_old(changed, confirmed["advice"])
+    assert not changed["advice"]["publicText"] and "标签" not in changed["intake"]["missing"]
+    page.reload()
+    expect(page.locator(".case-next")).to_contain_text("转人工")
+    expect(button(page, "采纳拟答")).to_have_count(0)
+    print("误记、未测、另一张桌子和转题均拒绝旧稿，32 mm 明确更正可用。", flush=True)
+    revision("トレー取付。天板は40mmです。")
     retracted = revision("私の机の厚さは40mmです。\n追記：先ほどお伝えした天板の厚さは間違いです。正しい厚さはまだ分かりません。", "C3")
     assert retracted["intake"]["measurement"] is None and not retracted["advice"]["publicText"]
     reject_old(retracted, original)

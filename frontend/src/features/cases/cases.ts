@@ -50,16 +50,17 @@ export interface Detail {
   correctionReason: string | null
   correctionAvailable: boolean
   mail: { message: string, revision: number, excerpt: string, received: string }[]
-  policies: { name: string, event: 'ORDER' | 'APPLICATION' | 'UNKNOWN', at: string | null,
+  policies: { name: string, event: 'ORDER' | 'APPLICATION' | 'UNKNOWN', at: string | null, timeDisputed: boolean,
     rule: null | { market: string, version: string, basis: string, from: string, until: string | null } }[]
   intake: null | { model: string, language: string, intent: string, product: string, measurement: string | null }
   label: null | { edition: string, lot: string, proof: { reference: string } }
+  labelChanged: boolean
   advice: {
     next: string
     publicText: string | null
     basis: string | null
     citations: { decision: string, version: number, evidenceRevision: number, value: string, unit: string }[]
-    page: null | { mapping: string, position: string, image: string, body: string, observed: string }
+    page: null | { mapping: string, position: string, image: string | null, body: string | null, observed: string }
   }
   history: Activity[]
   missingAtHandoff: Record<number, string>

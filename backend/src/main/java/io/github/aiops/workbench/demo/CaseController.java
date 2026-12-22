@@ -13,6 +13,7 @@ import org.springframework.context.annotation.Profile;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 
@@ -44,16 +45,19 @@ class CaseController {
     }
 
     @GetMapping
+    @Transactional(isolation = Isolation.REPEATABLE_READ)
     Inbox list(@AuthenticationPrincipal Identity user) {
         return inbox(user, desk.queue(feed, user.merchantId(), JapanInbox.SHOP));
     }
 
     @PostMapping("/sync")
+    @Transactional(noRollbackFor = CaseDesk.SyncConflict.class)
     Inbox sync(@AuthenticationPrincipal Identity user, @RequestBody Sync request) {
         return inbox(user, desk.sync(feed, user.merchantId(), JapanInbox.SHOP));
     }
 
     @GetMapping("/{id}")
+    @Transactional(isolation = Isolation.REPEATABLE_READ)
     CaseDesk.Detail detail(@AuthenticationPrincipal Identity user, @PathVariable UUID id) {
         return desk.detail(feed, key(user, id), accounts.merchant(user).materials(), DemoAccounts.colleague(user));
     }
@@ -67,7 +71,7 @@ class CaseController {
     @PostMapping("/{id}/assign/{operation}")
     Inbox assign(@AuthenticationPrincipal Identity user, @PathVariable UUID id,
                  @PathVariable Assignments.Operation operation, @RequestBody Assignments.Change change) {
-        desk.assign(key(user, id), DemoAccounts.colleague(user), operation, change);
+        desk.assign(feed, key(user, id), DemoAccounts.colleague(user), operation, change);
         return list(user);
     }
 
@@ -88,8 +92,9 @@ class CaseController {
     }
 
     @GetMapping("/{id}/intake")
+    @Transactional(isolation = Isolation.REPEATABLE_READ)
     CaseIntake.Result intake(@AuthenticationPrincipal Identity user, @PathVariable UUID id) {
-        return desk.extract(key(user, id));
+        return desk.extract(feed, key(user, id));
     }
 
     @ExceptionHandler(CaseDesk.Conflict.class)

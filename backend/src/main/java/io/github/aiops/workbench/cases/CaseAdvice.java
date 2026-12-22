@@ -42,6 +42,9 @@ public class CaseAdvice {
     Finding check(ObjectKey ledger, CaseFeed feed, CaseStore.Row row, String line, Label label, CaseIntake.Result intake) {
         if (row.conflict()) return pending("同一来源修订出现异文，先回原工单核对");
         if (row.orderRef() == null || line == null) return pending("先关联订单行，不推断款式");
+        if (intake != null && intake.needsReview() && !"安装适配".equals(intake.intent())) {
+            return pending(intake.missing());
+        }
         if (intake == null || !"ja-JP".equals(intake.language()) || !"安装适配".equals(intake.intent())) {
             return pending("未识别语言或意图，转人工核对");
         }

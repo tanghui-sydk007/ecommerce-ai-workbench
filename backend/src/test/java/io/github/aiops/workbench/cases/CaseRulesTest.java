@@ -19,6 +19,53 @@ class CaseRulesTest {
     private final OffsetDateTime boundary = OffsetDateTime.parse("2026-12-10T00:00:00+09:00");
 
     @Test
+    void aRuleMustCarryASubstantiveBasisEvenWhenVersionAndApplicationMatch() {
+        var valid = new Rule("JP", "v3", Event.APPLICATION, boundary, null, "申请手册第三版");
+        assertEquals(valid, Policy.select("JP", List.of(valid), order, application));
+        for (var basis : new String[]{" ", "　", "\u00a0", "", null}) {
+            var missing = new Rule("JP", "v3", Event.APPLICATION, boundary, null, basis);
+            assertNull(Policy.select("JP", List.of(missing), order, application));
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"先ほどの数字は誤記です。天板の厚さは未計測です。", "天板の厚さはまだ測定していません。",
+            "その数値は隣の机のものです。対象の机はまだ測っていません。", "その数値は別のデスクのものです。",
+            "先ほどの数値は誤記でした。", "机の厚みは計測していないです。"})
+    void noReliableMeasurementAfterMistakeOrWrongObject(String text) {
+        var first = new CaseFeed.Mail("1", "m", 1, "トレー取付。天板は3.4cmです。", "a", order);
+        var next = new CaseFeed.Mail("2", "n", 1, text, "a", order.plusMinutes(1));
+        var corrected = new CaseFeed.Mail("3", "p", 1, "訂正します。天板は32mmです。", "a", order.plusMinutes(2));
+        var intake = CaseIntake.extract(List.of(next, first), true, true);
+        assertNull(intake.measurement());
+        assertTrue(intake.needsReview());
+        assertEquals("32 mm", CaseIntake.extract(List.of(corrected, next, first), true, true).measurement());
+    }
+
+    @Test
+    void anExplicitReplacementAfterAMistakeCanStandOnItsOwn() {
+        var first = new CaseFeed.Mail("1", "m", 1, "トレー取付。天板は40mmです。", "a", order);
+        for (var answer : List.of("先ほどの数字は誤記です。天板は32mmです。", "天板の正しい厚さは32mmです。",
+                "訂正します。正しくは3.2cmです。")) {
+            var next = new CaseFeed.Mail("2", "n", 1, answer, "a", order.plusMinutes(1));
+            assertEquals("32 mm", CaseIntake.extract(List.of(first, next), true, true).measurement(), answer);
+        }
+    }
+
+    @Test
+    void installationFollowUpAndChangeOfTopicAreDifferent() {
+        var first = new CaseFeed.Mail("a", "m", 1, "トレーの取り付けに困っています。天板は40mmです。", "a", order);
+        var follow = new CaseFeed.Mail("b", "n", 1, "取り付けの件はまだ解決していません。", "a", order.plusMinutes(2));
+        var changed = new CaseFeed.Mail("c", "p", 1, "取り付けの件は解決しました。今は返品の申請方法だけを知りたいです。",
+                "a", order.plusMinutes(3));
+        assertEquals("安装适配", CaseIntake.extract(List.of(first, follow), true, false).intent());
+        var manual = CaseIntake.extract(List.of(changed, first, follow), true, false);
+        assertNotEquals("安装适配", manual.intent());
+        assertFalse(manual.missing().contains("标签"));
+        assertTrue(manual.needsReview());
+    }
+
+    @Test
     void policyUsesItsOwnEventAndMarket() {
         for (Event event : Event.values()) {
             var rules = List.of(new Rule("JP", "旧", event, order, boundary, "原规则"),
@@ -168,7 +215,8 @@ class CaseRulesTest {
         var denial = new CaseFeed.Mail("d3", "c", 1, "天板は40mmではありません。", "l", order.plusMinutes(5));
         assertTrue(CaseIntake.extract(List.of(first, second), true, true).needsReview());
         assertEquals("32 mm", CaseIntake.extract(List.of(denial, second, first), true, true).measurement());
-        for (var text : List.of("先ほどの40mmを撤回します。", "40mmは誤りです。", "天板は4cmではありません。")) {
+        for (var text : List.of("先ほどの40mmを撤回します。", "40mmは誤りです。", "天板は4cmではありません。",
+                "訂正します。天板は40mmではありません。")) {
             var withdrawn = new CaseFeed.Mail("d3", "c", 1, text, "l", order.plusMinutes(5));
             assertEquals("32 mm", CaseIntake.extract(List.of(first, second, withdrawn), true, true).measurement(), text);
         }

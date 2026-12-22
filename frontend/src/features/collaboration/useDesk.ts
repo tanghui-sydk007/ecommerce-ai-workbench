@@ -126,6 +126,7 @@ export function useDesk() {
       if (readFile && [403, 409].includes(response.status)) return false
       if (body && [400, 403, 409].includes(response.status)) {
         notice.value = response.status === 403 ? '办理权限已变更，请核对当前授权。'
+          : response.status === 409 && path === '/api/demo/cases/sync' ? '同步遇到来源冲突，冲突工单未改动。请核对其余工单的最新记录。'
           : response.status === 409 ? '事项已变更或有调用待核实，请核对最新记录。' : '本次操作未保存，请检查输入。'
         writing = false
         await reload()

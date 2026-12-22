@@ -20,6 +20,20 @@ const variants = computed(() => {
     ['', 'よろしくお願いいたします。', 'ご確認をお願いいたします。'].map(end => start + core + end)) : []
 })
 const policyClock = { ORDER: '下单', APPLICATION: '申请', UNKNOWN: '事件待补' }
+
+function millimeters(text: string | null) {
+  const match = /^(\d+(?:\.\d+)?)\s*(mm|cm)$/i.exec(text?.trim() ?? '')
+  if (!match) return null
+  const amount = Number(match[1]) * (match[2]?.toLowerCase() === 'cm' ? 10 : 1)
+  return Number.isFinite(amount) ? amount : null
+}
+const different = computed(() => {
+  const page = props.data.advice.page
+  if (!page) return false
+  const image = millimeters(page.image)
+  const body = millimeters(page.body)
+  return image !== null && body !== null && Math.abs(image - body) > 1e-9
+})
 </script>
 
 <template>
@@ -67,8 +81,10 @@ const policyClock = { ORDER: '下单', APPLICATION: '申请', UNKNOWN: '事件�
         <dt>买家陈述</dt><dd>{{ data.intake?.product || '待人工核对' }} · 桌板 {{ data.intake?.measurement ?? '厚度待核' }}</dd>
         <dt>实物依据</dt>
         <dd v-if="data.label">{{ data.label.edition }} 款 · {{ data.label.lot }} · {{ data.label.proof.reference }}</dd>
+        <dd v-else-if="data.labelChanged">原标签依据已不匹配，款式和批次待复核</dd>
         <dd v-else>实物款式待核
-          <button v-if="data.item.mine && data.line && !data.item.edition" :disabled="busy"
+          <button v-if="data.item.mine && data.line && !data.conflict && (!data.intake || data.intake.intent === '安装适配')"
+                  :disabled="busy"
                   @click="emit('write','LABEL')">核对本单补充标签</button>
         </dd>
         <dt>已审事实</dt>
@@ -79,7 +95,8 @@ const policyClock = { ORDER: '下单', APPLICATION: '申请', UNKNOWN: '事件�
         <template v-if="data.advice.page">
           <dt>当前展示</dt><dd>{{ data.advice.page.mapping }} · {{ data.advice.page.position }}
             图片 {{ data.advice.page.image }}，正文 {{ data.advice.page.body }} · {{ when(data.advice.page.observed) }}</dd>
-          <dt>推测与反证</dt><dd>图片可能误导，正文与图片相矛盾。缺购买时页面，无法确定买家当时所见。</dd>
+          <dt>推测与反证</dt>
+          <dd><template v-if="different">图片可能误导，正文与图片相矛盾。</template>缺购买时页面，无法确定买家当时所见。</dd>
         </template>
       </dl>
     </section>
@@ -92,6 +109,7 @@ const policyClock = { ORDER: '下单', APPLICATION: '申请', UNKNOWN: '事件�
           <small>{{ policy.rule.basis }} · {{ when(policy.rule.from) }} 起
             {{ policy.rule.until ? '至 ' + when(policy.rule.until) + ' 前' : '，未设结束' }}</small>
         </template>
+        <template v-else-if="policy.timeDisputed"> · 来源时间有变，核实前暂停引用政策</template>
         <template v-else> · 暂不适用任何版本，转人工查证</template>
       </p>
     </section>

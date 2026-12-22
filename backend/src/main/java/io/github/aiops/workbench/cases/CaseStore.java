@@ -21,6 +21,9 @@ import org.springframework.context.annotation.Lazy;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @Lazy
 @Component
@@ -28,7 +31,8 @@ class CaseStore {
     record Row(UUID objectId, String source, String ticket, String orderRef, String lineRef, String edition,
                String sourceZone, Instant orderedAt, Instant appliedAt, Instant dueAt, String deadlineRef,
                long revision, int messages, boolean ended, boolean conflict, String market,
-               String originalDeadlineRef, Instant deadlineObservedAt, String correctionReason,
+               Instant originalDue, String originalDeadlineRef, Instant deadlineObservedAt, String correctionReason,
+               boolean orderDisputed, boolean applicationDisputed,
                String labelMapping, String labelLot, String labelRef, Instant labelObservedAt) {}
     record Entry(long revision, UUID actorId, CaseDesk.Kind kind, String draft, String basis, String sourceRef,
                  Instant observedAt, Instant dueAt, Instant createdAt) {}
@@ -36,11 +40,14 @@ class CaseStore {
     private final JdbcClient jdbc;
     private final AccessControl access;
     private final Assignments assignments;
+    private final TransactionTemplate nested;
 
-    CaseStore(JdbcClient jdbc, AccessControl access, Assignments assignments) {
+    CaseStore(JdbcClient jdbc, AccessControl access, Assignments assignments, PlatformTransactionManager transactions) {
         this.jdbc = jdbc;
         this.access = access;
         this.assignments = assignments;
+        this.nested = new TransactionTemplate(transactions);
+        this.nested.setPropagationBehavior(TransactionDefinition.PROPAGATION_NESTED);
     }
 
     private JdbcClient.StatementSpec sql(ObjectKey key, String sql) {
@@ -72,7 +79,35 @@ class CaseStore {
         return value == null || value.isBlank() ? null : digest(key.merchantId(), key.storeId(), source, value);
     }
 
-    void ingest(ObjectKey key, Ticket ticket) {
+    void ingest(ObjectKey key, CaseFeed feed) {
+        // A ticket savepoint includes its assignment, identity, deliveries, links and summary.
+        nested.executeWithoutResult(status -> {
+            var ticket = feed.ticket(key);
+            ingestTicket(key, ticket);
+            var row = read(key);
+            if (row.edition() != null) {
+                var proof = confirmedLabel(feed, key, ticket, row, confirmedLine(key, row));
+                sql(key, "update case_contact set edition=:edition,revision=revision+1 where "
+                        + KEY + " and edition is distinct from :edition")
+                        .param("edition", proof == null ? null : proof.edition()).update();
+            }
+        });
+    }
+
+    // Keep the original label immutable. The summary reflects the last authorized synchronization.
+    Label confirmedLabel(CaseFeed feed, ObjectKey key, Ticket ticket, Row row, String line) {
+        if (row.conflict() || row.edition() == null || line == null || !row.ticket().equals(ticket.ticket())
+                || !row.source().equals(ticket.source()) || !row.market().equals(ticket.market())) return null;
+        var label = ticket.initialLabel() == null ? feed.label(key) : ticket.initialLabel();
+        if (!matches(ticket, label) || !row.edition().equals(label.edition())
+                || !label.mapping().equals(row.labelMapping()) || !label.lot().equals(row.labelLot())
+                || !label.proof().reference().equals(row.labelRef())
+                || !label.proof().observed().toInstant().equals(row.labelObservedAt())
+                || !label.order().equals(row.orderRef()) || !line.equals(label.line())) return null;
+        return label;
+    }
+
+    private void ingestTicket(ObjectKey key, Ticket ticket) {
         var actor = access.require(key, Field.ORIGINAL, Action.EDIT).subjectId();
         assignments.initialize(key, ticket.assignee(), ticket.initial().due().toInstant(), true);
         var source = ticket.source();
@@ -89,12 +124,13 @@ class CaseStore {
             sql(key, """
                     insert into case_order_ref(merchant_id,store_id,object_id,ticket,order_ref,line_ref,
                         ordered_at,applied_at,market,source_zone,due_at,deadline_ref,deadline_observed_at,
-                        label_mapping,label_lot,label_ref,label_observed_at)
+                        label_edition,label_mapping,label_lot,label_ref,label_observed_at)
                     values (:m,:s,:id,:ticket,:order,:line,:ordered,:applied,:market,:zone,:due,:ref,:observed,
-                        :mapping,:lot,:label,:labelAt)
+                        :edition,:mapping,:lot,:label,:labelAt)
                     """).param("ticket", ticket.ticket()).param("order", ticket.order()).param("line", ticket.line())
                     .param("ordered", ticket.ordered()).param("applied", ticket.applied())
                     .param("market", ticket.market()).param("observed", ticket.initial().proof().observed())
+                    .param("edition", label == null ? null : label.edition())
                     .param("mapping", label == null ? null : label.mapping()).param("lot", label == null ? null : label.lot())
                     .param("label", label == null ? null : label.proof().reference())
                     .param("labelAt", label == null ? null : label.proof().observed())
@@ -170,6 +206,8 @@ class CaseStore {
         if (row.conflict()) return;
         boolean addOrder = row.orderRef() == null && ticket.order() != null;
         boolean addLine = row.lineRef() == null && ticket.line() != null;
+        boolean disputed = disputeTime(key, ticket, Policy.Event.ORDER, row.orderedAt(), ticket.ordered());
+        disputed |= disputeTime(key, ticket, Policy.Event.APPLICATION, row.appliedAt(), ticket.applied());
         boolean addEvent = row.orderedAt() == null && ticket.ordered() != null
                 || row.appliedAt() == null && ticket.applied() != null;
         if (addLine) {
@@ -179,7 +217,7 @@ class CaseStore {
             }
             addLine = !lines.isEmpty() && lines.stream().noneMatch(String::isBlank);
         }
-        if (!addOrder && !addLine && !addEvent && !supplemented) return;
+        if (!addOrder && !addLine && !addEvent && !supplemented && !disputed) return;
         int linked = sql(key, """
                 update case_order_ref set order_ref=coalesce(order_ref,:order),line_ref=coalesce(line_ref,:line),
                     ordered_at=coalesce(ordered_at,:ordered),applied_at=coalesce(applied_at,:applied) where
@@ -190,6 +228,18 @@ class CaseStore {
                 """ + KEY).param("order", scoped(key, ticket.source(), ticket.order()))
                 .update();
         if (linked != 1 || updated != 1) throw new CaseDesk.Conflict();
+    }
+
+    // A different source time is a disputed observation, never a silent replacement.
+    private boolean disputeTime(ObjectKey key, Ticket ticket, Policy.Event event, Instant saved, OffsetDateTime reported) {
+        if (saved == null || reported == null || saved.equals(reported.toInstant())) return false;
+        return sql(key, """
+                insert into case_delivery(merchant_id,store_id,object_id,source,delivery,event_key,digest,
+                        disposition,received_at)
+                values (:m,:s,:id,:source,:ticket,:event,:digest,'TIME_DISPUTED',:at) on conflict do nothing
+                """).param("source", ticket.source()).param("ticket", ticket.ticket()).param("event", event.name())
+                .param("digest", digest("TIME_DISPUTED", key.objectId(), event, reported.toInstant()))
+                .param("at", reported).update() == 1;
     }
 
     private boolean ingestMail(ObjectKey key, Ticket ticket, Mail mail) {
@@ -214,26 +264,13 @@ class CaseStore {
         if (known.filter(digest::equals).isPresent()) {
             return same.isPresent() && supplementLine(key, ticket, mail, same.get().lineRef());
         }
-        boolean acceptedOwner = false;
-        if (known.isEmpty()) {
-            int created = sql(key, """
-                    insert into case_message_owner(merchant_id,store_id,object_id,source,external_message)
-                    values (:m,:s,:id,:src,:msg) on conflict do nothing
-                    """).param("src", source).param("msg", mail.message()).update();
-            acceptedOwner = created == 1 || sql(key, "select exists(select from case_message_owner where "
-                    + KEY + " and source=:src and external_message=:msg)")
-                    .param("src", source).param("msg", mail.message()).query(Boolean.class).single();
-        }
-        var disposition = !acceptedOwner ? "CONFLICT" : same.isEmpty() ? "ACCEPTED"
-                : same.get().digest().equals(digest) ? "DUPLICATE" : "CONFLICT";
-        int inserted = delivery(key, source, mail, digest, disposition);
-        if (inserted == 0 && !"CONFLICT".equals(disposition)) {
-            disposition = "CONFLICT";
-            inserted = delivery(key, source, mail, digest, disposition);
-        }
-        if (inserted == 0) return false;
-        if ("DUPLICATE".equals(disposition)) return supplementLine(key, ticket, mail, same.orElseThrow().lineRef());
-        if ("ACCEPTED".equals(disposition)) {
+        boolean eligible = known.isEmpty() && (same.isEmpty() || same.get().digest().equals(digest));
+        boolean accepted = eligible && reserve(key, source, mail, digest, same.isPresent());
+        if (!accepted) {
+            if (delivery(key, source, mail, digest, "CONFLICT") == 0) return false;
+        } else if (same.isPresent()) {
+            return supplementLine(key, ticket, mail, same.get().lineRef());
+        } else {
             sql(key, """
                     insert into case_message(merchant_id,store_id,object_id,source,external_message,source_rev,excerpt,
                         line_ref,digest,received_at) values (:m,:s,:id,:src,:message,:rev,:text,:line,:digest,:at)
@@ -246,6 +283,22 @@ class CaseStore {
                 messages=(select count(distinct external_message) from case_message where
                 """ + KEY + ") where " + KEY).update();
         return false;
+    }
+
+    // Both uniqueness checks must win. A hidden ticket can own either key, even under RLS.
+    private boolean reserve(ObjectKey key, String source, Mail mail, String digest, boolean duplicate) {
+        return Boolean.TRUE.equals(nested.execute(status -> {
+            if (delivery(key, source, mail, digest, duplicate ? "DUPLICATE" : "ACCEPTED") == 0) return false;
+            int created = sql(key, """
+                    insert into case_message_owner(merchant_id,store_id,object_id,source,external_message)
+                    values (:m,:s,:id,:src,:msg) on conflict do nothing
+                    """).param("src", source).param("msg", mail.message()).update();
+            if (created == 1 || sql(key, "select exists(select from case_message_owner where "
+                    + KEY + " and source=:src and external_message=:msg)")
+                    .param("src", source).param("msg", mail.message()).query(Boolean.class).single()) return true;
+            status.setRollbackOnly();
+            return false;
+        }));
     }
 
     private int delivery(ObjectKey key, String source, Mail mail, String digest, String disposition) {
@@ -271,11 +324,11 @@ class CaseStore {
         return items;
     }
 
-    List<CaseRules.Scope> scopes(UUID store) {
+    List<CaseRules.Scope> scopes(UUID store, Map<UUID, String> currentEditions) {
         // Shared summary-only rows remain countable. A former handler who lost original READ
         // must also lose the corresponding counts, even while handling a different ticket.
         return jdbc.sql("""
-                select source,order_key,buyer_key,edition,messages from case_contact c where store_id=?
+                select source,order_key,buyer_key,edition,messages,object_id from case_contact c where store_id=?
                 and not exists (select from object_access g where g.workspace='CASE'
                     and (g.merchant_id,g.store_id,g.object_id)=(c.merchant_id,c.store_id,c.object_id)
                     and g.field_name='SUMMARY' and g.operation='EDIT'
@@ -283,12 +336,14 @@ class CaseStore {
                         (r.merchant_id,r.store_id,r.object_id)=(c.merchant_id,c.store_id,c.object_id)))
                 """)
                 .param(store).query((rs, n) -> new CaseRules.Scope(rs.getString(1), rs.getString(2),
-                        rs.getString(3), rs.getString(4), rs.getInt(5))).list();
+                        rs.getString(3), currentEditions.getOrDefault(rs.getObject(6, UUID.class), rs.getString(4)),
+                        rs.getInt(5))).list();
     }
 
     // A backfilled outcome stays in history. Only the source clock tells us which mail it covers.
     private static final String ROWS = """
-            select object_id,source,ticket,order_ref,line_ref,edition,source_zone,ordered_at,applied_at,
+            select object_id,source,ticket,order_ref,line_ref,coalesce(l.label_edition,r.label_edition) as edition,
+                   source_zone,ordered_at,applied_at,r.due_at as original_due,
                    coalesce(d.due_at,r.due_at) as due_at,coalesce(d.source_ref,r.deadline_ref) as deadline_ref,
                    c.revision,messages,r.market,r.deadline_ref as original_deadline_ref,
                    coalesce(d.observed_at,r.deadline_observed_at) as deadline_observed_at,
@@ -298,16 +353,23 @@ class CaseStore {
                    coalesce(l.source_ref,r.label_ref) as label_ref,
                    coalesce(l.observed_at,r.label_observed_at) as label_observed_at,
                    exists(select from case_activity a where (a.merchant_id,a.store_id,a.object_id)=
-                       (c.merchant_id,c.store_id,c.object_id) and a.kind='END' and a.observed_at is not null
+                       (c.merchant_id,c.store_id,c.object_id) and a.kind='END' and a.observed_at<=a.created_at
+                       and a.observed_at<=statement_timestamp()
                        and not exists(select from case_message m where (m.merchant_id,m.store_id,m.object_id)=
                            (c.merchant_id,c.store_id,c.object_id) and m.received_at>a.observed_at)) as ended,
+                   exists(select from case_delivery i where (i.merchant_id,i.store_id,i.object_id)=
+                       (c.merchant_id,c.store_id,c.object_id) and i.disposition='TIME_DISPUTED'
+                       and i.event_key='ORDER') as order_disputed,
+                   exists(select from case_delivery i where (i.merchant_id,i.store_id,i.object_id)=
+                       (c.merchant_id,c.store_id,c.object_id) and i.disposition='TIME_DISPUTED'
+                       and i.event_key='APPLICATION') as application_disputed,
                    exists(select from case_delivery i where (i.merchant_id,i.store_id,i.object_id)=
                        (c.merchant_id,c.store_id,c.object_id) and i.disposition='CONFLICT') as conflict
               from case_contact c join case_order_ref r using(merchant_id,store_id,object_id)
               left join lateral (select due_at,source_ref,observed_at,deadline_reason from case_activity ca
                   where (ca.merchant_id,ca.store_id,ca.object_id)=(c.merchant_id,c.store_id,c.object_id)
-                    and kind='DEADLINE' order by observed_at desc,revision desc limit 1) d on true
-              left join lateral (select label_mapping,label_lot,source_ref,observed_at from case_activity ca
+                    and kind='DEADLINE' and observed_at<=created_at order by observed_at desc,revision desc limit 1) d on true
+              left join lateral (select label_edition,label_mapping,label_lot,source_ref,observed_at from case_activity ca
                   where (ca.merchant_id,ca.store_id,ca.object_id)=(c.merchant_id,c.store_id,c.object_id)
                     and kind='LABEL' order by revision limit 1) l on true
             """;
@@ -320,7 +382,7 @@ class CaseStore {
         return read(key, false);
     }
 
-    Row readForHandoff(ObjectKey key) {
+    Row lock(ObjectKey key) {
         return read(key, true);
     }
 
@@ -341,7 +403,10 @@ class CaseStore {
         return sql(key, """
                 select revision,actor_id,kind,draft,basis,source_ref,observed_at,due_at,created_at
                 from case_activity where
-                """ + KEY + " order by revision").query(Entry.class).list();
+                """ + KEY + """
+                and (kind not in ('RECEIPT','END') or observed_at<=created_at and observed_at<=statement_timestamp())
+                order by revision
+                """).query(Entry.class).list();
     }
 
     boolean replay(ObjectKey key, UUID actor, CaseDesk.Command change) {
@@ -361,8 +426,8 @@ class CaseStore {
         if (updated != 1) throw new CaseDesk.Conflict();
         int inserted = sql(key, """
                 insert into case_activity(merchant_id,store_id,object_id,revision,actor_id,request_id,digest,kind,draft,
-                    basis,source_ref,observed_at,due_at,deadline_reason,label_mapping,label_lot)
-                values (:m,:s,:id,:rev,:actor,:request,:digest,:kind,:draft,:basis,:source,:at,:due,:reason,:mapping,:lot)
+                    basis,source_ref,observed_at,due_at,deadline_reason,label_edition,label_mapping,label_lot)
+                values (:m,:s,:id,:rev,:actor,:request,:digest,:kind,:draft,:basis,:source,:at,:due,:reason,:edition,:mapping,:lot)
                 on conflict do nothing
                 """).param("rev", change.version() + 1).param("actor", actor).param("request", change.requestId())
                 .param("digest", digest(change)).param("kind", change.kind().name()).param("draft", change.draft())
@@ -370,6 +435,7 @@ class CaseStore {
                 .param("at", proof == null ? null : proof.observed())
                 .param("due", correction == null ? null : correction.due())
                 .param("reason", correction == null ? null : correction.reason())
+                .param("edition", label == null ? null : label.edition())
                 .param("mapping", label == null ? null : label.mapping())
                 .param("lot", label == null ? null : label.lot()).update();
         if (inserted == 0) throw new CaseDesk.Conflict();

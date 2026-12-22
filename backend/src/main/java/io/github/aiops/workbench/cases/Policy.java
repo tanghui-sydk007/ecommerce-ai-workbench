@@ -24,8 +24,10 @@ public final class Policy {
                 && (rule.until() == null || at.isBefore(rule.until()))).toList();
         if (matches.size() != 1) return null;
         var match = matches.getFirst();
-        if (match.version() == null || match.version().codePoints()
-                .allMatch(c -> Character.isWhitespace(c) || Character.isSpaceChar(c))) return null;
-        return match;
+        return blank(match.version()) || blank(match.basis()) ? null : match;
+    }
+
+    private static boolean blank(String value) {
+        return value == null || value.codePoints().allMatch(c -> Character.isWhitespace(c) || Character.isSpaceChar(c));
     }
 }
