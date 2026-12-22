@@ -10,6 +10,7 @@ const emit = defineEmits<{
   download: [type: 'attachment' | 'export']
 }>()
 const state = computed(() => communication(props.data.history, props.data.item.ended, props.data.mail))
+const paused = computed(() => props.data.intake?.needsReview && props.data.intake.intent === '意图待核')
 const reply = ref(state.value.draft || props.data.advice.publicText || '')
 const reason = ref('HANDOFF')
 const canDraft = computed(() => props.data.item.mine && !props.data.item.ended && props.data.advice.publicText)
@@ -62,7 +63,8 @@ const different = computed(() => {
               @click="emit('assign', 'CLAIM', 'REASSIGNED')">认领原工单</button>
       <strong v-else>{{ data.item.owner ? staff[data.item.owner] : '待分派' }}</strong>
     </div>
-    <p class="case-muted">{{ data.source }} · 订单 {{ data.item.order || '待关联' }} · 行 {{ data.line || '待核' }}
+    <p class="case-muted">{{ data.source }} · 订单 {{ data.item.order || '待关联' }}
+      · {{ data.lineCount > 1 ? `涉及 ${data.lineCount} 个订单行` : `行 ${data.line || '待核'}` }}
       · {{ data.zone }} · {{ data.deadlineRef }}</p>
     <div class="case-status">
       <span>拟答 · {{ state.draftStatus }}</span>
@@ -71,7 +73,8 @@ const different = computed(() => {
     </div>
     <section class="case-next">
       <h3>内部建议</h3>
-      <p>{{ data.item.ended && !data.conflict ? '原工单沟通已结束，页面问题仍需独立核实。' : data.advice.next }}</p>
+      <p>{{ data.item.ended && !data.conflict && data.lineCount <= 1
+        ? '原工单沟通已结束，页面问题仍需独立核实。' : data.advice.next }}</p>
       <p>截止 {{ when(data.item.due) }} · {{ data.item.ended ? '提醒已停止' : '当前提醒' }}
         <template v-if="data.correctionReason"> · 原提醒 {{ when(data.originalDue) }} 已撤销，{{ data.correctionReason }}</template>
       </p>
@@ -84,7 +87,9 @@ const different = computed(() => {
         <small v-if="data.intake">{{ data.intake.language }} · 本地固定响应 {{ data.intake.model }}</small>
       </div>
       <p v-for="m in data.mail" :key="m.message + '-' + m.revision" class="case-mail">
-        <small>{{ m.message }} · v{{ m.revision }} · {{ when(m.received) }}</small>
+        <small>{{ m.message }} · v{{ m.revision }} · {{ when(m.received) }}
+          <template v-if="data.lineCount > 1"><br>订单行 {{ m.line || '待核' }}</template>
+        </small>
         <span lang="ja">{{ m.excerpt }}</span>
       </p>
       <div class="case-actions">
@@ -95,9 +100,12 @@ const different = computed(() => {
         <button v-if="data.canExport" :disabled="busy" @click="emit('download','export')">导出本单来信</button>
       </div>
       <dl>
-        <dt>买家陈述</dt><dd>{{ data.intake?.product || '待人工核对' }} · 桌板 {{ data.intake?.measurement ?? '厚度待核' }}</dd>
+        <dt>买家陈述</dt>
+        <dd v-if="paused">当前诉求待核，已暂停安装咨询</dd>
+        <dd v-else>{{ data.intake?.product || '待人工核对' }} · 桌板 {{ data.intake?.measurement ?? '厚度待核' }}</dd>
         <dt>实物依据</dt>
         <dd v-if="data.label">{{ data.label.edition }} 款 · {{ data.label.lot }} · {{ data.label.proof.reference }}</dd>
+        <dd v-else-if="paused">暂不索取安装资料</dd>
         <dd v-else-if="data.labelChanged">原标签依据已不匹配，款式和批次待复核</dd>
         <dd v-else>实物款式待核
           <button v-if="data.item.mine && data.line && !data.conflict && (!data.intake || data.intake.intent === '安装适配')"

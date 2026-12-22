@@ -36,26 +36,20 @@ public interface CaseFeed {
             mail = List.copyOf(mail);
         }
 
-        // The source declaration is independent of how many original messages are in this delivery.
-        // Keep explicit disagreement distinct from a message whose line has not arrived yet.
-        enum Links { COMPLETE, PARTIAL, CONTRADICTORY }
-
-        Links linksTo(String expected) {
-            if (expected == null) return Links.PARTIAL;
+        // Keep all copies of the current revision. A blank copy cannot cancel a supplement,
+        // and two different explicit links on the same revision cannot hide each other.
+        List<Mail> currentMail() {
             var latest = new HashMap<String, Integer>();
-            var linked = new HashMap<String, Integer>();
-            for (var m : mail) {
-                latest.merge(m.message(), m.revision(), Math::max);
-                if (expected.equals(m.line())) linked.merge(m.message(), m.revision(), Math::max);
-            }
-            if (mail.stream().anyMatch(m -> m.revision() == latest.get(m.message())
-                    && m.line() != null && !expected.equals(m.line()))) return Links.CONTRADICTORY;
-            // A missing copy cannot invalidate an explicit link on the same revision.
-            return latest.equals(linked) && !latest.isEmpty() ? Links.COMPLETE : Links.PARTIAL;
+            mail.forEach(m -> latest.merge(m.message(), m.revision(), Math::max));
+            return mail.stream().filter(m -> m.revision() == latest.get(m.message())).toList();
         }
 
         String completeLine() {
-            return order != null && linksTo(line) == Links.COMPLETE ? line : null;
+            if (order == null || line == null || mail.isEmpty()) return null;
+            var current = currentMail();
+            if (current.stream().anyMatch(m -> m.line() != null && !line.equals(m.line()))) return null;
+            var linked = current.stream().filter(m -> line.equals(m.line())).map(Mail::message).distinct().count();
+            return linked == current.stream().map(Mail::message).distinct().count() ? line : null;
         }
     }
     record Observation(String mapping, String position, String image, String body, OffsetDateTime observed) {}

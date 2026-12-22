@@ -41,6 +41,7 @@ export interface Detail {
   source: string
   zone: string
   line: string | null
+  lineCount: number
   version: number
   assignment: number
   canTransfer: boolean
@@ -49,10 +50,10 @@ export interface Detail {
   deadlineRef: string
   correctionReason: string | null
   correctionAvailable: boolean
-  mail: { message: string, revision: number, excerpt: string, received: string }[]
+  mail: { message: string, revision: number, excerpt: string, received: string, line: string | null }[]
   policies: { name: string, event: 'ORDER' | 'APPLICATION' | 'UNKNOWN', at: string | null, timeDisputed: boolean, noCoverage: boolean,
     rule: null | { market: string, version: string, basis: string, from: string, until: string | null } }[]
-  intake: null | { model: string, language: string, intent: string, product: string, measurement: string | null }
+  intake: null | { model: string, language: string, intent: string, product: string, measurement: string | null, needsReview: boolean }
   label: null | { edition: string, lot: string, proof: { reference: string } }
   labelChanged: boolean
   advice: {
@@ -94,7 +95,7 @@ function micros(value: string) {
     ? BigInt(whole) * 1000n + BigInt(fraction.padEnd(6, '0').slice(0, 6)) : null
 }
 
-function currentReceipt(recent: Activity[], mail: Detail['mail']) {
+function currentReceipt(recent: Activity[], mail: { received: string }[]) {
   let latest: bigint | null = null
   for (const message of mail) {
     const time = micros(message.received)
@@ -116,7 +117,7 @@ function currentReceipt(recent: Activity[], mail: Detail['mail']) {
   return receipt
 }
 
-export function communication(history: Activity[], ended: boolean, mail: Detail['mail'] = []) {
+export function communication(history: Activity[], ended: boolean, mail: { received: string }[] = []) {
   const recent = [...history].reverse()
   const draft = recent.find(a => ['DRAFT', 'ADOPT', 'DISCARD'].includes(a.kind))
   const receipt = currentReceipt(recent, mail)

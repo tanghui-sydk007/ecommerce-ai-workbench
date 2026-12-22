@@ -21,9 +21,12 @@ enum CaseTopic {
     private static final Pattern DENIED_INSTALLATION = Pattern.compile(SUBJECT
             + "(?:というわけ|ということ)?(?:では|じゃ)(?:ありません|ない(?:です)?|なく(?:て)?)"
             + "(?=$|[。!、,]|が|けど|ので)");
+    // Accept completed predicates only. A question or a negated withdrawal keeps the request open.
+    private static final String NOT_NEEDED = "(?:不要(?:です|だ|でした|にな(?:った|りました))?"
+            + "|必要(?:は|が)?(?:ありません|ない(?:です)?)|(?:要|い)りません)";
     private static final Pattern RESOLVED = Pattern.compile(SUBJECT
             + "(?:は|が|も|を)?[、,]?(?:無事に?|もう|既に|すでに)?"
-            + "(?:解決し(?:た|ました)|解決済み?|完了し(?:た|ました)|不要になった|不要になりました"
+            + "(?:解決し(?:た|ました)|解決済み?|完了し(?:た|ました)|" + NOT_NEEDED
             + "|取(?:り)?下げ(?:ます|ました|た)|(?:撤回|取消)し(?:ます|ました|た)"
             + "|大丈夫(?:です)?|問題(?:は|が)?ありません"
             + "|終わ(?:った|りました)|終え(?:た|ました)|(?:でき|出来|られ)(?:た|ました))(?=$|[。!、,]|ので|から)");

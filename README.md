@@ -88,6 +88,7 @@ python3 -m http.server 3000 --bind 127.0.0.1 --directory prototype
 - 同市场的不同店铺不能借用对方的刊登依据。只审上限时，低于上限仍须补核完整范围和边界。买家撤回测量或安装咨询，暂停旧稿并保留具体交接缺项。沟通结束后收到新来信，历史凭据仍可查，另核本轮发送。
 - 「历史快照」只反映标注时点的图文。当前展示、购买时页面和责任要分别核实。已审的安装条件可用于拟答，退回时仍保留页面和责任待查。政策缺少覆盖版本时保留已知事件和时间。
 - 只有日店工单权限时，也可从「我的待办」或「问题处理」认领。工单行和逐封来信分开核对，分批补齐后才引用该行的证据。改问另一张桌子时须重新核实厚度和单位。
+- 同一客户同一订单可在同一工单中咨询多行商品。没有统一行号时按原消息保留各行，详情逐行显示，暂停套用单行标签和读数。迟到的旧信按来信时间核对沟通状态。
 - 问候与落款可以组合。保存后可放弃，采纳后保留采纳结果。来信、发送和沟通结束按来源时间核对到微秒。重开后若暂无本轮结束凭据，页面保留历史并提示缺项。
 
 <a id="cases-check"></a>
@@ -132,6 +133,13 @@ python3 -I -B -X utf8 validation/case_followups.py --chromium /usr/bin/chromium 
 ```sh
 python3 -I -B -X utf8 validation/case_lifecycle.py --chromium /usr/bin/chromium
 python3 -I -B -X utf8 validation/case_followups.py --chromium /usr/bin/chromium --sample another meaning denial
+```
+
+[同单多行与来信复验](./docs/日店客服验收.md#同单多行与来信复验)覆盖五信三行的全量与增量同步、图片数值后声明未测、停止安装咨询后撤下索标签稿。以下命令在构建后的合包核对刷新、交接与重启。第二条已包含在完整来信回放中。
+
+```sh
+python3 -I -B -X utf8 validation/case_sources.py --chromium /usr/bin/chromium
+python3 -I -B -X utf8 validation/case_followups.py --chromium /usr/bin/chromium --sample indirect
 ```
 
 ### 复跑共用骨架验收（#8）

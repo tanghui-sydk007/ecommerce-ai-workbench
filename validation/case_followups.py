@@ -13,17 +13,18 @@ import cases as desk
 from cases import CS, J1, ROOT, SHOP, button, change, click, demo, dev, expect, provision, query, services, smoke, toolchain
 
 
-def mail(project, merchant, message, revision, minute, excerpt, *, ticket=J1, original="C1", actor=CS, micros=0):
+def mail(project, merchant, message, revision, minute, excerpt, *, ticket=J1, original="C1", actor=CS, micros=0, line=None):
     # The demo inbox is read-only. Seed only the next synthetic source event, never the derived answer.
     assert project.temporary
     text = excerpt.replace("'", "''")
+    link = "line_ref" if line is None else "'" + line.replace("'", "''") + "'"
     provision(project, merchant, actor, f"""
         INSERT INTO case_message_owner(merchant_id,store_id,object_id,source,external_message)
             SELECT merchant_id,store_id,object_id,source,'{message}' FROM case_contact
             WHERE store_id='{SHOP}' AND object_id='{ticket}' ON CONFLICT DO NOTHING;
         INSERT INTO case_message(merchant_id,store_id,object_id,source,external_message,source_rev,
                                  excerpt,line_ref,digest,received_at)
-            SELECT merchant_id,store_id,object_id,source,'{message}',{revision},'{text}',line_ref,
+            SELECT merchant_id,store_id,object_id,source,'{message}',{revision},'{text}',{link},
                    'synthetic-{message}-{revision}',timestamptz '2026-12-12 09:00:00+09' + {minute} * interval '1 minute'
                        + {micros} * interval '1 microsecond'
             FROM case_message WHERE store_id='{SHOP}' AND object_id='{ticket}' AND external_message='{original}' AND source_rev=1;
@@ -163,6 +164,7 @@ def main():
     options.add_argument("--chromium")
     options.add_argument("--replay", action="store_true", help="单独观察四路同键采纳与超时后的回读及重放")
     samples = [
+        ("indirect", [("follow", 1, "45mmは画像の数値で、天板はまだ測っていません。")], "厚度及单位"),
         ("another", [("follow", 1, "別の机にも取り付けられますか？")], "厚度及单位"),
         ("meaning", [("follow", 1, "先ほどの数字は横幅のことです。")], "厚度及单位"),
         ("denial", [("follow", 1, "取り付けの質問ではありません。領収書を再発行してください。")], "当前诉求"),

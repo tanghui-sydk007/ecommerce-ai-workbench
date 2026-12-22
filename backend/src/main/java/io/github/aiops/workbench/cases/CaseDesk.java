@@ -55,7 +55,7 @@ public class CaseDesk {
                         boolean timeDisputed, boolean noCoverage) {}
     public record Activity(long revision, UUID actor, Kind kind, String ref, Instant observed, Instant due,
                            Instant at, String draft, boolean stale) {}
-    public record Detail(Item item, String source, String line, String zone, String deadlineRef,
+    public record Detail(Item item, String source, String line, int lineCount, String zone, String deadlineRef,
                          Instant originalDue, String originalDeadlineRef, String correctionReason,
                          boolean correctionAvailable, long version, long assignment, boolean canTransfer,
                          List<Assignments.Event> handoffs,
@@ -180,11 +180,13 @@ public class CaseDesk {
         boolean disputed = store.disputed(key, source, row);
         var mail = store.mail(key);
         var history = store.history(key);
-        var line = store.confirmedLine(key, row);
+        var lines = store.lineScope(key, row);
+        var line = lines.confirmed();
         var label = store.confirmedLabel(feed, key, source, row, line);
         boolean model = modelAllowed(key);
-        var intake = model && !disputed ? CaseIntake.extract(mail, line != null, label != null) : null;
+        var intake = model && !disputed ? extract(mail, lines, label) : null;
         var finding = disputed ? CaseAdvice.pending("工单归属有冲突，请核实客户、订单、市场与订单行")
+                : lines.multiple() && !row.conflict() ? CaseAdvice.pending(CaseIntake.MULTIPLE_LINES)
                 : advice.check(key, ledger, feed, row, line, label, intake);
         var events = history.stream().map(e -> {
             boolean stale = e.draft() != null && !Objects.equals(e.basis(), finding.basis());
@@ -204,11 +206,11 @@ public class CaseDesk {
         boolean canEnd = valid(outcome, row.ticket()) && events.stream()
                 .noneMatch(e -> e.kind() == Kind.END && outcome.reference().equals(e.ref()))
                 && mail.stream().noneMatch(m -> m.received().isAfter(outcome.observed()));
-        return new Detail(item(row, task, label), row.source(), line, row.sourceZone(), row.deadlineRef(),
+        return new Detail(item(row, task, label), row.source(), line, lines.count(), row.sourceZone(), row.deadlineRef(),
                 row.originalDue(), row.originalDeadlineRef(), row.correctionReason(),
                 bound && !conflict && task.mine() && newerDeadline(feed.correction(key), row), row.revision(), task.revision(),
                 assignments.canReceive(key, peer), assignments.history(key), store.missing(key),
-                mail, label, row.edition() != null && label == null, policies, intake, finding, events,
+                mail, label, !lines.multiple() && row.edition() != null && label == null, policies, intake, finding, events,
                 attachment == null ? null : attachment.filename(),
                 attachment != null && authorized(key, Field.ATTACHMENT, Action.EXPORT),
                 authorized(key, Field.ORIGINAL, Action.EXPORT), model, conflict, available, canEnd);
@@ -292,7 +294,9 @@ public class CaseDesk {
     private String handoffStatus(CaseFeed feed, ObjectKey key, ObjectKey ledger, CaseStore.Row row) {
         var source = source(feed, key, row);
         if (row.conflict() || store.disputed(key, source, row)) return "核对来源冲突";
-        var line = store.confirmedLine(key, row);
+        var lines = store.lineScope(key, row);
+        if (lines.multiple()) return CaseIntake.MULTIPLE_LINES;
+        var line = lines.confirmed();
         if (line == null) return "核对订单行";
         if (!modelAllowed(key)) return "转人工核对来信缺项";
         var label = store.confirmedLabel(feed, key, source, row, line);
@@ -322,14 +326,19 @@ public class CaseDesk {
                 .map(m -> m.message() + " v" + m.revision() + " · " + m.excerpt()).toList());
     }
 
+    private static CaseIntake.Result extract(List<Mail> mail, CaseStore.LineScope lines, Label label) {
+        return lines.multiple() ? CaseIntake.PER_LINE_REVIEW
+                : CaseIntake.extract(mail, lines.confirmed() != null, label != null);
+    }
+
     @Transactional(isolation = Isolation.REPEATABLE_READ)
     public CaseIntake.Result extract(CaseFeed feed, ObjectKey key) {
         var row = store.read(key);
         if (!modelAllowed(key)) throw denied();
         var source = source(feed, key, row);
         if (store.disputed(key, source, row)) throw new Conflict();
-        var line = store.confirmedLine(key, row);
-        var label = store.confirmedLabel(feed, key, source, row, line);
-        return CaseIntake.extract(store.mail(key), line != null, label != null);
+        var lines = store.lineScope(key, row);
+        var label = store.confirmedLabel(feed, key, source, row, lines.confirmed());
+        return extract(store.mail(key), lines, label);
     }
 }

@@ -8,6 +8,23 @@ const activity = (kind: Kind, ref: string | null = null, draft: string | null = 
 })
 
 describe('日店工单', () => {
+  it('暂停安装咨询时不再提示补厚度或标签', () => {
+    const data = {
+      item: { ticket: 'JP', due: '2026-12-12T05:00:00Z', mine: true, ended: false },
+      line: 'one', lineCount: 1, mail: [], history: [], handoffs: [], policies: [],
+      intake: { intent: '意图待核', needsReview: true }, advice: { citations: [], next: '转人工核对当前诉求' },
+    } as unknown as Detail
+    const root = document.createElement('div')
+    const app = createApp(CaseDetail, { data, staff: {}, busy: false, back: '#' })
+    app.mount(root)
+    try {
+      expect(root.textContent).toContain('核对当前诉求')
+      expect(root.textContent).not.toMatch(/厚度待核|实物款式待核|补充标签|采纳拟答/)
+    } finally {
+      app.unmount()
+    }
+  })
+
   it.each([true, false])('重开后独立显示本轮核证入口，可用 %s', (receiptAvailable) => {
     const at = '2026-12-12T10:30:00+09:00'
     const old = { ...activity('RECEIPT', '首轮发送'), observed: '2026-12-12T10:10:00+09:00' }

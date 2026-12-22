@@ -16,8 +16,9 @@ import io.github.aiops.workbench.cases.CaseFeed.Mail;
 
 /** Deterministic local extraction. Only the latest revision of an excerpt is an input. */
 public final class CaseIntake {
-    static final String VERSION = "local-intake-ja-v10";
+    static final String VERSION = "local-intake-ja-v11";
     static final String MANUAL = "未识别语言或意图，转人工核对";
+    static final String MULTIPLE_LINES = "逐行核对实物标签、厚度及单位，暂停整单安装答复";
     private static final String BOARD = "(?:(?:うち|自宅|私|机|デスク)の|この)?"
             + "(?:天板(?:の厚(?:み|さ))?|(?:机|デスク)の厚(?:み|さ))(?:は|が|:)?";
     private static final String LENGTH = "([0-9]{1,3}(?:\\.[0-9]+)?)(mm|cm)";
@@ -41,6 +42,10 @@ public final class CaseIntake {
     private static final Pattern CORRECTION_NOTICE = Pattern.compile("(?:訂正|修正)(?:です|します|いたします)?");
     private static final String MEASURE = "(?:厚さ|厚み|寸法|数値|数字|実測|実寸|測定|計測)";
     private static final String DESK = "(?:机|デスク|天板|実物(?=[はをがも])|(?:手元|自分|自宅|対象|手持ち)の板|この板)";
+    // A quoted reading and the state of the actual board can be separate assertions
+    // in one sentence. Keep soft wraps and commas before a negation with their subject.
+    private static final Pattern CLAUSE = Pattern.compile("[。!]+|(?<=なく)[、,]|(?<=なくて)[、,]|(?<=ですが)[、,]"
+            + "|(?<=で)[、,]|(?<=で)(?=" + DESK + "|" + BOARD + "|" + MEASURE + "|実際|訂正|修正)");
     private static final String REFERENCE = "(?:(?:商品|説明|掲載)?(?:画像|写真|図面|図)"
             + "|カタログ|仕様書|説明書|商品ページ|商品説明|マニュアル)";
     private static final Pattern REFERENCE_MENTION = Pattern.compile(REFERENCE);
@@ -87,6 +92,8 @@ public final class CaseIntake {
 
     public record Result(String model, String language, String intent, String product, String measurement,
                          String missing, boolean needsReview) {}
+
+    static final Result PER_LINE_REVIEW = new Result(VERSION, "待核", "多行待核", "商品待核", null, MULTIPLE_LINES, true);
 
     private static String millimeters(MatchResult match) {
         var n = new BigDecimal(match.group(1)).movePointRight(match.group(2).equalsIgnoreCase("cm") ? 1 : 0);
@@ -173,13 +180,19 @@ public final class CaseIntake {
             var assertions = new HashSet<String>();
             boolean withdrawal = false, correctionNotice = false, missing = false;
             boolean afterDenial = false, afterAttribution = false;
-            // A soft line wrap or comma can precede a negation. Split only at a sentence
-            // boundary or an explicit negative/contrast followed by a comma.
-            for (String part : excerpt.split("[。!]+|(?<=なく)[、,]|(?<=なくて)[、,]|(?<=ですが)[、,]")) {
+            for (String part : CLAUSE.split(excerpt)) {
                 String clause = part.strip();
                 var negative = DENIED.matcher(clause);
                 var indirect = INDIRECT_READING.matcher(clause);
                 var retracted = negative.matches() ? negative : indirect.find() ? indirect : null;
+                // Attributing a particular number to an image does not settle whether
+                // the buyer measured the board. Check the remaining statement independently.
+                String status = retracted == indirect ? clause.substring(indirect.end()) : clause;
+                boolean unmeasured = UNKNOWN.matcher(status).find() || NOT_YET_MEASURED.matcher(status).find();
+                if (unmeasured || UNITLESS.matcher(status).find()) {
+                    assertions.clear();
+                    missing = true;
+                }
                 if (retracted != null) {
                     // Withdraw a specific reading when given. Only a general retraction clears all reports.
                     correctionNotice = false;
@@ -205,11 +218,6 @@ public final class CaseIntake {
                     assertions.clear();
                     withdrawal = true;
                 }
-                if (UNKNOWN.matcher(clause).find() || UNITLESS.matcher(clause).find()
-                        || NOT_YET_MEASURED.matcher(clause).find()) {
-                    assertions.clear();
-                    missing = true;
-                }
                 var match = STATED.matcher(clause);
                 var correction = CORRECTION.matcher(clause);
                 var correctedBoard = CORRECTED_BOARD.matcher(clause);
@@ -230,10 +238,12 @@ public final class CaseIntake {
                     uncertain = true;
                 }
                 afterDenial = false;
-                afterAttribution = false;
+                // A bare actual measurement needs an adjacent referent. A later sentence
+                // about a different component must not supply the board's thickness.
+                afterAttribution = unmeasured || NO_ACTUAL_VALUE.matcher(clause).find();
             }
             stated.addAll(assertions);
-            replaces |= (withdrawal || correctionNotice) && !assertions.isEmpty();
+            replaces |= (withdrawal || correctionNotice || missing) && !assertions.isEmpty();
             withdrawn |= (withdrawal || correctionNotice) && assertions.isEmpty();
             unknown |= missing && assertions.isEmpty();
         }

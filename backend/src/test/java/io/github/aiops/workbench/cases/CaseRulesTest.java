@@ -77,6 +77,8 @@ class CaseRulesTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"取り付けはもう大丈夫です。欠品しているネジを送ってください。",
+            "取り付けはもう不要です。領収書を再発行してください。", "取り付けは不要になりました。領収書を再発行してください。",
+            "設置の相談はもう必要ありません。", "取付はもう要りません。", "取り付けは不要だ。",
             "取り付けの質問ではありません。領収書を再発行してください。", "設置に関する相談じゃないです。",
             "取付についての問い合わせではなく、納品書の件です。",
             "取り付けの質問は取り下げます。領収書を再発行してください。", "設置の相談を撤回します。",
@@ -91,6 +93,8 @@ class CaseRulesTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"引き続き同じトレーの件です。", "横幅はまだ測っていません。",
+            "取り付けはまだ必要です。", "取り付けは不要ではありません。", "取り付けはもう不要ですか？",
+            "設置は不要になっていません。", "設置は必要ないわけではありません。",
             "同じ机にも取り付けられますか？", "別の机ではなく、同じ机に設置できますか？",
             "先ほどの数字は横幅のことではありません。", "設置の相談を撤回しません。",
             "先ほどの数字は、推測ではなく、実測値です。", "取り付けの質問は取り下げません。",
@@ -183,6 +187,9 @@ class CaseRulesTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"先ほどの40mmは画像の数値です。自分の天板はこれから測ります。",
+            "45mmは画像の数値で、天板はまだ測っていません。", "45mmは画像の数値です。天板はまだ測っていません。",
+            "3.5cmは説明書の記載で,机の厚さは不明です。", "50mmは写真の値で天板はこれから測ります。",
+            "45mmは画像の数値ですが天板の厚みは未測定です。", "4.5cmはカタログの数字であり、手元の板は後で測ります。",
             "その数字は写真の寸法です。", "先程の4cmは商品画像に書いてある値です。",
             "自宅の机の厚みは後で測ります。", "実際の天板はこれから測定します。"})
     void anImageValueOrPendingMeasurementIsNotAMeasuredBoard(String question) {
@@ -194,6 +201,9 @@ class CaseRulesTest {
 
     @Test
     void imageComparisonsAndAnActualCorrectionRemainUsable() {
+        assertEquals("40 mm", followUp("45mmは画像の数値で、もう一度ご確認ください。").measurement());
+        assertEquals("32 mm", followUp("45mmは画像の数値で、天板はまだ測っていません。実測は32mmです。").measurement());
+        assertEquals("32 mm", followUp("45mmは画像の数値で、訂正します。実測は32mmです。").measurement());
         for (var text : List.of("画像は35mmまでです。", "画像には40mmと書いてあります。",
                 "写真には35mmと書いてあります。", "もう一度ご確認ください。")) {
             assertEquals("40 mm", followUp(text).measurement(), text);

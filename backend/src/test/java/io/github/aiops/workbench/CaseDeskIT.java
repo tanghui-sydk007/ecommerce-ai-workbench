@@ -124,6 +124,8 @@ class CaseDeskIT {
 
     @ParameterizedTest
     @ValueSource(strings = {"取り付けの件は解決しました。今は返品の申請方法だけを知りたいです。",
+            "取り付けはもう不要です。領収書を再発行してください。",
+            "取り付けは不要になりました。領収書を再発行してください。",
             "取り付けの質問ではありません。領収書を再発行してください。"})
     void topicChangeInvalidatesAnEarlierLabelRequest(String question) {
         var initial = mail("1", "m", 1, "a", 40);
@@ -146,6 +148,25 @@ class CaseDeskIT {
         var released = read(first);
         var missing = released.missingAtHandoff().get(released.assignment());
         assertTrue(missing.contains("当前诉求") && !missing.contains("标签"), missing);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"取り付けはまだ必要です。", "設置は不要ではありません。", "もう一度ご確認ください。"})
+    void stillNeedsInstallationWithoutLabel(String text) {
+        when(feed.inbox(merchant)).thenReturn(List.of(first));
+        when(feed.ticket(first)).thenReturn(ticket("A", "one", "a", mail("1", "m", 1, "a", 40)));
+        desk.sync(feed, merchant, shop);
+        var original = read(first);
+        assertTrue(original.advice().publicText().contains("ラベル"));
+        write(first, useAnswer(original, Kind.DRAFT, original));
+        when(feed.ticket(first)).thenReturn(ticket("A", "one", "a", new Mail("2", "n", 1, text, "a", at.plusMinutes(1))));
+        desk.sync(feed, merchant, shop);
+        var pending = read(first);
+        assertEquals(original.advice(), pending.advice());
+        assertFalse(pending.history().getFirst().stale());
+        var adopted = write(first, useAnswer(pending, Kind.ADOPT, original));
+        assertEquals(Kind.ADOPT, adopted.history().getLast().kind());
+        assertEquals(adopted, read(first));
     }
 
     @Test
@@ -1023,6 +1044,8 @@ class CaseDeskIT {
 
     private static Stream<Arguments> changedEvidence() {
         return Stream.of(true, false).flatMap(revision -> Stream.of(
+                Arguments.of(revision, false, "45mmは画像の数値で、天板はまだ測っていません。", "厚度及单位"),
+                Arguments.of(revision, false, "45mmは画像の数値です。天板はまだ測っていません。", "厚度及单位"),
                 Arguments.of(revision, false, "別の机にも取り付けられますか？", "厚度及单位"),
                 Arguments.of(revision, false, "先ほどの数字は横幅のことです。", "厚度及单位"),
                 Arguments.of(revision, false, "取り付けの質問ではありません。領収書を再発行してください。", "当前诉求"),
@@ -1357,6 +1380,103 @@ class CaseDeskIT {
 
     private Command proofCommand(CaseDesk.Detail state, Kind kind) {
         return new Command(UUID.randomUUID(), state.version(), state.assignment(), kind, null, null);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"full", "delta", "together", "same"})
+    void newMessageMayBelongToAnotherLineOfTheSameOrder(String shape) {
+        var a = "J1-1";
+        boolean same = shape.equals("same");
+        var c1 = mail("d1", "C1", 1, a, 40);
+        var c2 = new Mail("d2", "C2", 1, "画像は45mmです。", a, at.plusMinutes(10));
+        var c3 = new Mail("d3", "C3", 1, "もう一度ご確認ください。", a, at.plusMinutes(20));
+        var c4 = mail("d4", "C4", 1, "J2-1", 30);
+        var c5 = new Mail("d5", "C5", 1, "同じトレーについてです。", same ? a : "J1-2", at.plusMinutes(40));
+        var proof = new Label("J1", a, "B", "L-JP", "LOT-1", new Evidence("T1", "first line", at));
+        var original = withLabel(linkedTicket("T1", "one", "J1", a, c1, c2, c3), proof);
+        var all = withLabel(linkedTicket("T1", "one", "J1", same ? a : null, c1, c2, c3, c5), proof);
+        when(feed.ticket(first)).thenReturn(shape.equals("together") ? all : original);
+        when(feed.ticket(second)).thenReturn(linkedTicket("T2", "two", "J2", "J2-1", c4));
+        when(feed.outcome(first)).thenReturn(new Evidence("T1", "T1/closed", at.plusHours(1)));
+        when(feed.outcome(second)).thenReturn(new Evidence("T2", "T2/closed", at.plusHours(1)));
+        desk.sync(feed, merchant, shop);
+        var closed = write(first, end(read(first)));
+        var other = write(second, end(read(second)));
+        when(feed.ticket(first)).thenReturn(shape.equals("delta")
+                ? withLabel(linkedTicket("T1", "one", "J1", null, c5), proof) : all);
+        var queue = desk.sync(feed, merchant, shop);
+        var result = read(first);
+        assertEquals(queue, desk.sync(feed, merchant, shop));
+        assertEquals(result, read(first));
+        assertEquals(other, read(second));
+        long lines = Stream.of(result, other).flatMap(t -> t.mail().stream()
+                .map(m -> List.of(t.item().order(), m.line()))).distinct().count();
+        long ended = queue.items().stream().filter(CaseDesk.Item::ended).count();
+        System.out.printf("M09 %s messages=%d lines=%d orders=%d ended=%d conflict=%s%n", shape,
+                queue.counts().messages(), lines, queue.counts().orders(), ended, result.conflict());
+        assertAll(() -> assertEquals(5, queue.counts().messages()), () -> assertEquals(same ? 2 : 3, lines),
+                () -> assertEquals(2, queue.counts().orders()), () -> assertEquals(2, ended),
+                () -> assertEquals(2, assignments.visible().size()), () -> assertFalse(result.conflict()),
+                () -> assertEquals(closed.history(), result.history()), () -> assertEquals(4, result.mail().size()),
+                () -> assertEquals(c5.line(), result.mail().getLast().line()));
+        if (same) {
+            assertEquals(a, result.line());
+            assertEquals(proof, result.label());
+            assertEquals("40 mm", result.intake().measurement());
+        } else {
+            assertNull(result.line());
+            assertNull(result.label());
+            assertNull(result.advice().publicText());
+            assertNull(desk.extract(feed, first).measurement());
+            assertEquals(0, queue.counts().verifiedB());
+            when(feed.ticket(first)).thenReturn(all);
+            assertEquals(queue, desk.sync(feed, merchant, shop));
+            assertEquals(result, read(first));
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {1, 2})
+    void missingTicketLineDoesNotAuthorizeRebindingAnExistingMessage(int revision) {
+        when(feed.inbox(merchant)).thenReturn(List.of(first));
+        when(feed.ticket(first)).thenReturn(ticket("A", "one", "a", mail("1", "m", 1, "a", 40)));
+        desk.sync(feed, merchant, shop);
+        var initial = read(first);
+        when(feed.ticket(first)).thenReturn(ticket("A", "one", null, mail("2", "m", revision, "b", 40)));
+        desk.sync(feed, merchant, shop);
+        var after = read(first);
+        assertTrue(after.conflict());
+        assertEquals(initial.mail(), after.mail());
+        assertThrows(CaseDesk.Conflict.class, () -> write(first, end(after)));
+        desk.sync(feed, merchant, shop);
+        assertEquals(after, read(first));
+    }
+
+    @Test
+    void additionalLineCannotUseAnEarlierAnswerOrRebindAfterAnOmission() {
+        approveRanges();
+        when(feed.inbox(merchant)).thenReturn(List.of(first));
+        when(feed.ticket(first)).thenReturn(installation());
+        desk.sync(feed, merchant, shop);
+        var original = read(first);
+        write(first, useAnswer(original, Kind.DRAFT, original));
+        when(feed.ticket(first)).thenReturn(ticket("A", "one", null, mail("2", "other", 1, "b", 30)));
+        desk.sync(feed, merchant, shop);
+        var mixed = read(first);
+        assertAll(() -> assertFalse(mixed.conflict()), () -> assertEquals(2, mixed.item().messages()),
+                () -> assertNull(mixed.label()), () -> assertTrue(mixed.advice().citations().isEmpty()),
+                () -> assertNull(mixed.advice().publicText()), () -> assertTrue(mixed.history().getFirst().stale()),
+                () -> assertNull(desk.extract(feed, first).measurement()),
+                () -> assertThrows(CaseDesk.Conflict.class, () -> write(first, useAnswer(mixed, Kind.ADOPT, original))));
+        when(feed.ticket(first)).thenReturn(ticket("A", "one", null, mail("3", "other", 2, null, 32)));
+        desk.sync(feed, merchant, shop);
+        var omitted = read(first);
+        assertFalse(omitted.conflict());
+        assertNull(omitted.line());
+        when(feed.ticket(first)).thenReturn(ticket("A", "one", null, mail("4", "other", 3, "a", 32)));
+        desk.sync(feed, merchant, shop);
+        assertTrue(read(first).conflict());
+        assertEquals(omitted.mail(), read(first).mail());
     }
 
     @ParameterizedTest

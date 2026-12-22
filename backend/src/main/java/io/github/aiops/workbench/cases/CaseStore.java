@@ -95,7 +95,18 @@ class CaseStore {
     }
 
     boolean disputed(ObjectKey key, Ticket ticket, Row row) {
-        return identityChanged(key, ticket, row) || ticket.linksTo(row.lineRef()) == Ticket.Links.CONTRADICTORY;
+        return identityChanged(key, ticket, row) || !contradictoryLinks(key, ticket, row).isEmpty();
+    }
+
+    private List<Mail> contradictoryLinks(ObjectKey key, Ticket ticket, Row row) {
+        // A missing ticket-wide declaration permits distinct lines for distinct messages
+        // only on the same identified buyer/order. It never moves a known message.
+        boolean perMessage = ticket.line() == null && row.orderRef() != null && row.orderRef().equals(ticket.order())
+                && row.buyerKey() != null && row.buyerKey().equals(scoped(key, ticket.source(), ticket.buyer()));
+        var known = messageLines(key, true);
+        return ticket.currentMail().stream().filter(m -> m.line() != null
+                && ((!perMessage && changed(row.lineRef(), m.line()))
+                    || changed(known.get(m.message()), m.line()))).toList();
     }
 
     // Omitted links are safe for replay but do not establish who a fresh proof belongs to.
@@ -197,10 +208,11 @@ class CaseStore {
         if (!created) {
             var saved = read(key);
             if (identityChanged(key, ticket, saved)) throw new CaseDesk.Conflict();
-            if (ticket.linksTo(saved.lineRef()) == Ticket.Links.CONTRADICTORY) {
+            var conflicting = contradictoryLinks(key, ticket, saved);
+            if (!conflicting.isEmpty()) {
                 // Preserve the conflict on an unchanged ticket, without accepting any mail from the mixed delivery.
-                for (var mail : ticket.mail()) {
-                    if (changed(saved.lineRef(), mail.line()) && delivery(key, source, mail,
+                for (var mail : conflicting) {
+                    if (delivery(key, source, mail,
                             digest("LINE", key.objectId(), mail.message(), mail.revision(), mail.line()), "CONFLICT") == 1) {
                         bumpRevision(key);
                     }
@@ -246,15 +258,31 @@ class CaseStore {
                 where m.merchant_id=:m and m.store_id=:s and m.object_id=:id
                 """;
 
-    private List<String> currentLines(ObjectKey key) {
-        return sql(key, "select distinct on (m.external_message) coalesce(l.line_ref,m.line_ref,'') "
-                + MESSAGE_LINKS + " and m.received_at<=statement_timestamp() order by m.external_message,m.source_rev desc")
-                .query(String.class).list();
+    // For identity, an intervening revision with no line cannot erase a proven association.
+    // For answers, require explicit support on each current revision.
+    private Map<String, String> messageLines(ObjectKey key, boolean lastKnown) {
+        var lines = new HashMap<String, String>();
+        sql(key, "select distinct on (m.external_message) m.external_message,coalesce(l.line_ref,m.line_ref) "
+                + MESSAGE_LINKS + " and m.received_at<=statement_timestamp() "
+                + (lastKnown ? "and coalesce(l.line_ref,m.line_ref) is not null " : "")
+                + "order by m.external_message,m.source_rev desc")
+                .query((org.springframework.jdbc.core.RowCallbackHandler) rs -> lines.put(rs.getString(1), rs.getString(2)));
+        return lines;
+    }
+
+    record LineScope(String confirmed, int count) {
+        boolean multiple() { return count > 1; }
+    }
+
+    LineScope lineScope(ObjectKey key, Row row) {
+        var lines = messageLines(key, false).values();
+        boolean single = row.lineRef() != null && !lines.isEmpty() && lines.stream().allMatch(row.lineRef()::equals);
+        int count = (int) lines.stream().filter(java.util.Objects::nonNull).distinct().count();
+        return new LineScope(single ? row.lineRef() : null, count);
     }
 
     String confirmedLine(ObjectKey key, Row row) {
-        return row.lineRef() != null && row.messages() > 0 && currentLines(key).stream().allMatch(row.lineRef()::equals)
-                ? row.lineRef() : null;
+        return lineScope(key, row).confirmed();
     }
 
     // Record a line only after matching the accepted message and its unchanged content.
@@ -289,11 +317,11 @@ class CaseStore {
         boolean addLine = row.lineRef() == null && ticket.order() != null && ticket.line() != null;
         boolean addEvent = row.orderedAt() == null && ordered != null || row.appliedAt() == null && applied != null;
         if (addLine) {
-            var lines = currentLines(key);
-            if (lines.stream().anyMatch(line -> !line.isBlank() && !line.equals(ticket.line()))) {
+            var lines = messageLines(key, false).values();
+            if (lines.stream().anyMatch(line -> changed(line, ticket.line()))) {
                 throw new CaseDesk.Conflict();
             }
-            addLine = !lines.isEmpty() && lines.stream().noneMatch(String::isBlank);
+            addLine = !lines.isEmpty() && !lines.contains(null);
         }
         if (!addOrder && !addLine && !addEvent && !supplemented && !disputed) return;
         int linked = sql(key, """
