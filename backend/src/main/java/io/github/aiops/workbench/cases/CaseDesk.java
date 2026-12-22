@@ -62,7 +62,8 @@ public class CaseDesk {
                          Map<Long, String> missingAtHandoff,
                          List<Mail> mail, Label label, boolean labelChanged, List<Match> policies, CaseIntake.Result intake,
                          CaseAdvice.Finding advice, List<Activity> history, String attachment,
-                         boolean canDownload, boolean canExport, boolean canModel, boolean conflict, boolean receiptAvailable) {}
+                         boolean canDownload, boolean canExport, boolean canModel, boolean conflict, boolean receiptAvailable,
+                         boolean outcomeAvailable) {}
 
     private final CaseStore store;
     private final Assignments assignments;
@@ -199,6 +200,10 @@ public class CaseDesk {
         var receipt = conflict || !bound ? null : feed.receipt(key);
         boolean available = valid(receipt, row.ticket()) && events.stream()
                 .noneMatch(e -> e.kind() == Kind.RECEIPT && receipt.reference().equals(e.ref()));
+        var outcome = conflict || !bound || row.ended() ? null : feed.outcome(key);
+        boolean canEnd = valid(outcome, row.ticket()) && events.stream()
+                .noneMatch(e -> e.kind() == Kind.END && outcome.reference().equals(e.ref()))
+                && mail.stream().noneMatch(m -> m.received().isAfter(outcome.observed()));
         return new Detail(item(row, task, label), row.source(), line, row.sourceZone(), row.deadlineRef(),
                 row.originalDue(), row.originalDeadlineRef(), row.correctionReason(),
                 bound && !conflict && task.mine() && newerDeadline(feed.correction(key), row), row.revision(), task.revision(),
@@ -206,7 +211,7 @@ public class CaseDesk {
                 mail, label, row.edition() != null && label == null, policies, intake, finding, events,
                 attachment == null ? null : attachment.filename(),
                 attachment != null && authorized(key, Field.ATTACHMENT, Action.EXPORT),
-                authorized(key, Field.ORIGINAL, Action.EXPORT), model, conflict, available);
+                authorized(key, Field.ORIGINAL, Action.EXPORT), model, conflict, available, canEnd);
     }
     private boolean valid(Evidence proof, String ticket) {
         return CaseRules.observed(proof, ticket, clock.instant());
@@ -238,9 +243,9 @@ public class CaseDesk {
                 if (!CaseRules.publishable(change.draft(), state.advice().publicText())) throw new IllegalArgumentException();
             }
             case DISCARD -> {
-                if (state.item().ended() || state.history().stream().noneMatch(e -> e.kind() == Kind.DRAFT)) {
-                    throw new Conflict();
-                }
+                var latest = state.history().reversed().stream().filter(e -> e.kind() == Kind.DRAFT
+                        || e.kind() == Kind.DISCARD || e.kind() == Kind.ADOPT).findFirst().orElseThrow(Conflict::new);
+                if (state.item().ended() || latest.kind() != Kind.DRAFT || latest.stale()) throw new Conflict();
             }
             case LABEL -> {
                 var source = source(feed, key, current);

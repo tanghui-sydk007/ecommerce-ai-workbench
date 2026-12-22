@@ -16,7 +16,7 @@ import io.github.aiops.workbench.cases.CaseFeed.Mail;
 
 /** Deterministic local extraction. Only the latest revision of an excerpt is an input. */
 public final class CaseIntake {
-    static final String VERSION = "local-intake-ja-v9";
+    static final String VERSION = "local-intake-ja-v10";
     static final String MANUAL = "未识别语言或意图，转人工核对";
     private static final String BOARD = "(?:(?:うち|自宅|私|机|デスク)の|この)?"
             + "(?:天板(?:の厚(?:み|さ))?|(?:机|デスク)の厚(?:み|さ))(?:は|が|:)?";
@@ -52,7 +52,9 @@ public final class CaseIntake {
     private static final String NON_THICKNESS = "(?:横幅|横の長さ|幅|奥行き?|高さ|長さ|縦幅|横寸法)";
     private static final String ESTIMATE = "(?:推測|推定|目測|概算|見込み|予想|目安|想像|憶測)";
     private static final String NON_MEASUREMENT = "(?:(?:天板の|机の)?" + NON_THICKNESS + "|" + ESTIMATE + ")"
-            + "(?:です|でした|だ|した|しました|にすぎません|に過ぎません|になります|で?(?=[、,]|$))";
+            + "(?:の(?:こと|事|値|数値|寸法|長さ))?"
+            + "(?:です|でした|だ|した|しました|を(?:指して|意味して)(?:います|いました|いる)"
+            + "|にすぎません|に過ぎません|になります|で?(?=[、,]|$))";
     private static final String NOT_MEASURED = "実測(?:値|したもの)?(?:では|じゃ)(?:ありません|ない|なく)";
     private static final String NOT_THICKNESS = "(?:天板の)?厚(?:さ|み)(?:では|じゃ)(?:ありません|ない|なく)";
     private static final Pattern NO_ACTUAL_VALUE = Pattern.compile("(?:^|[、,])" + NOT_MEASURED);
@@ -67,6 +69,10 @@ public final class CaseIntake {
             + "|(?:" + DESK + "|" + MEASURE + ")[^。!?]*(?:測る|(?:測定|計測|実測)する)(?:予定|つもり)");
     private static final Pattern OTHER_DESK = Pattern.compile(
             "(?:" + MEASURE + "|" + PREVIOUS + ")[^。!]*(?:別|隣|他|違う|別な)の?" + DESK + "(?:の|です|でした)");
+    // A request about another surface cannot inherit the first surface's measurement.
+    private static final Pattern NEW_TARGET = Pattern.compile(
+            "(?:(?:別|他|ほか|隣|もう(?:一|1)(?:台|つ))の|別な|違う|異なる|新しい)(?:机|デスク|テーブル|天板)"
+            + "(?!(?:では|じゃ)(?:なく|ない|ありません))(?:に|で|へ|も|は|の厚|の場合|について)");
     private static final Pattern WITHDRAWAL = Pattern.compile(
             "訂正|修正|(?:" + MEASURE + "|天板|回答|" + PREVIOUS + ")[^。!]*" + WRONG);
     // Uncertainty about installation alone does not retract the board's measured thickness.
@@ -194,6 +200,7 @@ public final class CaseIntake {
                 if (CORRECTION_NOTICE.matcher(clause).matches()) {
                     correctionNotice = true;
                 } else if (WITHDRAWAL.matcher(clause).find() || OTHER_DESK.matcher(clause).find()
+                        || NEW_TARGET.matcher(clause).find()
                         || NO_ACTUAL_VALUE.matcher(clause).find()) {
                     assertions.clear();
                     withdrawal = true;

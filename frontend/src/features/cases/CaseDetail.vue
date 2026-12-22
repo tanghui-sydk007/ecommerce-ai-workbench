@@ -13,11 +13,23 @@ const state = computed(() => communication(props.data.history, props.data.item.e
 const reply = ref(state.value.draft || props.data.advice.publicText || '')
 const reason = ref('HANDOFF')
 const canDraft = computed(() => props.data.item.mine && !props.data.item.ended && props.data.advice.publicText)
-const variants = computed(() => {
+const greeting = 'ご連絡ありがとうございます。'
+const closing = 'よろしくお願いいたします。'
+const variant = computed(() => {
   const core = props.data.advice.publicText
-  return core ? ['', 'ご連絡ありがとうございます。', 'お問い合わせありがとうございます。'].flatMap(start =>
-    ['', 'よろしくお願いいたします。', 'ご確認をお願いいたします。'].map(end => start + core + end)) : []
+  if (!core) return null
+  for (const start of ['', greeting, 'お問い合わせありがとうございます。']) {
+    for (const end of ['', closing, 'ご確認をお願いいたします。']) {
+      if (reply.value === start + core + end) return { start, core, end }
+    }
+  }
+  return null
 })
+function decorate(part: 'start' | 'end') {
+  if (!variant.value) return
+  const { start, core, end } = variant.value
+  reply.value = (part === 'start' && !start ? greeting : start) + core + (part === 'end' && !end ? closing : end)
+}
 const policyClock = { ORDER: '下单', APPLICATION: '申请', UNKNOWN: '事件待补' }
 
 function policyMoment(policy: Detail['policies'][number]) {
@@ -130,14 +142,14 @@ const different = computed(() => {
           <textarea v-model="reply" lang="ja" rows="3" maxlength="800" />
         </label>
         <div class="case-actions">
-          <button @click="reply = 'ご連絡ありがとうございます。' + data.advice.publicText">添加问候</button>
-          <button @click="reply = data.advice.publicText + 'よろしくお願いいたします。'">添加落款</button>
+          <button :disabled="!variant" @click="decorate('start')">添加问候</button>
+          <button :disabled="!variant" @click="decorate('end')">添加落款</button>
           <button @click="reply = data.advice.publicText || ''">恢复正文</button>
         </div>
-        <p v-if="!variants.includes(reply)" role="alert">请恢复已核正文并使用可选问候或落款，避免夹带内部意见和未经核准的承诺。</p>
+        <p v-if="!variant" role="alert">请恢复已核正文并使用可选问候或落款，避免夹带内部意见和未经核准的承诺。</p>
         <div class="case-actions">
-          <button class="primary" :disabled="busy || !variants.includes(reply)" @click="emit('write','DRAFT',reply)">保存拟答</button>
-          <button :disabled="busy || !variants.includes(reply)" @click="emit('write','ADOPT',reply)">采纳拟答</button>
+          <button class="primary" :disabled="busy || !variant" @click="emit('write','DRAFT',reply)">保存拟答</button>
+          <button :disabled="busy || !variant" @click="emit('write','ADOPT',reply)">采纳拟答</button>
           <button v-if="state.draftStatus === '已保存'" :disabled="busy" @click="emit('write','DISCARD')">放弃拟答</button>
         </div>
       </template>
@@ -146,7 +158,8 @@ const different = computed(() => {
       <div v-if="data.item.mine && !data.conflict" class="case-actions">
         <button v-if="data.receiptAvailable" :disabled="busy" @click="emit('write','RECEIPT')">核对发送凭据</button>
         <span v-else-if="!state.verified">原工单暂缺本轮发送凭据，发送仍待核实。</span>
-        <button v-if="!data.item.ended" :disabled="busy" @click="emit('write','END')">核对沟通结束记录</button>
+        <button v-if="!data.item.ended && data.outcomeAvailable" :disabled="busy" @click="emit('write','END')">核对沟通结束记录</button>
+        <span v-else-if="!data.item.ended">原工单暂缺本轮结束凭据，沟通仍在进行。</span>
       </div>
     </section>
     <section>

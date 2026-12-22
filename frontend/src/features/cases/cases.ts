@@ -69,6 +69,7 @@ export interface Detail {
     at: string, actorId: string, ownerId: string | null }[]
   attachment: string | null
   receiptAvailable: boolean
+  outcomeAvailable: boolean
   canDownload: boolean
   canExport: boolean
   conflict: boolean
@@ -85,14 +86,40 @@ export const reasons: Record<string, string> = {
   REASSIGNED: '接替原负责人',
 }
 
+// Parse the offset with Date, but preserve the source's fractional second at PostgreSQL precision.
+function micros(value: string) {
+  const fraction = /\.(\d+)/.exec(value)?.[1] ?? ''
+  const whole = Date.parse(value.replace(/\.\d+/, ''))
+  return Number.isFinite(whole)
+    ? BigInt(whole) * 1000n + BigInt(fraction.padEnd(6, '0').slice(0, 6)) : null
+}
+
+function currentReceipt(recent: Activity[], mail: Detail['mail']) {
+  let latest: bigint | null = null
+  for (const message of mail) {
+    const time = micros(message.received)
+    if (time === null) return
+    if (latest === null || time > latest) latest = time
+  }
+  // A backfilled receipt belongs to the question it covers, regardless of the insertion order.
+  let receipt: Activity | undefined
+  let newest: bigint | null = null
+  for (const event of recent) {
+    if (event.kind !== 'RECEIPT' || !event.ref) continue
+    const time = event.observed ? micros(event.observed) : null
+    if (latest !== null && (time === null || time < latest)) continue
+    if (!receipt || (time !== null && (newest === null || time > newest))) {
+      receipt = event
+      newest = time
+    }
+  }
+  return receipt
+}
+
 export function communication(history: Activity[], ended: boolean, mail: Detail['mail'] = []) {
   const recent = [...history].reverse()
   const draft = recent.find(a => ['DRAFT', 'ADOPT', 'DISCARD'].includes(a.kind))
-  // A backfilled receipt belongs to the question it covers, regardless of the insertion order.
-  const latest = mail.reduce((time, m) => Math.max(time, Date.parse(m.received)), -Infinity)
-  const receipt = recent.filter(a => a.kind === 'RECEIPT' && a.ref
-    && (!mail.length || (a.observed && Date.parse(a.observed) >= latest)))
-    .sort((a, b) => Date.parse(b.observed ?? '') - Date.parse(a.observed ?? ''))[0]
+  const receipt = currentReceipt(recent, mail)
   return {
     draft: draft?.draft ?? '',
     draftStatus: draft?.stale ? '依据已变，需重核' : draft?.kind === 'ADOPT' ? '已采纳'

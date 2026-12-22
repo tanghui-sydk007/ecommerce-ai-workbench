@@ -87,11 +87,15 @@ class CaseStore {
     }
 
     // A source replay can omit a link or fill a gap. Never substitute a different established identity.
-    boolean disputed(ObjectKey key, Ticket ticket, Row row) {
+    private boolean identityChanged(ObjectKey key, Ticket ticket, Row row) {
         return !row.ticket().equals(ticket.ticket()) || !row.source().equals(ticket.source())
                 || !row.market().equals(ticket.market())
                 || changed(row.buyerKey(), scoped(key, ticket.source(), ticket.buyer()))
                 || changed(row.orderRef(), ticket.order()) || changed(row.lineRef(), ticket.line());
+    }
+
+    boolean disputed(ObjectKey key, Ticket ticket, Row row) {
+        return identityChanged(key, ticket, row) || ticket.linksTo(row.lineRef()) == Ticket.Links.CONTRADICTORY;
     }
 
     // Omitted links are safe for replay but do not establish who a fresh proof belongs to.
@@ -138,6 +142,7 @@ class CaseStore {
 
     private void ingestTicket(ObjectKey key, Ticket ticket) {
         var actor = access.require(key, Field.ORIGINAL, Action.EDIT).subjectId();
+        if (invalidKey(ticket.market()) || ticket.zone() == null) throw new CaseDesk.Conflict();
         var now = clock.instant();
         for (var mail : ticket.mail()) {
             if (mail.received() == null || mail.received().toInstant().isAfter(now)) {
@@ -146,7 +151,7 @@ class CaseStore {
             var text = mail.excerpt();
             // PostgreSQL length(text) counts Unicode characters, not UTF-16 code units.
             if (text == null || text.isEmpty() || text.codePointCount(0, text.length()) > 500
-                    || text.indexOf(0) >= 0 || mail.revision() < 1 || mail.delivery() == null || mail.message() == null) {
+                    || text.indexOf(0) >= 0 || mail.revision() < 1 || invalidKey(mail.delivery()) || invalidKey(mail.message())) {
                 throw new CaseDesk.Conflict(CaseDesk.Problem.MESSAGE_CONTENT);
             }
         }
@@ -159,7 +164,7 @@ class CaseStore {
         assignments.initialize(key, ticket.assignee(), initial.due().toInstant(), true);
         var source = ticket.source();
         var ticketKey = scoped(key, source, ticket.ticket());
-        var label = matches(ticket, ticket.initialLabel()) ? ticket.initialLabel() : null;
+        var label = ticket.completeLine() != null && matches(ticket, ticket.initialLabel()) ? ticket.initialLabel() : null;
         boolean created = sql(key, """
                 insert into case_contact(merchant_id,store_id,object_id,source,ticket_key,order_key,buyer_key,edition)
                 values (:m,:s,:id,:source,:ticket,:order,:buyer,:edition) on conflict do nothing
@@ -174,7 +179,7 @@ class CaseStore {
                         label_edition,label_mapping,label_lot,label_ref,label_observed_at)
                     values (:m,:s,:id,:ticket,:order,:line,:ordered,:applied,:market,:zone,:due,:ref,:observed,
                         :edition,:mapping,:lot,:label,:labelAt)
-                    """).param("ticket", ticket.ticket()).param("order", ticket.order()).param("line", ticket.line())
+                    """).param("ticket", ticket.ticket()).param("order", ticket.order()).param("line", ticket.completeLine())
                     .param("ordered", ordered).param("applied", applied)
                     .param("market", ticket.market()).param("observed", initial.proof().observed())
                     .param("edition", label == null ? null : label.edition())
@@ -191,7 +196,17 @@ class CaseStore {
         if (!ticketKey.equals(active)) throw new CaseDesk.Conflict();
         if (!created) {
             var saved = read(key);
-            if (disputed(key, ticket, saved)) throw new CaseDesk.Conflict();
+            if (identityChanged(key, ticket, saved)) throw new CaseDesk.Conflict();
+            if (ticket.linksTo(saved.lineRef()) == Ticket.Links.CONTRADICTORY) {
+                // Preserve the conflict on an unchanged ticket, without accepting any mail from the mixed delivery.
+                for (var mail : ticket.mail()) {
+                    if (changed(saved.lineRef(), mail.line()) && delivery(key, source, mail,
+                            digest("LINE", key.objectId(), mail.message(), mail.revision(), mail.line()), "CONFLICT") == 1) {
+                        bumpRevision(key);
+                    }
+                }
+                return;
+            }
             var buyerKey = scoped(key, source, ticket.buyer());
             if (saved.buyerKey() == null && buyerKey != null) {
                 sql(key, "update case_contact set buyer_key=:buyer,revision=revision+1 where " + KEY)
@@ -212,6 +227,15 @@ class CaseStore {
                 }
             }
         }
+    }
+
+    private static boolean invalidKey(String value) {
+        return value == null || value.indexOf(0) >= 0
+                || value.codePoints().allMatch(c -> Character.isWhitespace(c) || Character.isSpaceChar(c));
+    }
+
+    private void bumpRevision(ObjectKey key) {
+        sql(key, "update case_contact set revision=revision+1 where " + KEY).update();
     }
 
     // Replay checks and current detail must resolve the same effective link for a source revision.
@@ -235,7 +259,9 @@ class CaseStore {
 
     // Record a line only after matching the accepted message and its unchanged content.
     private boolean supplementLine(ObjectKey key, Ticket ticket, Mail mail, String originalLine) {
-        if (originalLine != null || ticket.line() == null || !ticket.line().equals(mail.line())) return false;
+        if (originalLine != null || ticket.order() == null || ticket.line() == null || !ticket.line().equals(mail.line())) {
+            return false;
+        }
         return sql(key, """
                 insert into case_delivery(merchant_id,store_id,object_id,source,delivery,event_key,digest,
                         disposition,received_at,source_rev,line_ref)
@@ -251,12 +277,16 @@ class CaseStore {
     private void completeOrderMetadata(ObjectKey key, Ticket ticket, boolean supplemented,
                                        OffsetDateTime ordered, OffsetDateTime applied) {
         var row = read(key);
-        if (row.conflict()) return;
-        boolean addOrder = row.orderRef() == null && ticket.order() != null;
-        boolean addLine = row.lineRef() == null && ticket.line() != null;
         boolean disputed = row.orderRef() != null && ticket.order() != null
                 && disputeTime(key, ticket, Policy.Event.ORDER, row.orderedAt(), ticket.ordered());
         disputed |= disputeTime(key, ticket, Policy.Event.APPLICATION, row.appliedAt(), ticket.applied());
+        // A content dispute cannot erase an independent dispute about a policy clock.
+        if (row.conflict()) {
+            if (disputed) bumpRevision(key);
+            return;
+        }
+        boolean addOrder = row.orderRef() == null && ticket.order() != null;
+        boolean addLine = row.lineRef() == null && ticket.order() != null && ticket.line() != null;
         boolean addEvent = row.orderedAt() == null && ordered != null || row.appliedAt() == null && applied != null;
         if (addLine) {
             var lines = currentLines(key);

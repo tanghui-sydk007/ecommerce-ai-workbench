@@ -49,6 +49,7 @@ export interface Desk {
   merchant: string
   actor: Operator
   tasks: Ticket[]
+  hasCaseInbox?: boolean
 }
 
 export type Command =

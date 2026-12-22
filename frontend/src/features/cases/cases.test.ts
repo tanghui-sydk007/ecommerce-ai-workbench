@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { createApp } from 'vue'
+import { createApp, nextTick } from 'vue'
 import CaseDetail from './CaseDetail.vue'
 import { communication, when, type Activity, type Detail, type Kind } from './cases'
 
@@ -14,7 +14,7 @@ describe('日店工单', () => {
     const data = {
       item: { ticket: 'JP', due: at, mine: true, ended: false },
       mail: [{ message: 'again', revision: 1, received: at }], history: [old, { ...activity('END'), revision: 2 }],
-      handoffs: [], policies: [], receiptAvailable,
+      handoffs: [], policies: [], receiptAvailable, outcomeAvailable: receiptAvailable,
       advice: { maximumOnly: true, citations: [{ decision: 'ok', value: '35', unit: 'mm' }] },
     } as unknown as Detail
     const root = document.createElement('div')
@@ -24,6 +24,7 @@ describe('日店工单', () => {
       expect.soft(root.querySelector('.case-status')?.textContent).toContain('发送未核实')
       expect.soft(root.textContent).toContain('首轮发送')
       expect.soft(root.textContent?.includes('核对发送凭据')).toBe(receiptAvailable)
+      expect.soft(root.textContent?.includes('核对沟通结束记录')).toBe(receiptAvailable)
       expect.soft(root.textContent).toContain('厚度上限 35 mm')
     } finally {
       app.unmount()
@@ -101,6 +102,52 @@ describe('日店工单', () => {
     expect(communication([earlier], false, mail).receipt).toBe('发送未核实')
     expect(communication([current, earlier], false, mail).receipt).toBe('第二轮')
     expect(communication([earlier, current], false, mail).receipt).toBe('第二轮')
+  })
+
+  it.each([0, 1, 500, 600, 999, 1000])('晚 %i 微秒的新信与历史发送分轮', (micros) => {
+    const mail = [{ message: 'm', excerpt: '', revision: 1,
+      received: '2026-12-12T14:00:00.' + String(micros).padStart(6, '0') + '+09:00' }]
+    const sent = { ...activity('RECEIPT', '同秒'), observed: '2026-12-12T05:00:00Z' }
+    expect(communication([sent], false, mail).receipt).toBe(micros ? '发送未核实' : '同秒')
+  })
+
+  it('乱序补录同毫秒内的旧发送凭据不覆盖较新证据', () => {
+    const mail = [{ message: 'm', excerpt: '', revision: 1, received: '2026-12-12T05:00:00.000200Z' }]
+    const latest = { ...activity('RECEIPT', '新'), observed: '2026-12-12T14:00:00.0008+09:00' }
+    const earlier = { ...activity('RECEIPT', '旧'), observed: '2026-12-12T05:00:00.000220Z' }
+    for (const events of [[latest, earlier], [earlier, latest]]) {
+      expect(communication(events, false, mail).receipt).toBe('新')
+    }
+  })
+
+  it.each([true, false])('问候、落款组合幂等且不允许改动正文，问候优先 %s', async (first) => {
+    const data = {
+      item: { ticket: 'JP', due: '2026-12-12T05:00:00Z', mine: true, ended: false },
+      mail: [], history: [], handoffs: [], policies: [], advice: { citations: [], publicText: '本文。' },
+    } as unknown as Detail
+    const root = document.createElement('div')
+    const app = createApp(CaseDetail, { data, staff: {}, busy: false, back: '#' })
+    app.mount(root)
+    try {
+      const action = (title: string) => Array.from(root.querySelectorAll('button')).find(b => b.textContent === title)!
+      const area = root.querySelector('textarea')!
+      const order = ['添加问候', '添加落款']
+      for (const name of first ? order : order.reverse()) {
+        action(name).click()
+        action(name).click()
+      }
+      await nextTick()
+      expect(area.value).toBe('ご連絡ありがとうございます。本文。よろしくお願いいたします。')
+      area.value += '追加'
+      area.dispatchEvent(new Event('input'))
+      await nextTick()
+      expect(action('保存拟答').disabled && action('采纳拟答').disabled).toBe(true)
+      action('恢复正文').click()
+      await nextTick()
+      expect(area.value).toBe('本文。')
+    } finally {
+      app.unmount()
+    }
   })
 
   it('空凭据与弃用稿不得冒充已发送', () => {

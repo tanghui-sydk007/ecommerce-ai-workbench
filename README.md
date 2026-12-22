@@ -87,6 +87,8 @@ python3 -m http.server 3000 --bind 127.0.0.1 --directory prototype
 - 客户、订单、订单行或市场与原票冲突时，先核对来源。暂停引用政策、采纳拟答与登记新凭据，其他获准工单仍可同步。日期更正未经核实时，暂停引用依赖该时点的政策。实物标签与原凭据不符时，详情、统计和交接均待核。
 - 同市场的不同店铺不能借用对方的刊登依据。只审上限时，低于上限仍须补核完整范围和边界。买家撤回测量或安装咨询，暂停旧稿并保留具体交接缺项。沟通结束后收到新来信，历史凭据仍可查，另核本轮发送。
 - 「历史快照」只反映标注时点的图文。当前展示、购买时页面和责任要分别核实。已审的安装条件可用于拟答，退回时仍保留页面和责任待查。政策缺少覆盖版本时保留已知事件和时间。
+- 只有日店工单权限时，也可从「我的待办」或「问题处理」认领。工单行和逐封来信分开核对，分批补齐后才引用该行的证据。改问另一张桌子时须重新核实厚度和单位。
+- 问候与落款可以组合。保存后可放弃，采纳后保留采纳结果。来信、发送和沟通结束按来源时间核对到微秒。重开后若暂无本轮结束凭据，页面保留历史并提示缺项。
 
 <a id="cases-check"></a>
 
@@ -123,6 +125,13 @@ python3 -I -B -X utf8 validation/case_evidence.py --chromium /usr/bin/chromium
 ```sh
 python3 -I -B -X utf8 validation/case_rounds.py --chromium /usr/bin/chromium
 python3 -I -B -X utf8 validation/case_followups.py --chromium /usr/bin/chromium --sample dimension approx negated quoted manual withdrawn
+```
+
+[补行、入口与拟答复验](./docs/日店客服验收.md#补行入口与拟答复验)包含全量和增量重放、复合争议、异常票隔离、微秒先后、日店单独授权、草稿操作与重启。第二条只复跑本轮新增的三组来信，已跑完整脚本可跳过。
+
+```sh
+python3 -I -B -X utf8 validation/case_lifecycle.py --chromium /usr/bin/chromium
+python3 -I -B -X utf8 validation/case_followups.py --chromium /usr/bin/chromium --sample another meaning denial
 ```
 
 ### 复跑共用骨架验收（#8）

@@ -37,6 +37,11 @@ const actor = ref(preference('actor', Object.keys(people) as Actor[], 'op'))
 const member = computed(() => desk.value?.actor ?? actor.value)
 const merchant = computed(() => desk.value?.merchant ?? '海岬家居')
 const granted = computed(() => shared ? [...new Set(desk.value?.tasks.map(t => t.shop))] : previewShops[actor.value])
+const shopNames = computed(() => {
+  const names = new Set(granted.value.map(s => shops[s]))
+  if (desk.value?.hasCaseInbox) names.add(shops.jp)
+  return [...names].join('、')
+})
 const profile = computed(() => people[member.value])
 const markets = computed<Market[]>(() => {
   const allowed = granted.value
@@ -163,7 +168,7 @@ onUnmounted(() => {
         <span class="merchant"><ShopIcon />{{ merchant }}<ArrowRight /></span>
         <span v-if="casePanel">问题处理 · 客服待办</span>
         <span v-else-if="product && route.panel">商品事项 · {{ product.id }}</span>
-        <span v-else-if="desk && granted.length">{{ granted.map(s => shops[s]).join('、') }}</span>
+        <span v-else-if="desk && shopNames">{{ shopNames }}</span>
         <label v-else-if="markets.length" class="choice">
           {{ shops[market] }}<ArrowDown v-if="markets.length > 1" />
           <select v-model="market" aria-label="店铺范围" :disabled="markets.length === 1">
@@ -209,7 +214,7 @@ onUnmounted(() => {
         <h2><House />{{ merchant }}</h2>
         <dl>
           <dt>当前身份</dt><dd>{{ profile.name }} · {{ profile.role }}</dd>
-          <dt>可见店铺</dt><dd>{{ granted.map(s => shops[s]).join('、') || '未授权' }}</dd>
+          <dt>可见店铺</dt><dd>{{ shopNames || '未授权' }}</dd>
           <dt>资料来源</dt><dd>{{ desk ? '本机演示库，共享记录' : '合成演示资料，仅供内部预览' }}</dd>
           <dt>真实身份源</dt><dd>未接入</dd>
           <dt>AI 模型及店铺渠道</dt><dd>未接入</dd>
@@ -223,6 +228,12 @@ onUnmounted(() => {
 
     <CaseDesk v-else-if="desk && casePanel && route.target" :session="desk" :busy="busy"
               :target="route.target.id" :origin="page" :load="caseResource" :download="caseFile" />
+
+    <main v-else-if="desk?.hasCaseInbox && !markets.length && !route.target && (page === 'inbox' || page === 'cases')" class="empty">
+      <ChatLineRound /><h1>{{ heading }}</h1>
+      <p>查看日店来信，认领或继续处理获准的工单。</p>
+      <a class="primary" :href="'#/cases/japan?panel=contacts&from=' + page">日店客服待办<ArrowRight /></a>
+    </main>
 
     <main v-else-if="!markets.length" class="empty">
       <Lock /><h1>当前身份没有业务权限</h1>

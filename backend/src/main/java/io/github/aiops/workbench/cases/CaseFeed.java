@@ -30,20 +30,32 @@ public interface CaseFeed {
         public Ticket {
             if (ticket == null || ticket.isBlank() || source == null || source.isBlank()) throw new IllegalArgumentException();
             if (order != null && order.isBlank()) order = null;
+            if (line != null && line.isBlank()) line = null;
             if (ordered != null) ordered = ordered.truncatedTo(ChronoUnit.MICROS);
             if (applied != null) applied = applied.truncatedTo(ChronoUnit.MICROS);
             mail = List.copyOf(mail);
+        }
+
+        // The source declaration is independent of how many original messages are in this delivery.
+        // Keep explicit disagreement distinct from a message whose line has not arrived yet.
+        enum Links { COMPLETE, PARTIAL, CONTRADICTORY }
+
+        Links linksTo(String expected) {
+            if (expected == null) return Links.PARTIAL;
             var latest = new HashMap<String, Integer>();
             var linked = new HashMap<String, Integer>();
             for (var m : mail) {
                 latest.merge(m.message(), m.revision(), Math::max);
-                if (line != null && line.equals(m.line())) linked.merge(m.message(), m.revision(), Math::max);
+                if (expected.equals(m.line())) linked.merge(m.message(), m.revision(), Math::max);
             }
+            if (mail.stream().anyMatch(m -> m.revision() == latest.get(m.message())
+                    && m.line() != null && !expected.equals(m.line()))) return Links.CONTRADICTORY;
             // A missing copy cannot invalidate an explicit link on the same revision.
-            String candidate = line;
-            if (order == null || line == null || line.isBlank() || !latest.equals(linked)
-                    || mail.stream().anyMatch(m -> m.revision() == latest.get(m.message())
-                        && m.line() != null && !candidate.equals(m.line()))) line = null;
+            return latest.equals(linked) && !latest.isEmpty() ? Links.COMPLETE : Links.PARTIAL;
+        }
+
+        String completeLine() {
+            return order != null && linksTo(line) == Links.COMPLETE ? line : null;
         }
     }
     record Observation(String mapping, String position, String image, String body, OffsetDateTime observed) {}

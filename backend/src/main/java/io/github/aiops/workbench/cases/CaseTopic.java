@@ -16,8 +16,12 @@ enum CaseTopic {
             + "|(?:戻りたい|確認したい|知りたい)(?:です)?)"
             + "|(?:が|は)?(?:でき|出来|られ|可能)(?:ます|る|です)?(?:か|でしょうか))"
             + "(?=$|[。!?、,])");
-    private static final Pattern RESOLVED = Pattern.compile(INSTALL
-            + "(?:について|に関する)?(?:の?(?:件|問題|質問|相談|依頼|問い合わせ)|作業)?"
+    private static final String SUBJECT = INSTALL
+            + "(?:について|に関する)?(?:の?(?:件|問題|質問|相談|依頼|問い合わせ|お尋ね)|作業)?";
+    private static final Pattern DENIED_INSTALLATION = Pattern.compile(SUBJECT
+            + "(?:というわけ|ということ)?(?:では|じゃ)(?:ありません|ない(?:です)?|なく(?:て)?)"
+            + "(?=$|[。!、,]|が|けど|ので)");
+    private static final Pattern RESOLVED = Pattern.compile(SUBJECT
             + "(?:は|が|も|を)?[、,]?(?:無事に?|もう|既に|すでに)?"
             + "(?:解決し(?:た|ました)|解決済み?|完了し(?:た|ました)|不要になった|不要になりました"
             + "|取(?:り)?下げ(?:ます|ました|た)|(?:撤回|取消)し(?:ます|ました|た)"
@@ -36,7 +40,7 @@ enum CaseTopic {
             + "(?=$|[。!、,]|ですが|が|けど|ので|て)");
 
     static CaseTopic of(String excerpt) {
-        if (RESOLVED.matcher(excerpt).find()
+        if (DENIED_INSTALLATION.matcher(excerpt).find() || RESOLVED.matcher(excerpt).find()
                 || OTHER_REQUEST.matcher(DECLINED.matcher(excerpt).replaceAll("")).find()) return REVIEW;
         var request = ONLY_REQUEST.matcher(excerpt);
         while (request.find()) {

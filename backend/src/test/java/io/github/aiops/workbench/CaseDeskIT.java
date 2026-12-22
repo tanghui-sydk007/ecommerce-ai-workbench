@@ -122,8 +122,10 @@ class CaseDeskIT {
         return desk.change(feed, key, ledger, null, command);
     }
 
-    @Test
-    void topicChangeInvalidatesAnEarlierLabelRequest() {
+    @ParameterizedTest
+    @ValueSource(strings = {"取り付けの件は解決しました。今は返品の申請方法だけを知りたいです。",
+            "取り付けの質問ではありません。領収書を再発行してください。"})
+    void topicChangeInvalidatesAnEarlierLabelRequest(String question) {
         var initial = mail("1", "m", 1, "a", 40);
         when(feed.inbox(merchant)).thenReturn(List.of(first));
         when(feed.ticket(first)).thenReturn(ticket("A", "one", "a", initial));
@@ -131,8 +133,7 @@ class CaseDeskIT {
         var advice = read(first).advice();
         assertTrue(advice.publicText().contains("ラベル"));
         write(first, new Command(UUID.randomUUID(), 1, 1, Kind.DRAFT, advice.publicText(), advice.basis()));
-        var changed = new Mail("2", "n", 1, "取り付けの件は解決しました。今は返品の申請方法だけを知りたいです。",
-                "a", at.plusHours(1));
+        var changed = new Mail("2", "n", 1, question, "a", at.plusHours(1));
         when(feed.ticket(first)).thenReturn(ticket("A", "one", "a", changed));
         desk.sync(feed, merchant, shop);
         var after = read(first);
@@ -140,6 +141,11 @@ class CaseDeskIT {
                 () -> assertTrue(after.history().getFirst().stale()), () -> assertNull(after.history().getFirst().draft()),
                 () -> assertThrows(CaseDesk.Conflict.class, () -> write(first, new Command(UUID.randomUUID(),
                         after.version(), 1, Kind.ADOPT, advice.publicText(), advice.basis()))));
+        desk.assign(feed, first, ledger, null, Assignments.Operation.RELEASE,
+                new Assignments.Change(UUID.randomUUID(), after.assignment(), Assignments.Reason.HANDOFF));
+        var released = read(first);
+        var missing = released.missingAtHandoff().get(released.assignment());
+        assertTrue(missing.contains("当前诉求") && !missing.contains("标签"), missing);
     }
 
     @Test
@@ -616,8 +622,13 @@ class CaseDeskIT {
         assertFalse(read(first).item().ended());
         assertFalse(write(first, request).item().ended());
         assertEquals(1, read(first).history().size());
+        assertFalse(read(first).outcomeAvailable());
+        when(feed.outcome(first)).thenReturn(new Evidence("A", "A/late", at.plusMinutes(30)));
+        assertFalse(read(first).outcomeAvailable());
         when(feed.outcome(first)).thenReturn(new Evidence("A", "A/end2", at.plusMinutes(90)));
+        assertTrue(read(first).outcomeAvailable());
         assertTrue(write(first, end(read(first))).item().ended());
+        assertFalse(read(first).outcomeAvailable());
     }
 
     private Command end(CaseDesk.Detail ticket) {
@@ -1012,6 +1023,9 @@ class CaseDeskIT {
 
     private static Stream<Arguments> changedEvidence() {
         return Stream.of(true, false).flatMap(revision -> Stream.of(
+                Arguments.of(revision, false, "別の机にも取り付けられますか？", "厚度及单位"),
+                Arguments.of(revision, false, "先ほどの数字は横幅のことです。", "厚度及单位"),
+                Arguments.of(revision, false, "取り付けの質問ではありません。領収書を再発行してください。", "当前诉求"),
                 Arguments.of(revision, false, "先ほどの数字は、横幅です。", "厚度及单位"),
                 Arguments.of(revision, false, "先ほどの数字は、推測です。", "厚度及单位"),
                 Arguments.of(revision, false, "先ほどの数値は厚さではなく、天板の横幅です。", "厚度及单位"),
@@ -1143,13 +1157,15 @@ class CaseDeskIT {
         assertEquals(disputed, read(first));
     }
 
-    @Test
-    void continuingTheSameQuestionKeepsTheOriginalAnswerAndOneAdoption() {
+    @ParameterizedTest
+    @ValueSource(strings = {"引き続き同じトレーの件です。", "同じ机にも取り付けられますか？",
+            "先ほどの数字は横幅のことではなく、厚さです。"})
+    void continuingTheSameQuestionKeepsTheOriginalAnswerAndOneAdoption(String question) {
         approveRanges();
         when(feed.inbox(merchant)).thenReturn(List.of(first));
         var original = receive(installation().mail().getFirst());
         write(first, useAnswer(original, Kind.DRAFT, original));
-        var next = receive(new Mail("2", "follow", 1, "引き続き同じトレーの件です。", "a", at.plusMinutes(1)));
+        var next = receive(new Mail("2", "follow", 1, question, "a", at.plusMinutes(1)));
         assertEquals("40 mm", next.intake().measurement());
         assertEquals(original.advice(), next.advice());
         var adopt = useAnswer(next, Kind.ADOPT, original);
@@ -1267,7 +1283,7 @@ class CaseDeskIT {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"customer", "order", "market"})
+    @ValueSource(strings = {"customer", "order", "market", "full", "delta"})
     void disputedIdentityCannotAuthorizeFreshProof(String field) {
         approveRanges();
         var original = installation();
@@ -1282,9 +1298,12 @@ class CaseDeskIT {
         desk.sync(feed, merchant, shop);
         var before = read(first);
         var other = read(second);
+        String line = field.equals("full") || field.equals("delta") ? "b" : "a";
+        var extra = mail("3", "q", 1, line, 40);
         var changed = new Ticket("local", "A", field.equals("customer") ? "other" : "one",
-                field.equals("order") ? "another" : "order-A", "a", field.equals("market") ? "US" : "JP",
-                at, at, original.zone(), original.initial(), staff, List.of(mail("3", "q", 1, "a", 40)),
+                field.equals("order") ? "another" : "order-A", line, field.equals("market") ? "US" : "JP",
+                at, at, original.zone(), original.initial(), staff,
+                field.equals("full") ? List.of(original.mail().getFirst(), extra) : List.of(extra),
                 original.initialLabel());
         when(feed.ticket(first)).thenReturn(changed);
         var rejected = false;
@@ -1338,6 +1357,79 @@ class CaseDeskIT {
 
     private Command proofCommand(CaseDesk.Detail state, Kind kind) {
         return new Command(UUID.randomUUID(), state.version(), state.assignment(), kind, null, null);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"partial", "separate", "all"})
+    void repeatedPartialLinksConverge(String shape) {
+        var m = mail("1", "m", 1, "a", 31);
+        var n = mail("2", "n", 1, "a", 31);
+        var emptyM = mail("1", "m", 1, null, 31);
+        var emptyN = mail("2", "n", 1, null, 31);
+        when(feed.inbox(merchant)).thenReturn(List.of(first));
+        when(feed.ticket(first)).thenReturn(ticket("A", "one", null, emptyM, emptyN));
+        desk.sync(feed, merchant, shop);
+        if (!shape.equals("all")) {
+            when(feed.ticket(first)).thenReturn(shape.equals("partial") ? ticket("A", "one", "a", m, emptyN)
+                    : ticket("A", "one", "a", m));
+            desk.sync(feed, merchant, shop);
+            assertNull(read(first).line());
+        }
+        when(feed.ticket(first)).thenReturn(shape.equals("all") ? ticket("A", "one", "a", m, n)
+                : ticket("A", "one", "a", n));
+        desk.sync(feed, merchant, shop);
+        var linked = read(first);
+        assertEquals("a", linked.line());
+        assertEquals(2, linked.mail().size());
+        assertFalse(linked.conflict());
+        for (var replay : List.of(ticket("A", "one", null, emptyM, emptyN), ticket("A", "one", "a", m, n))) {
+            when(feed.ticket(first)).thenReturn(replay);
+            desk.sync(feed, merchant, shop);
+            assertEquals(linked, read(first));
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"market", "zone", "message", "messageSpaces", "delivery", "deliverySpaces"})
+    void invalidSourceFieldsAreIsolatedAndRecoverable(String fault) {
+        when(feed.ticket(first)).thenReturn(ticket("A", "one", "a", mail("1", "m", 1, "a", 30)));
+        var valid = mail("2", "n", 1, "b", 35);
+        var b = fault.equals("market") || fault.equals("zone") ? ticket("B", "two", "b", valid)
+                : ticket("B", "two", "b", valid, mail("3", "o", 1, "b", 35));
+        String blank = fault.endsWith("Spaces") ? "  " : "";
+        var messages = b.mail().stream().map(m -> mail(fault.startsWith("delivery") ? blank : m.delivery(),
+                fault.startsWith("message") ? blank : m.message(), 1, "b", 35)).toList();
+        when(feed.ticket(second)).thenReturn(new Ticket(b.source(), b.ticket(), b.buyer(), b.order(), b.line(),
+                fault.equals("market") ? null : b.market(), at, at, fault.equals("zone") ? null : b.zone(),
+                b.initial(), staff, messages, null));
+        for (int i = 0; i < 2; i++) {
+            assertAll(() -> assertThrows(CaseDesk.SyncConflict.class, () -> desk.sync(feed, merchant, shop)),
+                    () -> assertEquals(1, desk.queue(feed, merchant, shop).counts().messages(), "messages"),
+                    () -> assertEquals(1, assignments.visible().size(), "assignments"));
+        }
+        when(feed.ticket(second)).thenReturn(b);
+        var restored = desk.sync(feed, merchant, shop);
+        assertEquals(1 + b.mail().size(), restored.counts().messages());
+        assertEquals(2, assignments.visible().size());
+        assertEquals(b.mail().size(), read(second).mail().size());
+        assertEquals(restored, desk.sync(feed, merchant, shop));
+    }
+
+    @Test
+    void discardConsumesOnlyTheCurrentDraft() {
+        approveRanges();
+        when(feed.inbox(merchant)).thenReturn(List.of(first));
+        var initial = receive(mail("1", "m", 1, "a", 40));
+        var saved = write(first, useAnswer(initial, Kind.DRAFT, initial));
+        var discard = proofCommand(saved, Kind.DISCARD);
+        var dropped = write(first, discard);
+        assertEquals(dropped, write(first, discard));
+        var next = write(first, useAnswer(dropped, Kind.DRAFT, initial));
+        var adopted = write(first, useAnswer(next, Kind.ADOPT, initial));
+        assertEquals(4, adopted.history().size());
+        assertAll(() -> assertThrows(CaseDesk.Conflict.class, () -> write(first, proofCommand(adopted, Kind.DISCARD))),
+                () -> assertThrows(CaseDesk.Conflict.class, () -> write(first, proofCommand(read(first), Kind.DISCARD))),
+                () -> assertEquals(adopted, write(first, discard)), () -> assertEquals(adopted, read(first)));
     }
 
     @Test
@@ -1553,24 +1645,27 @@ class CaseDeskIT {
         return new Command(UUID.randomUUID(), ticket.version(), ticket.assignment(), Kind.DEADLINE, null, null);
     }
 
-    @Test
-    void observedPolicyTimeChangeNeedsConfirmationEvenAfterReplay() {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void observedPolicyTimeChangeNeedsConfirmationEvenAfterReplay(boolean bodyConflict) {
         var boundary = at.minusDays(2);
-        var before = boundary.minusDays(1);
+        var before = at.minusDays(11);
         when(feed.inbox(merchant)).thenReturn(List.of(first));
         when(feed.policies("JP")).thenReturn(List.of(Policy.Event.ORDER, Policy.Event.APPLICATION).stream()
                 .map(event -> new Provision(event.name(), List.of(
                         new Policy.Rule("JP", "v1", event, at.minusMonths(1), boundary, "旧"),
                         new Policy.Rule("JP", "v2", event, boundary, null, "新")))).toList());
         var firstMail = ticket("A", "one", "a", mail("1", "m", 1, "a", 40));
-        var followUp = ticket("A", "one", "a", mail("2", "n", 1, "a", 40));
+        var followUp = bodyConflict ? ticket("A", "one", "a", mail("1", "m", 1, "a", 35))
+                : ticket("A", "one", "a", mail("2", "n", 1, "a", 40));
         when(feed.ticket(first)).thenReturn(withEvents(firstMail, before, at));
         desk.sync(feed, merchant, shop);
         assertEquals("v1", read(first).policies().getFirst().rule().version());
-        when(feed.ticket(first)).thenReturn(withEvents(followUp, boundary.plusHours(2), at));
+        when(feed.ticket(first)).thenReturn(withEvents(followUp, boundary.plusDays(1), at));
         desk.sync(feed, merchant, shop);
         var changed = read(first);
-        assertEquals(2, changed.item().messages());
+        assertEquals(bodyConflict ? 1 : 2, changed.item().messages());
+        assertEquals(bodyConflict, changed.conflict());
         assertNull(changed.policies().getFirst().rule());
         assertTrue(changed.policies().getFirst().timeDisputed());
         assertFalse(changed.policies().getLast().timeDisputed());
