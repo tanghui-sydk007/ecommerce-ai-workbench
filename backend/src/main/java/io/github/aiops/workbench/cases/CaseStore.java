@@ -149,7 +149,8 @@ class CaseStore {
         // The line can arrive as metadata on an unchanged source revision. Keep the original digest
         // and text immutable. A changed excerpt or a different established line still conflicts.
         String line = mail.line();
-        if (ticket.line() != null && same.isPresent()) {
+        // A line hint can precede its order. Only completeLink can bind a validated pair.
+        if (same.isPresent()) {
             String previous = same.get().lineRef();
             if (previous == null || previous.isBlank()) line = previous;
         }

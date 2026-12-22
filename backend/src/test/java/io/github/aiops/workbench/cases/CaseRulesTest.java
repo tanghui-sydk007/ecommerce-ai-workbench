@@ -86,6 +86,30 @@ class CaseRulesTest {
     }
 
     @Test
+    void laterCorrectionsCannotLeaveAContradictedValueActive() {
+        var first = new CaseFeed.Mail("d1", "m", 1, "トレー取付。天板は40mmです。", "l", order);
+        var follow = new CaseFeed.Mail("d2", "n", 1,
+                "前の40mmというのは間違いでした。実測は30mmです。", "l", order.plusDays(1));
+        var unclear = new CaseFeed.Mail("d3", "m", 2,
+                "トレー取付。天板は40mm、というのは誤りです。実測したところ30mmでした。", "l", order);
+        var control = new CaseFeed.Mail("d4", "m", 3, "トレー取付。うちの天板は40mmです。", "l", order);
+        assertAll(
+                () -> assertTrue(CaseIntake.extract(List.of(first, follow), true, true).needsReview()),
+                () -> assertTrue(CaseIntake.extract(List.of(unclear), true, true).needsReview()),
+                () -> assertEquals("40 mm", CaseIntake.extract(List.of(control), true, true).measurement()));
+    }
+
+    @Test
+    void anotherPartsMeasurementDoesNotResolveTheBoardThickness() {
+        var legs = new CaseFeed.Mail("d", "m", 1,
+                "トレー取付。天板の厚さは不明です。脚の幅を測りました。実測は40mmです。", "l", order);
+        var result = CaseIntake.extract(List.of(legs), true, true);
+        assertNull(result.measurement());
+        assertTrue(result.needsReview());
+        assertEquals("转人工核对桌板厚度及单位", result.missing());
+    }
+
+    @Test
     void publicRewriteCannotAppendPrivateAdviceOrPromises() {
         String core = "天板の厚さをご確認ください。";
         assertTrue(CaseRules.publishable("お問い合わせありがとうございます。" + core, core));

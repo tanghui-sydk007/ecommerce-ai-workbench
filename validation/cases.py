@@ -351,21 +351,26 @@ def restart(port, users):
 def measurements(browser, port, users, project, tenant):
     op, cs = users["EASTOP"], users["EASTCS"]
 
-    def revision(number, excerpt):
+    def revision(number, excerpt, message="C1"):
         # The demo feed is read-only. Append a synthetic source revision in the disposable DB.
         provision(project, tenant, OP, f"""
             INSERT INTO case_message(merchant_id,store_id,object_id,source,external_message,source_rev,
                                      excerpt,line_ref,digest,received_at)
                 SELECT merchant_id,store_id,object_id,source,external_message,{number},'{excerpt}',line_ref,
-                       'synthetic-{number}',now()
+                       'synthetic-{message}-{number}',now()
                 FROM case_message WHERE store_id='{SHOP}' AND object_id='{J1}'
-                    AND external_message='C1' AND source_rev=1;
+                    AND external_message='{message}' AND source_rev=1;
             UPDATE case_contact SET revision=revision+1 WHERE store_id='{SHOP}' AND object_id='{J1}';
         """)
         return query(port, op, J1)
 
     original = query(port, op, J1)["advice"]
     assert "40 mm" in original["publicText"] and "範囲外" in original["publicText"]
+    follow = revision(2, "前の40mmというのは間違いでした。実測は30mmです。", "C3")
+    assert follow["advice"]["publicText"] is None and "转人工" in follow["advice"]["next"]
+    query(port, op, J1, change(follow["version"], follow["assignment"], "ADOPT",
+                               draft=original["publicText"], basis=original["basis"]), 409)
+    revision(3, "もう一度ご確認ください。", "C3")
     corrected = revision(2, "トレー取付の件です。天板は40mmではありません。実測は30mmです。")
     text = corrected["advice"]["publicText"]
     assert corrected["intake"]["measurement"] == "30 mm" and "30 mm" in text and "範囲外" not in text
@@ -385,7 +390,7 @@ def measurements(browser, port, users, project, tenant):
     button(page, "刷新").click()
     expect(page.locator(".case-next")).to_contain_text("转人工")
     expect(button(page, "采纳拟答")).to_have_count(0)
-    print("实测 40 mm 超限，更正为 30 mm 后仅采纳新稿。旧稿被拒，仅否定时转人工。", flush=True)
+    print("实测 40 mm 超限，更正为 30 mm 后仅采纳新稿。旧稿被拒，跨信矛盾和仅否定时转人工。", flush=True)
 
     grant(project, tenant, CS, J1)
     missing = revision(4, "トレー取付の件です。天板の厚さは不明です。")

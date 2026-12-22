@@ -217,6 +217,29 @@ class CaseDeskIT {
     }
 
     @Test
+    void aLineHintBeforeTheOrderCannotPoisonTheLaterConfirmedLink() {
+        var original = mail("1", "m", 1, null, 40);
+        var withLine = mail("1", "m", 1, "a", 40);
+        when(feed.ticket(first)).thenReturn(linkedTicket("A", "buyer", null, null, original));
+        when(feed.ticket(second)).thenReturn(ticket("B", "buyer", "b", mail("2", "n", 1, "b", 32)));
+        var before = desk.sync(feed, merchant, shop);
+        var unresolved = read(first);
+        when(feed.ticket(first)).thenReturn(linkedTicket("A", "buyer", null, "a", withLine));
+        assertEquals(before, desk.sync(feed, merchant, shop));
+        assertEquals(unresolved, read(first), "line alone does not establish an order");
+        when(feed.ticket(first)).thenReturn(ticket("A", "buyer", "a", withLine));
+        var linked = desk.sync(feed, merchant, shop);
+        var state = read(first);
+        assertEquals(0, linked.counts().unlinked());
+        assertEquals("order-A", state.item().order());
+        assertEquals("a", state.line());
+        assertFalse(state.conflict());
+        assertEquals(unresolved.mail(), state.mail());
+        assertEquals(linked, desk.sync(feed, merchant, shop));
+        assertEquals(state, read(first));
+    }
+
+    @Test
     void linkCompletionDoesNotAuthorizeRewritingAnExcerptOrUsingAnotherLine() {
         when(feed.ticket(first)).thenReturn(ticket("A", "buyer", null, mail("1", "m", 1, null, 40)));
         when(feed.ticket(second)).thenReturn(ticket("B", "buyer", null, mail("2", "n", 1, "elsewhere", 32)));
