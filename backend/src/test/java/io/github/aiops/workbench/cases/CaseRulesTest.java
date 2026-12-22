@@ -37,6 +37,78 @@ class CaseRulesTest {
     }
 
     @ParameterizedTest
+    @ValueSource(strings = {"先ほどの数字はカタログから引用しました。手元の板はまだ測っていません。",
+            "天板はまだ測っておりません。先ほどの数値は推測です。", "手元の板はまだ測っていません。",
+            "天板はまだ測っておりません。", "天板はまだ測っていません。", "天板の厚さはまだ分かりません。",
+            "先ほどの数値は推測です。", "前回の寸法は説明書に載っている値です。", "先程の4cmは目測でした。",
+            "先ほどの数字はカタログから引用しました。", "厚みは実測値ではありません。",
+            "前回の厚みはカタログ値でした。", "先ほどの数字はあくまで推測です。",
+            "先ほどの数字は仕様書から引用しました。40mmです。"})
+    void anEstimateOrQuotedSpecificationWithdrawsTheReport(String text) {
+        var result = followUp(text);
+        assertEquals("安装适配", result.intent());
+        assertNull(result.measurement());
+        assertTrue(result.needsReview());
+        assertTrue(result.missing().contains("厚度及单位"));
+    }
+
+    @Test
+    void aComparisonDoesNotWithdrawTheBuyersMeasurement() {
+        for (var text : List.of("もう一度ご確認ください。", "カタログには35mmとあります。", "説明書は35mmまでです。",
+                "先ほどの数値は推測ではありません。", "手元の板はまだ取り付けておりません。")) {
+            assertEquals("40 mm", followUp(text).measurement(), text);
+        }
+        assertEquals("32 mm", followUp("先ほどの数字は推測です。実測は32mmです。").measurement());
+        assertEquals("32 mm", followUp("先ほどの40mmはカタログの数値です。天板は3.2cmです。").measurement());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"設置は終わりました。今は領収書の再発行だけお願いします。", "設置の件は解決しました。",
+            "取り付けが終わりました。", "今は請求書の送付のみお願いします。"})
+    void completedOrReplacedQuestionDoesNotCarryMeasurementsForward(String text) {
+        var result = followUp(text);
+        assertTrue(result.needsReview());
+        assertNull(result.measurement());
+        assertTrue(result.missing().contains("当前诉求"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"先日取り付けたときの写真を添付します。", "返品用に先日取り付けたときの写真を添付します。",
+            "取付時の画像を送ります。", "以前の取り付けの件です。", "取り付けたときの天板は40mmです。",
+            "先日取り付けたときの写真は届きましたか？", "もう一度ご確認ください。",
+            "取り付けの質問ではありません。", "取り付けの相談時の写真を添付します。",
+            "取り付けについて質問したいわけではありません。", "設置方法を教えてもらった時の写真を送ります。",
+            "取り付けられますかと聞いたときの画像です。"})
+    void backgroundInformationCannotReopenAClosedTopic(String extra) {
+        var first = new CaseFeed.Mail("a", "a", 1, "トレー取付。天板は40 mmです。", "a", order);
+        var stop = new CaseFeed.Mail("b", "b", 1, "返品を希望します。", "a", order.plusMinutes(1));
+        var photo = new CaseFeed.Mail("c", "c", 1, extra, "a", order.plusMinutes(2));
+        var result = CaseIntake.extract(List.of(photo, first, stop), true, true);
+        assertEquals(CaseIntake.extract(List.of(first, stop), true, true), result);
+        assertFalse(result.missing().contains("厚度"));
+        var question = new CaseFeed.Mail("d", "d", 1, "返品したいわけではありません。取り付けの質問です。",
+                "a", order.plusMinutes(3));
+        var resumed = CaseIntake.extract(List.of(photo, first, question, stop), true, true);
+        assertEquals("安装适配", resumed.intent());
+        assertNull(resumed.measurement());
+        assertTrue(resumed.missing().contains("厚度"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"取り付けについての質問です。", "設置方法を教えてください。", "取り付けの件に戻ります。",
+            "この机にも取り付けられますか？", "取り付けについて相談したいです。", "設置方法を教えていただけますか？"})
+    void aNewInstallationQuestionDoesNotInheritAnEarlierMeasurement(String text) {
+        var first = new CaseFeed.Mail("a", "a", 1, "トレー取付。天板は40 mmです。", "a", order);
+        var stop = new CaseFeed.Mail("b", "b", 1, "返品を希望します。", "a", order.plusMinutes(1));
+        var extra = new CaseFeed.Mail("c", "c", 1, "先日取り付けたときの写真です。天板は32mmです。", "a", order.plusMinutes(2));
+        var resume = new CaseFeed.Mail("d", "d", 1, text, "a", order.plusMinutes(3));
+        var result = CaseIntake.extract(List.of(first, stop, extra, resume), true, true);
+        assertEquals("安装适配", result.intent());
+        assertNull(result.measurement());
+        assertTrue(result.missing().contains("厚度及单位"));
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {"先ほどの40mmは画像の数値です。自分の天板はこれから測ります。",
             "その数字は写真の寸法です。", "先程の4cmは商品画像に書いてある値です。",
             "自宅の机の厚みは後で測ります。", "実際の天板はこれから測定します。"})

@@ -8,6 +8,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
+import java.util.stream.Stream;
 
 import io.github.aiops.workbench.assignment.Assignments;
 import io.github.aiops.workbench.cases.CaseDesk;
@@ -27,6 +28,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -993,6 +996,63 @@ class CaseDeskIT {
                 () -> assertThrows(CaseDesk.Conflict.class, () -> write(first, useAnswer(state, Kind.ADOPT, before))));
         assertEquals(state, write(first, adopt));
         assertEquals(state, read(first));
+    }
+
+    private static Stream<Arguments> changedEvidence() {
+        return Stream.of(true, false).flatMap(revision -> Stream.of(
+                Arguments.of(revision, false, "先ほどの数字はカタログから引用しました。手元の板はまだ測っていません。", "厚度及单位"),
+                Arguments.of(revision, false, "天板はまだ測っておりません。先ほどの数値は推測です。", "厚度及单位"),
+                Arguments.of(revision, false, "設置は終わりました。今は領収書の再発行だけお願いします。", "当前诉求"),
+                Arguments.of(revision, true, "先日取り付けたときの写真を添付します。", "当前诉求")));
+    }
+
+    private CaseDesk.Detail receive(Mail message) {
+        when(feed.ticket(first)).thenReturn(withLabel(ticket("A", "one", "a", message), installation().initialLabel()));
+        desk.sync(feed, merchant, shop);
+        return read(first);
+    }
+
+    @ParameterizedTest
+    @MethodSource("changedEvidence")
+    void withdrawalOrSupersedingRequestSurvivesHandoffAndReplay(boolean revision, boolean afterReturn,
+                                                               String text, String missing) {
+        approveRanges();
+        when(feed.inbox(merchant)).thenReturn(List.of(first));
+        var initial = receive(installation().mail().getFirst());
+        assertTrue(initial.advice().publicText().contains("範囲外"));
+        var save = useAnswer(initial, Kind.DRAFT, initial);
+        write(first, save);
+        var reminder = receive(new Mail("d2", "reminder", 1, "もう一度ご確認ください。", "a", at.plusMinutes(1)));
+        assertEquals(initial.advice(), reminder.advice());
+        assertFalse(reminder.history().getFirst().stale());
+        if (afterReturn) {
+            var changed = receive(new Mail("d3", "return", 1, "返品を希望します。", "a", at.plusMinutes(2)));
+            assertNull(changed.advice().publicText());
+            assertTrue(changed.history().getFirst().stale());
+        }
+        var event = new Mail("d4", revision ? "reminder" : "follow", revision ? 2 : 1, text, "a", at.plusMinutes(3));
+        var current = receive(event);
+        assertEquals(current, receive(event));
+        assertEquals(current, write(first, save));
+        assertAll(() -> assertNull(current.intake().measurement()), () -> assertTrue(current.intake().needsReview()),
+                () -> assertNull(current.advice().publicText()), () -> assertNull(current.advice().basis()),
+                () -> assertTrue(current.history().getFirst().stale()), () -> assertNull(current.history().getFirst().draft()),
+                () -> assertThrows(CaseDesk.Conflict.class, () -> write(first, useAnswer(current, Kind.ADOPT, initial))));
+        assertEquals(current, read(first));
+        var release = new Assignments.Change(UUID.randomUUID(), current.assignment(), Assignments.Reason.HANDOFF);
+        desk.assign(feed, first, ledger, null, Assignments.Operation.RELEASE, release);
+        var released = read(first);
+        var snapshot = released.missingAtHandoff().get(released.assignment());
+        assertEquals(current.advice().next(), snapshot);
+        assertTrue(snapshot.contains(missing), snapshot);
+        if (afterReturn) assertFalse(snapshot.contains("厚度"));
+        desk.assign(feed, first, ledger, null, Assignments.Operation.RELEASE, release);
+        assertEquals(released, read(first));
+        var resumed = receive(new Mail("d5", "question", 1, "取り付けについて再度質問です。天板は32mmです。",
+                "a", at.plusMinutes(4)));
+        assertEquals("32 mm", resumed.intake().measurement());
+        assertTrue(resumed.advice().publicText().contains("32 mm"));
+        assertEquals(released.missingAtHandoff(), resumed.missingAtHandoff());
     }
 
     private void approveRanges() {

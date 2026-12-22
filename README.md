@@ -103,6 +103,13 @@ python3 -I -B -X utf8 validation/cases.py --load
 
 [凭据、交接和来信复验](./docs/日店客服验收.md#凭据交接和来信复验)还可核对首同步及补到的实物标签、初始期限、缺少附件或政策起点等情况。审批前退回的工单保留当时待审事项。若买家说明数字来自图片，或已解决安装问题并提出其他诉求，工作台暂停旧稿，转人工核实。
 
+[量值来源与当前诉求复验](./docs/日店客服验收.md#量值来源与当前诉求复验)分开核对两类交接。读数来自目录或估算、实物尚未测量时，交接保留厚度和单位缺项。买家已转题时，交接保留当前诉求待核。补发安装照片不会恢复安装拟答。构建后运行以下命令，第二条单独观察同键并发、持锁超时和回读后重试。
+
+```sh
+python3 -I -B -X utf8 validation/case_followups.py --chromium /usr/bin/chromium
+python3 -I -B -X utf8 validation/case_followups.py --replay
+```
+
 ### 复跑共用骨架验收（#8）
 
 查看[两条路径的连续截图、计时和边界](./docs/共用骨架验收.md)。以下专项需要 Docker、Python Playwright 和 Chromium。已安装浏览器时，可跳过第二行并在最后一行加 `--chromium /usr/bin/chromium`，按本机实际路径调整。使用同一个 Python 虚拟环境运行所有命令。

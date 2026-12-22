@@ -4,14 +4,25 @@ import java.util.regex.Pattern;
 
 /** Resolve the request separately from measurements. A second plausible intent needs review. */
 enum CaseTopic {
-    CONTINUATION, INSTALLATION, REVIEW;
+    CONTINUATION, MENTION, INSTALLATION, REVIEW;
 
-    private static final String INSTALL = "取(?:り)?付(?:け)?";
+    private static final String INSTALL = "(?:取(?:り)?付(?:け)?|設置)";
     private static final Pattern MENTIONS_INSTALLATION = Pattern.compile(INSTALL);
+    // Require a complete request. Quoting a past question or denying it must not reopen installation.
+    private static final Pattern ASKS_ABOUT_INSTALLATION = Pattern.compile(INSTALL
+            + "(?:(?:の件|の方法|方法|方)?(?:についての?|に関して|の|を|に|は|が)?(?:改めて|再度|もう一度)?"
+            + "(?:(?:質問|相談)(?:です|します|したい(?:です)?|があります|に戻ります|を再開します)?"
+            + "|教えて(?:ください|下さい|いただけますか|もらえますか)?|困っています|戻ります"
+            + "|(?:戻りたい|確認したい|知りたい)(?:です)?)"
+            + "|(?:が|は)?(?:でき|出来|られ|可能)(?:ます|る|です)?(?:か|でしょうか))"
+            + "(?=$|[。!?、,])");
     private static final Pattern RESOLVED = Pattern.compile(INSTALL
             + "(?:の件|の問題|作業)?(?:は|が|も|を)?(?:無事に?)?"
             + "(?:解決し(?:た|ました)|解決済み?|完了し(?:た|ました)|不要になった|不要になりました"
-            + "|(?:でき|出来|られ)(?:た|ました))(?=$|[。!、,]|ので|から)");
+            + "|終わ(?:った|りました)|終え(?:た|ました)|(?:でき|出来|られ)(?:た|ました))(?=$|[。!、,]|ので|から)");
+    private static final Pattern ONLY_REQUEST = Pattern.compile(
+            "(?:今は|今回は|次は|あとは|代わりに)([^。!?、,]+?)(?:だけ|のみ)(?:を|が)?"
+            + "(?:お願い|希望|知りたい|教えて|してほしい)");
     private static final String OTHER = "(?:返品|返金|交換|キャンセル)";
     private static final Pattern OTHER_REQUEST = Pattern.compile(OTHER);
     // Suppress only an explicitly negated request, never other requests in the same message.
@@ -24,6 +35,11 @@ enum CaseTopic {
     static CaseTopic of(String excerpt) {
         if (RESOLVED.matcher(excerpt).find()
                 || OTHER_REQUEST.matcher(DECLINED.matcher(excerpt).replaceAll("")).find()) return REVIEW;
-        return MENTIONS_INSTALLATION.matcher(excerpt).find() ? INSTALLATION : CONTINUATION;
+        var request = ONLY_REQUEST.matcher(excerpt);
+        while (request.find()) {
+            if (!MENTIONS_INSTALLATION.matcher(request.group(1)).find()) return REVIEW;
+        }
+        if (ASKS_ABOUT_INSTALLATION.matcher(excerpt).find()) return INSTALLATION;
+        return MENTIONS_INSTALLATION.matcher(excerpt).find() ? MENTION : CONTINUATION;
     }
 }
