@@ -86,6 +86,19 @@ class CaseRulesTest {
     }
 
     @Test
+    void onlyAnExplicitDenialResolvesConflictingMessages() {
+        var first = new CaseFeed.Mail("d1", "m", 1, "トレー取付。天板は40mmです。", "l", order);
+        var correction = new CaseFeed.Mail("d2", "n", 1,
+                "天板は40mmではありません。実測は30mmです。", "l", order.plusDays(1));
+        var other = new CaseFeed.Mail("d3", "p", 1, "天板は32mmです。", "l", order.plusDays(2));
+        var corrected = CaseIntake.extract(List.of(first, correction), true, true);
+        assertEquals("30 mm", corrected.measurement());
+        assertFalse(corrected.needsReview());
+        assertTrue(CaseIntake.extract(List.of(first, other), true, true).needsReview());
+        assertTrue(CaseIntake.extract(List.of(first, correction, other), true, true).needsReview());
+    }
+
+    @Test
     void laterCorrectionsCannotLeaveAContradictedValueActive() {
         var first = new CaseFeed.Mail("d1", "m", 1, "トレー取付。天板は40mmです。", "l", order);
         var follow = new CaseFeed.Mail("d2", "n", 1,

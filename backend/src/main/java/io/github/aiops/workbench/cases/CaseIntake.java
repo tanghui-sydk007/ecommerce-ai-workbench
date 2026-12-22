@@ -70,8 +70,9 @@ public final class CaseIntake {
                 afterDenial = false;
             }
         }
-        String value = linked && !uncertain && stated.size() == 1 && denied.stream().noneMatch(stated::contains)
-                ? stated.iterator().next() : null;
+        // A follow-up can explicitly retract the value in a different, still-current message.
+        stated.removeAll(denied);
+        String value = linked && !uncertain && stated.size() == 1 ? stated.iterator().next() : null;
         boolean review = linked && value == null && (uncertain || !stated.isEmpty() || !denied.isEmpty());
         return new Result(VERSION, ja ? "ja-JP" : "待核", intent, product, value,
                 !linked ? "核对订单行" : !confirmed ? "补实物款式与批次标签" :

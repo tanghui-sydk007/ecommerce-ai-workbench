@@ -370,7 +370,12 @@ def measurements(browser, port, users, project, tenant):
     assert follow["advice"]["publicText"] is None and "转人工" in follow["advice"]["next"]
     query(port, op, J1, change(follow["version"], follow["assignment"], "ADOPT",
                                draft=original["publicText"], basis=original["basis"]), 409)
-    revision(3, "もう一度ご確認ください。", "C3")
+    explicit = revision(3, "天板は40mmではありません。実測は30mmです。", "C3")
+    assert explicit["intake"]["measurement"] == "30 mm"
+    assert "30 mm" in explicit["advice"]["publicText"] and "範囲外" not in explicit["advice"]["publicText"]
+    query(port, op, J1, change(explicit["version"], explicit["assignment"], "ADOPT",
+                               draft=original["publicText"], basis=original["basis"]), 409)
+    revision(4, "もう一度ご確認ください。", "C3")
     corrected = revision(2, "トレー取付の件です。天板は40mmではありません。実測は30mmです。")
     text = corrected["advice"]["publicText"]
     assert corrected["intake"]["measurement"] == "30 mm" and "30 mm" in text and "範囲外" not in text
@@ -390,7 +395,7 @@ def measurements(browser, port, users, project, tenant):
     button(page, "刷新").click()
     expect(page.locator(".case-next")).to_contain_text("转人工")
     expect(button(page, "采纳拟答")).to_have_count(0)
-    print("实测 40 mm 超限，更正为 30 mm 后仅采纳新稿。旧稿被拒，跨信矛盾和仅否定时转人工。", flush=True)
+    print("实测 40 mm 超限。另封信明确更正和原信修订均为 30 mm，旧稿被拒。仍有歧义时转人工。", flush=True)
 
     grant(project, tenant, CS, J1)
     missing = revision(4, "トレー取付の件です。天板の厚さは不明です。")
