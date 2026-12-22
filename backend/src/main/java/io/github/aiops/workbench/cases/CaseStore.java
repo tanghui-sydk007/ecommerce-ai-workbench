@@ -105,11 +105,11 @@ class CaseStore {
                     .param("buyer", buyerKey).update();
         }
         for (var mail : ticket.mail()) ingestMail(key, ticket, mail);
-        if (!created) completeLink(key, ticket);
+        if (!created) completeOrderMetadata(key, ticket);
     }
 
     // The contact lock serializes source updates. A refresh may fill gaps, never move a known link.
-    private void completeLink(ObjectKey key, Ticket ticket) {
+    private void completeOrderMetadata(ObjectKey key, Ticket ticket) {
         var row = read(key);
         if (row.orderRef() != null && !row.orderRef().equals(ticket.order())
                 || row.lineRef() != null && !row.lineRef().equals(ticket.line())) {
@@ -117,7 +117,9 @@ class CaseStore {
         }
         boolean addOrder = row.orderRef() == null && ticket.order() != null;
         boolean addLine = row.lineRef() == null && ticket.line() != null;
-        if ((!addOrder && !addLine) || row.conflict()) return;
+        boolean addEvent = row.orderedAt() == null && ticket.ordered() != null
+                || row.appliedAt() == null && ticket.applied() != null;
+        if (row.conflict() || (!addOrder && !addLine && !addEvent)) return;
         // A delta delivery may omit earlier messages. Do not reuse a measurement from a different line.
         if (addLine && sql(key, """
                 select line_ref from (select distinct on (external_message) line_ref
@@ -127,14 +129,16 @@ class CaseStore {
             throw new CaseDesk.Conflict();
         }
         int linked = sql(key, """
-                update case_order_ref set order_ref=coalesce(order_ref,:order),line_ref=coalesce(line_ref,:line)
-                where
-                """ + KEY).param("order", ticket.order()).param("line", ticket.line()).update();
+                update case_order_ref set order_ref=coalesce(order_ref,:order),line_ref=coalesce(line_ref,:line),
+                    ordered_at=coalesce(ordered_at,:ordered),applied_at=coalesce(applied_at,:applied) where
+                """ + KEY).param("order", ticket.order()).param("line", ticket.line())
+                .param("ordered", ticket.ordered()).param("applied", ticket.applied()).update();
         int updated = sql(key, """
                 update case_contact set order_key=coalesce(order_key,:order),edition=coalesce(edition,:edition),
                     revision=revision+1 where
                 """ + KEY).param("order", scoped(key, ticket.source(), ticket.order()))
-                .param("edition", matches(ticket, ticket.initialLabel()) ? ticket.initialLabel().edition() : null)
+                .param("edition", (addOrder || addLine) && matches(ticket, ticket.initialLabel())
+                        ? ticket.initialLabel().edition() : null)
                 .update();
         if (linked != 1 || updated != 1) throw new CaseDesk.Conflict();
     }
@@ -149,7 +153,7 @@ class CaseStore {
         // The line can arrive as metadata on an unchanged source revision. Keep the original digest
         // and text immutable. A changed excerpt or a different established line still conflicts.
         String line = mail.line();
-        // A line hint can precede its order. Only completeLink can bind a validated pair.
+        // A line hint can precede its order. Only completeOrderMetadata can bind a validated pair.
         if (same.isPresent()) {
             String previous = same.get().lineRef();
             if (previous == null || previous.isBlank()) line = previous;

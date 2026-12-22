@@ -114,5 +114,5 @@ CREATE POLICY edit_order_link ON case_order_ref AS RESTRICTIVE FOR UPDATE
             (case_order_ref.merchant_id,case_order_ref.store_id,case_order_ref.object_id)
         AND g.operation='EDIT' AND g.field_name IN ('SUMMARY','ORIGINAL')));
 GRANT SELECT, INSERT ON case_contact, case_order_ref, case_delivery, case_message_owner, case_message, case_activity, case_handoff TO "${runtimeRole}";
-GRANT UPDATE (order_ref, line_ref) ON case_order_ref TO "${runtimeRole}";
+GRANT UPDATE (order_ref, line_ref, ordered_at, applied_at) ON case_order_ref TO "${runtimeRole}";
 GRANT UPDATE (buyer_key, order_key, edition, messages, revision) ON case_contact TO "${runtimeRole}";

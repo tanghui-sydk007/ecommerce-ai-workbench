@@ -12,6 +12,7 @@ import io.github.aiops.workbench.cases.CaseDesk.Command;
 import io.github.aiops.workbench.cases.CaseDesk.Kind;
 import io.github.aiops.workbench.cases.CaseFeed;
 import io.github.aiops.workbench.cases.CaseFeed.*;
+import io.github.aiops.workbench.cases.Policy;
 import io.github.aiops.workbench.security.AccessControl.Identity;
 import io.github.aiops.workbench.security.AccessControl.ObjectKey;
 import io.github.aiops.workbench.security.AccessControl.Workspace;
@@ -89,6 +90,12 @@ class CaseDeskIT {
     private Ticket linkedTicket(String id, String buyer, String order, String line, Mail... mail) {
         return new Ticket("local", id, buyer, order, line, "JP", at, at, ZoneId.of("Asia/Tokyo"),
                 new Deadline(new Evidence(id, "期限", at), at.plusDays(1), "原期限"), staff, List.of(mail), null);
+    }
+
+    private Ticket withEvents(Ticket ticket, OffsetDateTime ordered, OffsetDateTime applied) {
+        return new Ticket(ticket.source(), ticket.ticket(), ticket.buyer(), ticket.order(), ticket.line(),
+                ticket.market(), ordered, applied, ticket.zone(), ticket.initial(), ticket.assignee(),
+                ticket.mail(), ticket.initialLabel());
     }
 
     private CaseDesk.Detail read(ObjectKey key) {
@@ -178,6 +185,49 @@ class CaseDeskIT {
         assertEquals(3, queue.counts().messages());
         assertEquals(queue, desk.sync(feed, merchant, shop));
         assertEquals(completed, read(second));
+    }
+
+    @Test
+    void refreshOnlyTheMissingPolicyEventEvenWhenAlreadyLinked() {
+        var beforeSwitch = at.minusDays(11);
+        var boundary = at.minusDays(2);
+        when(feed.policies("JP")).thenReturn(List.of(Policy.Event.ORDER, Policy.Event.APPLICATION).stream()
+                .map(event -> new Provision(event.name(), List.of(
+                        new Policy.Rule("JP", "v1", event, at.minusMonths(1), boundary, "旧"),
+                        new Policy.Rule("JP", "v2", event, boundary, null, "新")))).toList());
+        var original = mail("1", "m", 1, "a", 40);
+        var a = ticket("A", "buyer", "a", original);
+        var b = ticket("B", "other", "b", mail("2", "n", 1, "b", 32));
+        when(feed.ticket(first)).thenReturn(withEvents(linkedTicket("A", "buyer", null, null, original), null, null));
+        when(feed.ticket(second)).thenReturn(withEvents(b, beforeSwitch, null));
+        desk.sync(feed, merchant, shop);
+        assertTrue(read(first).policies().stream().allMatch(p -> p.rule() == null));
+        var linked = read(second);
+        assertEquals("v1", linked.policies().getFirst().rule().version());
+        assertNull(linked.policies().getLast().rule());
+
+        // The first ticket gains the order and its clock together. The second already has a link.
+        when(feed.ticket(first)).thenReturn(withEvents(a, beforeSwitch, at));
+        when(feed.ticket(second)).thenReturn(withEvents(b, at, at));
+        var queue = desk.sync(feed, merchant, shop);
+        var firstResult = read(first);
+        var secondResult = read(second);
+        assertAll(
+                () -> assertEquals(beforeSwitch, firstResult.policies().getFirst().at()),
+                () -> assertEquals(at, secondResult.policies().getLast().at()),
+                () -> assertEquals(linked.version() + 1, secondResult.version()));
+        for (var result : List.of(firstResult, secondResult)) {
+            assertEquals(beforeSwitch, result.policies().getFirst().at());
+            assertEquals("v1", result.policies().getFirst().rule().version());
+            assertEquals(at, result.policies().getLast().at());
+            assertEquals("v2", result.policies().getLast().rule().version());
+        }
+        assertEquals(queue, desk.sync(feed, merchant, shop));
+        when(feed.ticket(first)).thenReturn(withEvents(a, at, beforeSwitch));
+        when(feed.ticket(second)).thenReturn(withEvents(b, null, null));
+        assertEquals(queue, desk.sync(feed, merchant, shop));
+        assertEquals(firstResult, read(first));
+        assertEquals(secondResult, read(second));
     }
 
     @Test
