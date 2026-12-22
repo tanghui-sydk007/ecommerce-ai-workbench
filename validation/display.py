@@ -173,6 +173,20 @@ def time_and_replay(page, port, peer, goal, current):
     assert conflict["version"] == closed["version"] + 1 and demo.request(port, peer, READ) == conflict
     print("2099 仅留线索，2026 实见不符。缺省改空串版本不变，保持完成。原件异文重开 1 次。", flush=True)
 
+    location = goal["location"] | dict(slot="image-order")
+    add_goal(page, goal | dict(location=location))
+    original = sample | dict(event="order", location=location)
+    invalid = record(page, original | dict(receivedAt="2026-12-12T10:00:00+09:00"))
+    expect(page.locator(".timeline")).to_contain_text("观察时间晚于收件")
+    expect(button(page, "完成位置核验")).to_be_disabled()
+    corrected = record(page, original)
+    assert not corrected["duplicate"] and corrected["version"] == invalid["version"] + 1
+    expect(page.get_by_test_id("display")).to_have_text("相符")
+    expect(button(page, "完成位置核验")).to_be_enabled()
+    assert demo.request(port, peer, READ) == corrected
+    ui.capture(page, "corrected-arrival")
+    print("11 时观察、10 时收件仅留线索。仅更正收件为 11 时 01 分后可核验。", flush=True)
+
 
 def other_media(page, port, peer):
     # Same field value on separate surfaces. A transcript or a neighbouring range is insufficient.

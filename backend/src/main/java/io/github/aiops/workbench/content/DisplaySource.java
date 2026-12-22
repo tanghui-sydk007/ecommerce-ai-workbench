@@ -116,6 +116,11 @@ public final class DisplaySource {
             return instant(receivedAt).isAfter(recordedAt) || observed != null && observed.isAfter(recordedAt);
         }
 
+        String arrivalError() {
+            return supplied(observedAt) && instant(observedAt).isAfter(instant(receivedAt))
+                    ? "观察时间晚于收件，请核对时区" : null;
+        }
+
         // A cleared optional control and an omitted identifier both mean "unknown".
         // Keep the submitted representation for the audit trail and the request digest.
         private static boolean sameIdentifier(String first, String second) {
@@ -145,7 +150,8 @@ public final class DisplaySource {
             if (error != null) return error;
             if (method == Method.ORAL || !supplied(source) || !supplied(reference)) return "只有线索，需可复核来源";
             if (!supplied(observedAt)) return "缺观察时间";
-            if (instant(observedAt).isAfter(instant(receivedAt))) return "观察时间晚于收件，请核对时区";
+            error = arrivalError();
+            if (error != null) return error;
             if (kind != Kind.OBSERVATION && (!Objects.equals(operation, target.operation)
                     || !supplied(operation) || !target.revision.equals(observedRevision))) return "操作或修订不符";
             return null;

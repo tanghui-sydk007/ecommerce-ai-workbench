@@ -207,7 +207,7 @@ public class DisplayDesk {
         final Map<UUID, GoalRecord> records = new LinkedHashMap<>();
         final Map<Place, Timeline> positions = new HashMap<>();
         final Map<EventKey, List<Evidence>> originals = new HashMap<>();
-        final Map<EventKey, List<Evidence>> futureClues = new HashMap<>();
+        final Map<EventKey, List<Evidence>> invalidTimes = new HashMap<>();
         long version;
 
         Board(Listing listing) {
@@ -241,7 +241,7 @@ public class DisplayDesk {
         private boolean seen(Evidence item) {
             if (originals.getOrDefault(item.key(), List.of()).stream().anyMatch(item::sameOriginal)) return true;
             // An impossible receipt must not reserve the event against a corrected arrival.
-            var clues = futureClues.get(item.key());
+            var clues = invalidTimes.get(item.key());
             return clues != null && clues.stream().anyMatch(old -> item.sameOriginal(old)
                     && instant(item.receivedAt()).equals(instant(old.receivedAt())));
         }
@@ -276,9 +276,10 @@ public class DisplayDesk {
             // Use the original database timestamp even on replay. Exclude before indexing
             // disputes or sharing proofs with other locations and revision windows.
             var evidence = command.evidence();
-            if (evidence.futureAt(at)) {
-                futureClues.computeIfAbsent(evidence.key(), k -> new ArrayList<>()).add(evidence);
-                selected.log(version, actor, at, command, "观察或收件时间晚于入库，仅留线索", true);
+            String timeError = evidence.futureAt(at) ? "观察或收件时间晚于入库" : evidence.arrivalError();
+            if (timeError != null) {
+                invalidTimes.computeIfAbsent(evidence.key(), k -> new ArrayList<>()).add(evidence);
+                selected.log(version, actor, at, command, timeError + "，仅留线索", true);
                 return;
             }
             if (replay && seen(evidence)) {

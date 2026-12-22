@@ -152,6 +152,26 @@ class DisplayDeskIT extends R1aFixture {
     }
 
     @Test
+    void reversedArrivalCanBeCorrectedWithoutReservingOrDisputingTheOriginal() {
+        var goal = create(JP, plan("check", null, null));
+        var invalid = snapshot("view", at("11:00"), at("10:00"), null, null, "35 mm");
+        var clue = record(goal, invalid);
+        assertEquals(Status.UNVERIFIED, clue.items().getFirst().finding().current());
+        assertTrue(record(clue, invalid).duplicate());
+        var corrected = snapshot("view", at("11:00"), at("11:01"), null, null, "35 mm");
+        var valid = record(clue, corrected);
+        assertFalse(valid.duplicate());
+        assertEquals(Status.MATCH, valid.items().getFirst().finding().current());
+        var done = close(valid);
+        var impossible = record(done, snapshot("view", at("11:00"), at("10:00"), null, null, "45 mm"));
+        assertEquals(done.items().getFirst().finding(), impossible.items().getFirst().finding());
+        assertEquals(impossible, desk.read(target, JP));
+        var actual = record(impossible, snapshot("view", at("11:00"), at("11:01"), null, null, "45 mm"));
+        assertEquals(Status.CONFLICT, actual.items().getFirst().finding().current());
+        assertEquals(1, actual.items().getFirst().finding().reopened());
+    }
+
+    @Test
     void absentAndEmptyOptionalIdentifiersAreTheSameOriginalButAnActualDifferenceReopensOnce() {
         var goal = create(JP, plan("check", null, null));
         var original = snapshot("view", at("11:00"), at("11:01"), null, null, "35 mm");
