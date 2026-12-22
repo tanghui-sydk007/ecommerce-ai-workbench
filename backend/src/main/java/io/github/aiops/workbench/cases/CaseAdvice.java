@@ -10,6 +10,7 @@ import io.github.aiops.workbench.advice.AnswerPreview;
 import io.github.aiops.workbench.cases.CaseFeed.Label;
 import io.github.aiops.workbench.facts.Catalog;
 import io.github.aiops.workbench.facts.FactQuery;
+import io.github.aiops.workbench.facts.FactReviews.Part;
 import io.github.aiops.workbench.security.AccessControl;
 import io.github.aiops.workbench.security.AccessControl.Action;
 import io.github.aiops.workbench.security.AccessControl.Field;
@@ -23,7 +24,7 @@ import org.springframework.stereotype.Component;
 public class CaseAdvice {
     public record Citation(UUID decision, long version, long evidenceRevision, String value, String unit) {}
     public record Finding(String next, String publicText, List<Citation> citations, String basis,
-                          CaseFeed.Observation page) {}
+                          CaseFeed.Observation page, boolean maximumOnly) {}
 
     private final Catalog catalog;
     private final AnswerPreview answers;
@@ -37,11 +38,12 @@ public class CaseAdvice {
         this.clock = clock;
     }
 
-    private static Finding pending(String reason) {
-        return new Finding(reason, null, List.of(), null, null);
+    static Finding pending(String reason) {
+        return new Finding(reason, null, List.of(), null, null, false);
     }
 
-    Finding check(ObjectKey ledger, CaseFeed feed, CaseStore.Row row, String line, Label label, CaseIntake.Result intake) {
+    Finding check(ObjectKey key, ObjectKey ledger, CaseFeed feed, CaseStore.Row row, String line, Label label,
+                  CaseIntake.Result intake) {
         if (row.conflict()) return pending("同一来源修订出现异文，先回原工单核对");
         if (row.orderRef() == null || line == null) return pending("先关联订单行，不推断款式");
         if (intake != null && intake.needsReview() && !"安装适配".equals(intake.intent())) {
@@ -53,14 +55,15 @@ public class CaseAdvice {
         if (label == null) {
             if (row.edition() != null) return pending("原标签依据不可用，请复核");
             return new Finding("仅追问实物标签上的款式和批次", "型番とロット番号が分かるラベルの写真をいただけますか。",
-                    List.of(), CaseStore.digest("label-request-v1", row.objectId(), row.lineRef()), null);
+                    List.of(), CaseStore.digest("label-request-v1", row.objectId(), row.lineRef()), null, false);
         }
         if (intake.needsReview()) return pending(intake.missing());
         if (!access.visible(Workspace.PRODUCT, Field.SUMMARY, Action.READ).contains(ledger)
                 || !access.visible(Workspace.PRODUCT, Field.ORIGINAL, Action.READ).contains(ledger)
                 || catalog.visible(ledger).stream().noneMatch(l -> l.mapping().equals(label.mapping())
-                    && l.variant().equals(label.edition()) && l.market().equals(row.market()))) {
-            return pending("请获权同事核实商品、款式和市场映射");
+                    && l.variant().equals(label.edition()) && l.market().equals(row.market()))
+                || !key.storeId().equals(catalog.scope(ledger, label.mapping(), Action.READ).storeId())) {
+            return pending("请获权同事核实店铺、商品、款式和市场映射");
         }
         var proof = catalog.proofs(ledger).stream().filter(p -> p.mapping().equals(label.mapping())
                 && p.lot().equals(label.lot())).findFirst().orElse(null);
@@ -72,14 +75,18 @@ public class CaseAdvice {
         if (page != null && (!label.mapping().equals(page.mapping()) || page.observed() == null
                 || page.observed().isAfter(now) || page.position() == null || page.position().isBlank())) page = null;
         if (!result.basis().pending().isEmpty() || result.basis().decisions().isEmpty()) {
-            return new Finding("等候可对外答复的审核依据，无需再次索取标签", null, List.of(), null, page);
+            return new Finding("等候可对外答复的审核依据，无需再次索取标签", null, List.of(), null, page, false);
         }
         var citations = result.basis().decisions().stream().map(d -> new Citation(d.id(), d.version(),
                 d.evidenceRevision(), d.value(), d.unit())).toList();
         var reply = result.reply();
         var text = String.join(" ", Stream.of(List.of(reply.text()), reply.excerpts(), reply.conditions(),
                 List.of(reply.followUp())).flatMap(List::stream).filter(s -> !s.isBlank()).toList());
-        return new Finding(reply.followUp().isBlank() ? "只说明已核厚度条件，当前展示待核，购买时页面与责任待查" : intake.missing(),
-                text, citations, CaseStore.digest(result.ruleVersion(), row.market(), label, proof.id(), citations, text), page);
+        boolean maximumOnly = result.basis().decisions().stream().allMatch(d -> d.part() == Part.MAX);
+        String next = intake.missing();
+        if (reply.followUp().isBlank()) next = "只说明已核厚度条件，当前展示待核，购买时页面与责任待查";
+        else if (next.isEmpty()) next = maximumOnly ? "仅核实厚度上限，完整范围和边界待补" : "核实完整范围和适用边界";
+        return new Finding(next, text, citations,
+                CaseStore.digest(result.ruleVersion(), row.market(), label, proof.id(), citations, text), page, maximumOnly);
     }
 }

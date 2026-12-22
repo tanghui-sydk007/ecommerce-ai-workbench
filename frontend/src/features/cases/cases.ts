@@ -59,6 +59,7 @@ export interface Detail {
     next: string
     publicText: string | null
     basis: string | null
+    maximumOnly: boolean
     citations: { decision: string, version: number, evidenceRevision: number, value: string, unit: string }[]
     page: null | { mapping: string, position: string, image: string | null, body: string | null, observed: string }
   }
@@ -84,15 +85,20 @@ export const reasons: Record<string, string> = {
   REASSIGNED: '接替原负责人',
 }
 
-export function communication(history: Activity[], ended: boolean) {
+export function communication(history: Activity[], ended: boolean, mail: Detail['mail'] = []) {
   const recent = [...history].reverse()
   const draft = recent.find(a => ['DRAFT', 'ADOPT', 'DISCARD'].includes(a.kind))
-  const receipt = recent.find(a => a.kind === 'RECEIPT' && a.ref)
+  // A backfilled receipt belongs to the question it covers, regardless of the insertion order.
+  const latest = mail.reduce((time, m) => Math.max(time, Date.parse(m.received)), -Infinity)
+  const receipt = recent.filter(a => a.kind === 'RECEIPT' && a.ref
+    && (!mail.length || (a.observed && Date.parse(a.observed) >= latest)))
+    .sort((a, b) => Date.parse(b.observed ?? '') - Date.parse(a.observed ?? ''))[0]
   return {
     draft: draft?.draft ?? '',
     draftStatus: draft?.stale ? '依据已变，需重核' : draft?.kind === 'ADOPT' ? '已采纳'
       : draft?.kind === 'DRAFT' ? '已保存' : draft?.kind === 'DISCARD' ? '已放弃' : '待拟答',
     receipt: receipt?.ref ?? '发送未核实',
+    verified: !!receipt,
     result: ended ? '沟通已结束' : '沟通中',
   }
 }

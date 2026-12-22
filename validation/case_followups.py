@@ -31,21 +31,21 @@ def mail(project, merchant, message, revision, minute, excerpt):
     """)
 
 
-def prepare(port, project, settings):
+def prepare(port, project, settings, mm=40):
     merchant = settings["SPRING_FLYWAY_PLACEHOLDERS_EAST"]
     user = settings["WORKBENCH_DEMO_EASTCS"]
     query(port, user, "sync", {})
     desk.approve(port, settings["WORKBENCH_DEMO_EASTOP"])
-    mail(project, merchant, "C1", 2, 1, "トレー取付。天板は40 mmです。")
+    mail(project, merchant, "C1", 2, 1, f"トレー取付。天板は{mm} mmです。")
     first = query(port, user, J1)
-    assert first["label"]["edition"] == "B" and first["intake"]["measurement"] == "40 mm"
+    assert first["label"]["edition"] == "B" and first["intake"]["measurement"] == f"{mm} mm"
     assert "範囲外" in first["advice"]["publicText"] and not first["history"]
     return merchant, user
 
 
 def scenario(browser, port, project, settings, sample, baseline):
-    name, messages, kind = sample
-    merchant, user = prepare(port, project, settings)
+    name, messages, kind, *measurement = sample
+    merchant, user = prepare(port, project, settings, *measurement)
     page = desk.login(browser, port, user)
     desk.open_inbox(page)
     desk.open_row(page, "JP-J1")
@@ -69,7 +69,8 @@ def scenario(browser, port, project, settings, sample, baseline):
             query(port, user, J1, old, 409)
             assert actual["intake"]["measurement"] is None and "厚度" in actual["intake"]["missing"]
         else:
-            assert actual["intake"]["measurement"] == "40 mm" and actual["advice"]["basis"] == draft["basis"]
+            assert actual["intake"]["measurement"] == saved["intake"]["measurement"]
+            assert actual["advice"]["basis"] == draft["basis"]
         click(page, "采纳拟答")
         expect(page.locator(".case-status")).to_contain_text("已采纳")
         assert query(port, user, J1)["history"][-1]["kind"] == "ADOPT"
@@ -169,6 +170,12 @@ def main():
         ("guess", [("follow", 1, "先ほどの数字は推測で、実測値ではありません。")], "厚度及单位"),
         ("resolved", [("follow", 1, "取り付けはもう大丈夫です。欠品しているネジを送ってください。")], "当前诉求"),
         ("exclusive", [("follow", 1, "今は、領収書の再発行だけお願いします。")], "当前诉求"),
+        ("dimension", [("follow", 1, "先ほどの数字は、横幅です。")], "厚度及单位"),
+        ("approx", [("follow", 1, "先ほどの数字は、推測です。")], "厚度及单位"),
+        ("negated", [("follow", 1, "先ほどの数値は厚さではなく、天板の横幅です。")], "厚度及单位"),
+        ("quoted", [("follow", 1, "先ほどの数字は、カタログから引用しました。")], "厚度及单位"),
+        ("manual", [("follow", 1, "38mmと書いたのは説明書の値です。実物はまだ測っていません。")], "厚度及单位", 38),
+        ("withdrawn", [("follow", 1, "取り付けの質問は取り下げます。領収書を再発行してください。")], "当前诉求"),
     ]
     options.add_argument("--sample", nargs="+", choices=[sample[0] for sample in samples],
                          help="仅复跑选中的独立场景")

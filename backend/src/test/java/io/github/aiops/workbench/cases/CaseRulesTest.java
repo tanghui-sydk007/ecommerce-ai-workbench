@@ -30,6 +30,31 @@ class CaseRulesTest {
         assertNull(Policy.select("JP", List.of(valid), boundary, application));
     }
 
+    @Test
+    void unobservedEventsDoNotProveFuturePolicyCoverage() {
+        for (var event : List.of(Event.ORDER, Event.APPLICATION)) {
+            var rule = new Rule("JP", "next", event, order.plusYears(1), null, "手册");
+            assertNull(Policy.select("JP", List.of(rule), order.plusYears(5), application.plusYears(104)));
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"先ほどの数字は、横幅です。", "先ほどの数字は、推測です。",
+            "先ほどの数値は厚さではなく、天板の横幅です。", "先ほどの数字は、カタログから引用しました。",
+            "前回の寸法は ， 目測でした。", "先ほどの数字は, 仕様書の数値です。",
+            "40mmと書いたのは説明書の値です。", "実物はまだ測っていません。"})
+    void punctuationDoesNotChangeWhatTheNumberDescribes(String text) {
+        for (var mm : List.of("30", "40")) {
+            var initial = new CaseFeed.Mail("1", "a", 1, "トレー取り付け。天板は" + mm + "mmです。", "a", order);
+            var revoked = new CaseFeed.Mail("2", "b", 1, text.replace("40mm", mm + "mm"), "a", order.plusHours(1));
+            var corrected = new CaseFeed.Mail("3", "c", 1, "天板の厚さは32mmです。", "a", order.plusHours(2));
+            var result = CaseIntake.extract(List.of(initial, revoked), true, true);
+            assertNull(result.measurement());
+            assertTrue(result.needsReview());
+            assertEquals("32 mm", CaseIntake.extract(List.of(initial, revoked, corrected), true, true).measurement());
+        }
+    }
+
     private CaseIntake.Result followUp(String question) {
         var first = new CaseFeed.Mail("1", "a", 1, "トレー取り付け。天板は40mmです。", "a", order);
         var next = new CaseFeed.Mail("2", "b", 1, question, "a", order.plusHours(1));
@@ -50,6 +75,7 @@ class CaseRulesTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"取り付けはもう大丈夫です。欠品しているネジを送ってください。",
+            "取り付けの質問は取り下げます。領収書を再発行してください。", "設置の相談を撤回します。",
             "今は、領収書の再発行だけお願いします。", "今は領収書の再発行だけお願いします。",
             "設置の件は大丈夫です。", "今回は、納品書の送付のみを希望します。", "あとは、説明書だけ送ってください。"})
     void aResolvedInstallationOrAnExclusiveNewRequestSuspendsInstallation(String text) {
@@ -61,6 +87,7 @@ class CaseRulesTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"引き続き同じトレーの件です。", "横幅はまだ測っていません。",
+            "先ほどの数字は、推測ではなく、実測値です。", "取り付けの質問は取り下げません。",
             "先ほどの数字は推測ではなく、実測値です。", "取り付けはもう大丈夫ですか？",
             "取り付けはまだ大丈夫ではありません。", "今は、取り付け方法だけ教えてください。"})
     void anUnrelatedDimensionOrAnInstallationQuestionKeepsTheReading(String text) {

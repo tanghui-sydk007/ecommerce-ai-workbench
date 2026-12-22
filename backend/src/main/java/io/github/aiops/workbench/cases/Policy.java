@@ -1,5 +1,6 @@
 package io.github.aiops.workbench.cases;
 
+import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.List;
 
@@ -13,16 +14,21 @@ public final class Policy {
     record Resolution(Event event, OffsetDateTime at, Rule rule, boolean noCoverage) {}
 
     public static Rule select(String market, List<Rule> versions, OffsetDateTime ordered, OffsetDateTime applied) {
-        return resolve(market, versions, ordered, applied).rule();
+        return resolve(market, versions, ordered, applied, Instant.now()).rule();
     }
 
-    static Resolution resolve(String market, List<Rule> versions, OffsetDateTime ordered, OffsetDateTime applied) {
+    static OffsetDateTime observed(OffsetDateTime event, Instant now) {
+        return event == null || event.toInstant().isAfter(now) ? null : event;
+    }
+
+    static Resolution resolve(String market, List<Rule> versions, OffsetDateTime ordered, OffsetDateTime applied,
+                              Instant now) {
         var candidates = versions.stream().filter(rule -> market.equals(rule.market())).toList();
         var clocks = candidates.stream().map(Rule::event).distinct().toList();
         var event = clocks.size() == 1 && clocks.getFirst() != null ? clocks.getFirst() : Event.UNKNOWN;
         var at = switch (event) {
-            case ORDER -> ordered;
-            case APPLICATION -> applied;
+            case ORDER -> observed(ordered, now);
+            case APPLICATION -> observed(applied, now);
             case UNKNOWN -> null;
         };
         // The event can be known even if the source cannot establish a single usable interval.

@@ -5,6 +5,8 @@ import java.time.ZoneId;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
@@ -48,10 +50,12 @@ import static org.mockito.Mockito.*;
 @SpringBootTest
 @ContextConfiguration(initializers = InfrastructureIT.LocalServices.class)
 class CaseDeskIT {
-    private final UUID merchant = UUID.randomUUID(), shop = UUID.randomUUID(), staff = UUID.randomUUID();
-    private final ObjectKey first = new ObjectKey(merchant, shop, Workspace.CASE, UUID.randomUUID());
-    private final ObjectKey second = new ObjectKey(merchant, shop, Workspace.CASE, UUID.randomUUID());
-    private final ObjectKey ledger = new ObjectKey(merchant, shop, Workspace.PRODUCT, UUID.randomUUID());
+    private final UUID merchant = UUID.randomUUID(), staff = UUID.randomUUID();
+    private final ObjectKey ledger = new ObjectKey(merchant, UUID.randomUUID(), Workspace.PRODUCT, UUID.randomUUID());
+    // ProductFixture's L-JP is listed in a different shop from the material ledger.
+    private final UUID shop = UUID.nameUUIDFromBytes((ledger + "/jp").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    private final ObjectKey first = new ObjectKey(merchant, shop, Workspace.CASE, new UUID(0, 1));
+    private final ObjectKey second = new ObjectKey(merchant, shop, Workspace.CASE, new UUID(0, 2));
     private final OffsetDateTime at = OffsetDateTime.parse("2026-12-12T10:00:00+09:00");
     private final CaseFeed feed = mock(CaseFeed.class);
     @Autowired CaseDesk desk;
@@ -277,7 +281,11 @@ class CaseDeskIT {
         when(feed.ticket(second)).thenReturn(ticket("B", "other", "b", b, mail("4", "q", 1, "b", 32)));
         for (int i = 0; i < 2; i++) {
             assertThrows(CaseDesk.Conflict.class, () -> desk.sync(feed, merchant, shop));
-            assertEquals(before, read(second));
+            var disputed = read(second);
+            assertTrue(disputed.conflict());
+            assertEquals(before.version(), disputed.version());
+            assertEquals(before.mail(), disputed.mail());
+            assertEquals(before.history(), disputed.history());
             assertEquals(2, read(first).item().messages());
             assertEquals(3, desk.queue(feed, merchant, shop).counts().messages());
         }
@@ -443,6 +451,8 @@ class CaseDeskIT {
         assertThrows(CaseDesk.Conflict.class, () -> desk.sync(feed, merchant, shop));
         when(feed.ticket(first)).thenReturn(linkedTicket("A", "buyer", "order-B", "x", mail("3", "next", 1, "x", 40)));
         assertThrows(CaseDesk.Conflict.class, () -> desk.sync(feed, merchant, shop));
+        assertTrue(read(first).conflict());
+        when(feed.ticket(first)).thenReturn(linkedTicket("A", "buyer", "order-B", "a", linked));
         assertEquals(after, read(first));
         assertEquals(orders, desk.queue(feed, merchant, shop).counts());
     }
@@ -685,6 +695,8 @@ class CaseDeskIT {
         assertEquals(queue, desk.sync(feed, merchant, shop));
         when(feed.ticket(first)).thenReturn(ticket("A", "one", "other", mail("1", "m", 1, "other", 40)));
         assertThrows(CaseDesk.Conflict.class, () -> desk.sync(feed, merchant, shop));
+        assertTrue(read(first).conflict());
+        when(feed.ticket(first)).thenReturn(ticket("A", "one", "a", mail("1", "m", 1, "a", 40)));
         assertEquals(complete, read(first));
     }
 
@@ -1000,6 +1012,11 @@ class CaseDeskIT {
 
     private static Stream<Arguments> changedEvidence() {
         return Stream.of(true, false).flatMap(revision -> Stream.of(
+                Arguments.of(revision, false, "先ほどの数字は、横幅です。", "厚度及单位"),
+                Arguments.of(revision, false, "先ほどの数字は、推測です。", "厚度及单位"),
+                Arguments.of(revision, false, "先ほどの数値は厚さではなく、天板の横幅です。", "厚度及单位"),
+                Arguments.of(revision, false, "先ほどの数字は、カタログから引用しました。", "厚度及单位"),
+                Arguments.of(revision, false, "取り付けの質問は取り下げます。領収書を再発行してください。", "当前诉求"),
                 Arguments.of(revision, false, "先ほどお伝えしたのは横幅です。厚みを測ったことはありません。", "厚度及单位"),
                 Arguments.of(revision, false, "先ほどの数字は推測で、実測値ではありません。", "厚度及单位"),
                 Arguments.of(revision, false, "取り付けはもう大丈夫です。欠品しているネジを送ってください。", "当前诉求"),
@@ -1200,6 +1217,10 @@ class CaseDeskIT {
     }
 
     private void approveRanges() {
+        approve(FactReviews.Part.FULL);
+    }
+
+    private void approve(FactReviews.Part part) {
         var editor = new Identity(merchant, UUID.randomUUID());
         var reviewer = new Identity(merchant, staff);
         provision(admin -> {
@@ -1215,7 +1236,7 @@ class CaseDeskIT {
         ProductFixture.login(reviewer);
         for (var mapping : List.of("L-JP", "L-US")) {
             reviews.decide(ledger, new FactReviews.Change(UUID.randomUUID(), 0, 1, row.id(), mapping, "LOT-1",
-                    FactReviews.ActionType.APPROVE, FactReviews.Part.FULL, List.of(FactReviews.Purpose.ANSWER),
+                    FactReviews.ActionType.APPROVE, part, List.of(FactReviews.Purpose.ANSWER),
                     at.minusYears(3), null, "已核实说明书与批次", null));
         }
     }
@@ -1243,6 +1264,288 @@ class CaseDeskIT {
         assertNull(drift.history().getLast().draft());
         assertThrows(CaseDesk.Conflict.class, () -> write(second, new Command(UUID.randomUUID(), drift.version(),
                 drift.assignment(), Kind.ADOPT, reply.publicText(), reply.basis())));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"customer", "order", "market"})
+    void disputedIdentityCannotAuthorizeFreshProof(String field) {
+        approveRanges();
+        var original = installation();
+        when(feed.ticket(first)).thenReturn(original);
+        when(feed.ticket(second)).thenReturn(ticket("B", "two", "b", mail("2", "n", 1, "b", 30)));
+        when(feed.policies("JP")).thenReturn(List.of(new Provision("order", List.of(
+                new Policy.Rule("JP", "v1", Policy.Event.ORDER, at, null, "manual")))));
+        when(feed.receipt(first)).thenReturn(new Evidence("A", "sent", at.plusMinutes(10)));
+        when(feed.outcome(first)).thenReturn(new Evidence("A", "ended", at.plusMinutes(15)));
+        when(feed.correction(first)).thenReturn(new Deadline(new Evidence("A", "new", at.plusHours(1)),
+                at.plusYears(2), "延长"));
+        desk.sync(feed, merchant, shop);
+        var before = read(first);
+        var other = read(second);
+        var changed = new Ticket("local", "A", field.equals("customer") ? "other" : "one",
+                field.equals("order") ? "another" : "order-A", "a", field.equals("market") ? "US" : "JP",
+                at, at, original.zone(), original.initial(), staff, List.of(mail("3", "q", 1, "a", 40)),
+                original.initialLabel());
+        when(feed.ticket(first)).thenReturn(changed);
+        var rejected = false;
+        try {
+            desk.sync(feed, merchant, shop);
+        } catch (CaseDesk.SyncConflict expected) {
+            rejected = true;
+        }
+        var disputed = read(first);
+        var kinds = List.of(Kind.RECEIPT, Kind.END, Kind.DEADLINE);
+        int writes = 0;
+        for (var kind : kinds) {
+            try {
+                write(first, proofCommand(read(first), kind));
+                writes++;
+            } catch (CaseDesk.Conflict expected) {
+                // All three proof sources still echo the right ticket number.
+            }
+        }
+        System.out.printf("identity=%s conflict=%s messages=%d writes=%d ended=%s%n", field, disputed.conflict(),
+                disputed.item().messages(), writes, read(first).item().ended());
+        assertTrue(rejected);
+        assertTrue(disputed.conflict());
+        assertFalse(disputed.receiptAvailable() || disputed.correctionAvailable());
+        assertNull(disputed.advice().publicText());
+        assertTrue(disputed.policies().stream().noneMatch(p -> p.rule() != null));
+        assertEquals(0, writes);
+        assertEquals(before.version(), read(first).version());
+        assertEquals(before.history(), read(first).history());
+        assertEquals(before.item().due(), read(first).item().due());
+        assertEquals(other, read(second));
+        when(feed.ticket(first)).thenReturn(linkedTicket("A", null, null, null, original.mail().getFirst()));
+        assertFalse(read(first).receiptAvailable());
+        assertThrows(CaseDesk.Conflict.class, () -> write(first, end(read(first))));
+        when(feed.ticket(first)).thenReturn(original);
+        desk.sync(feed, merchant, shop);
+        assertEquals(before, read(first));
+        for (var kind : kinds) {
+            var cmd = proofCommand(read(first), kind);
+            assertEquals(write(first, cmd), write(first, cmd));
+        }
+        assertTrue(read(first).item().ended());
+        assertEquals(at.plusYears(2).toInstant(), assignments.get(first).dueAt());
+        assertEquals(3, read(first).history().size());
+        when(feed.ticket(first)).thenReturn(withLabel(ticket("A", "one", "a",
+                new Mail("3", "q", 1, "もう一度ご確認ください。", "a", at.plusHours(2))), original.initialLabel()));
+        desk.sync(feed, merchant, shop);
+        assertFalse(read(first).item().ended());
+        assertEquals(2, read(first).mail().size());
+    }
+
+    private Command proofCommand(CaseDesk.Detail state, Kind kind) {
+        return new Command(UUID.randomUUID(), state.version(), state.assignment(), kind, null, null);
+    }
+
+    @Test
+    void receiptAvailabilityTracksUnrecordedProofAcrossReopening() {
+        when(feed.inbox(merchant)).thenReturn(List.of(first));
+        var firstMail = receive(installation().mail().getFirst());
+        assertFalse(firstMail.receiptAvailable());
+        when(feed.receipt(first)).thenReturn(new Evidence("A", "first", at.plusMinutes(10)));
+        when(feed.outcome(first)).thenReturn(new Evidence("A", "closed", at.plusMinutes(15)));
+        assertTrue(read(first).receiptAvailable());
+        var sent = write(first, proofCommand(firstMail, Kind.RECEIPT));
+        assertTrue(write(first, end(sent)).item().ended());
+        var again = receive(new Mail("2", "q", 1, "もう一度ご確認ください。", "a", at.plusMinutes(30)));
+        assertFalse(again.item().ended());
+        when(feed.receipt(first)).thenReturn(new Evidence("A", "second", at.plusHours(4)));
+        assertTrue(read(first).receiptAvailable());
+        var cmd = proofCommand(again, Kind.RECEIPT);
+        var secondSend = write(first, cmd);
+        assertEquals(List.of("first", "closed", "second"), secondSend.history().stream().map(CaseDesk.Activity::ref).toList());
+        assertEquals(secondSend, write(first, cmd));
+        assertEquals(secondSend, read(first));
+        assertFalse(secondSend.item().ended());
+        assertAll(() -> assertFalse(sent.receiptAvailable()), () -> assertFalse(again.receiptAvailable()),
+                () -> assertFalse(secondSend.receiptAvailable()));
+    }
+
+    @Test
+    void sameMarketAndAuthorizedListingAreNotEnoughForAnotherShop() {
+        approveRanges();
+        var otherShop = UUID.randomUUID();
+        var wrong = new ObjectKey(merchant, otherShop, Workspace.CASE, UUID.randomUUID());
+        var own = new ObjectKey(merchant, otherShop, Workspace.CASE, UUID.randomUUID());
+        provision(admin -> {
+            for (var key : List.of(wrong, own)) {
+                admin.sql("""
+                        insert into object_access(merchant_id,subject_id,store_id,workspace,object_id,field_name,operation)
+                        select merchant_id,subject_id,?,workspace,?,field_name,operation from object_access
+                        where store_id=? and object_id=? and subject_id=?
+                        """).params(otherShop, key.objectId(), shop, first.objectId(), staff).update();
+            }
+            var listing = UUID.randomUUID();
+            admin.sql("""
+                    insert into object_access(merchant_id,subject_id,store_id,workspace,object_id,field_name,operation)
+                    values (?,?,?,'PRODUCT',?,'SUMMARY','READ')
+                    """).params(merchant, staff, otherShop, listing).update();
+            admin.sql("""
+                    insert into product_listing values (?,?,'PRODUCT',?,'L-JP-2','CABLE-01','B','JP',?,?)
+                    """).params(merchant, ledger.storeId(), ledger.objectId(), otherShop, listing).update();
+            admin.sql("""
+                    insert into product_proof(merchant_id,store_id,workspace,object_id,mapping,lot,label)
+                    values (?,?,'PRODUCT',?,'L-JP-2','LOT-1','实物标签')
+                    """).params(merchant, ledger.storeId(), ledger.objectId()).update();
+        });
+        when(feed.inbox(merchant)).thenReturn(List.of(first, wrong, own));
+        when(feed.ticket(first)).thenReturn(installation());
+        when(feed.ticket(wrong)).thenReturn(installation());
+        when(feed.ticket(own)).thenReturn(withLabel(ticket("B", "two", "b", mail("2", "n", 1, "b", 40)),
+                label("B", "b", "L-JP-2", "LOT-1", "B/proof")));
+        desk.sync(feed, merchant, shop);
+        desk.sync(feed, merchant, otherShop);
+        var allowed = read(first);
+        var mismatched = read(wrong);
+        assertEquals(1, allowed.advice().citations().size());
+        assertEquals(0, read(own).advice().citations().size());
+        assertAll(() -> assertEquals(0, mismatched.advice().citations().size()),
+                () -> assertNull(mismatched.advice().publicText()),
+                () -> assertThrows(CaseDesk.Conflict.class, () -> write(wrong, useAnswer(mismatched, Kind.ADOPT, allowed))));
+        assertTrue(read(wrong).history().isEmpty());
+        assertEquals(1, write(first, useAnswer(allowed, Kind.ADOPT, allowed)).history().size());
+    }
+
+    @Test
+    void futureMailCannotReopenOrSupplyAMeasurement() {
+        approveRanges();
+        when(feed.inbox(merchant)).thenReturn(List.of(first));
+        var firstMail = receive(installation().mail().getFirst());
+        when(feed.outcome(first)).thenReturn(new Evidence("A", "end", at.plusMinutes(15)));
+        var closed = write(first, end(firstMail));
+        var correction = "40mmではありません。実測は30mmです。";
+        var future = new Mail("2", "q", 1, correction, "a", at.plusYears(100));
+        assertThrows(CaseDesk.SyncConflict.class, () -> receive(future));
+        var kept = read(first);
+        assertTrue(kept.item().ended(), "unexpected reopen at " + kept.intake().measurement());
+        assertEquals(closed, kept);
+        var reopened = receive(new Mail("2", "q", 1, correction, "a", at.plusMinutes(30)));
+        assertFalse(reopened.item().ended());
+        assertEquals("30 mm", reopened.intake().measurement());
+        assertEquals(2, reopened.mail().size());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"future", "orphan"})
+    void policyRequiresAnObservedAndAttributableEvent(String fault) {
+        when(feed.inbox(merchant)).thenReturn(List.of(first));
+        var input = mail("1", "m", 1, "a", 40);
+        var future = fault.equals("future");
+        var initial = future ? withEvents(ticket("A", "one", "a", input), at.plusYears(5), at.plusYears(104))
+                : linkedTicket("A", "one", null, null, input);
+        when(feed.ticket(first)).thenReturn(initial);
+        when(feed.policies("JP")).thenReturn(Stream.of(Policy.Event.ORDER, Policy.Event.APPLICATION).map(event ->
+                new Provision(event.name(), List.of(new Policy.Rule("JP", "v1", event, at, at.plusYears(1), "old"),
+                        new Policy.Rule("JP", "v2", event, at.plusYears(1), null, "future")))).toList());
+        desk.sync(feed, merchant, shop);
+        var matches = read(first).policies();
+        assertAll(() -> assertNull(matches.getFirst().rule()),
+                () -> assertEquals(!future, matches.getLast().rule() != null));
+        when(feed.ticket(first)).thenReturn(ticket("A", "one", "a", input));
+        var restored = desk.sync(feed, merchant, shop);
+        assertEquals(restored, desk.sync(feed, merchant, shop));
+        assertEquals(List.of("v1", "v1"), read(first).policies().stream().map(p -> p.rule().version()).toList());
+    }
+
+    @Test
+    void maximumOnlyLeavesBoundaryAndRangePendingAtHandoff() {
+        approve(FactReviews.Part.MAX);
+        when(feed.inbox(merchant)).thenReturn(List.of(first));
+        var within = receive(mail("1", "m", 1, "a", 30));
+        assertEquals("35", within.advice().citations().getFirst().value());
+        desk.assign(feed, first, ledger, null, Assignments.Operation.RELEASE,
+                new Assignments.Change(UUID.randomUUID(), within.assignment(), Assignments.Reason.MISSING_PROOF));
+        var pending = read(first);
+        var snapshot = pending.missingAtHandoff().get(pending.assignment());
+        assertAll(() -> assertTrue(within.advice().next().contains("上限")),
+                () -> assertTrue(snapshot.contains("完整范围") && snapshot.contains("边界"), snapshot));
+        assertTrue(receive(mail("2", "m", 2, "a", 40)).advice().publicText().contains("範囲外"));
+        assertTrue(receive(new Mail("3", "m", 3, "トレー取り付けの相談です。", "a", at))
+                .advice().next().contains("厚度及单位"));
+        assertEquals(pending.missingAtHandoff(), read(first).missingAtHandoff());
+    }
+
+    @Test
+    void oversizeExcerptIsIsolatedAndCanBeCorrected() {
+        when(feed.ticket(first)).thenReturn(ticket("A", "one", "a", mail("1", "m", 1, "a", 30)));
+        var excerpt = "あ".repeat(499) + "📦";
+        when(feed.ticket(second)).thenReturn(ticket("B", "two", "b", new Mail("2", "n", 1, excerpt + "字", "b", at)));
+        var attempts = new java.util.ArrayList<String>();
+        for (int i = 0; i < 2; i++) {
+            try {
+                desk.sync(feed, merchant, shop);
+                fail("the invalid ticket must be reported");
+            } catch (CaseDesk.SyncConflict error) {
+                attempts.add("rejected");
+            } catch (org.springframework.dao.DataIntegrityViolationException error) {
+                attempts.add("database error");
+            }
+            attempts.add(desk.queue(feed, merchant, shop).counts().messages() + "/" + assignments.visible().size());
+        }
+        when(feed.ticket(second)).thenReturn(ticket("B", "two", "b", new Mail("2", "n", 1, excerpt, "b", at)));
+        var restored = desk.sync(feed, merchant, shop);
+        assertEquals(2, restored.counts().messages());
+        assertEquals(2, assignments.visible().size());
+        assertEquals(restored, desk.sync(feed, merchant, shop));
+        System.out.println("501 attempts messages/tasks=" + attempts + " corrected=2/2");
+        assertEquals(List.of("rejected", "1/1", "rejected", "1/1"), attempts);
+        assertEquals(1, read(first).mail().size());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void concurrentBatchesAreIndependentOfInboxOrder(boolean reverse) throws Exception {
+        when(feed.ticket(first)).thenReturn(ticket("A", "one", "a", mail("1", "m", 1, "a", 40)));
+        when(feed.ticket(second)).thenReturn(ticket("B", "two", "b", mail("2", "n", 1, "b", 30)));
+        assertEquals(2, desk.sync(feed, merchant, shop).counts().messages());
+        var firstKeys = ConcurrentHashMap.<ObjectKey>newKeySet();
+        var gate = new CyclicBarrier(2);
+        var batches = Stream.of("x", "y").map(batch -> {
+            var source = mock(CaseFeed.class);
+            when(source.inbox(merchant)).thenReturn(reverse && batch.equals("y")
+                    ? List.of(second, first) : List.of(first, second));
+            var visits = new java.util.concurrent.atomic.AtomicInteger();
+            when(source.ticket(any())).thenAnswer(call -> {
+                ObjectKey key = call.getArgument(0);
+                int visit = visits.incrementAndGet();
+                if (visit == 1) firstKeys.add(key);
+                // If the first locks differ, wait for both before trying the second lock.
+                if (visit == 1 || visit == 2 && firstKeys.size() == 2) gate.await(10, TimeUnit.SECONDS);
+                var id = key.equals(first) ? "A" : "B";
+                var line = key.equals(first) ? "a" : "b";
+                return ticket(id, key.equals(first) ? "one" : "two", line, mail(batch + id, batch + id, 1, line, 30));
+            });
+            return source;
+        }).toList();
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var results = batches.stream().map(source -> pool.submit(() -> {
+                ProductFixture.login(new Identity(merchant, staff));
+                try {
+                    desk.sync(source, merchant, shop);
+                    return "ok";
+                } catch (RuntimeException error) {
+                    for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+                        if (cause instanceof java.sql.SQLException sql) return sql.getSQLState();
+                    }
+                    throw error;
+                } finally {
+                    SecurityContextHolder.clearContext();
+                }
+            })).toList();
+            var statuses = List.of(results.getFirst().get(15, TimeUnit.SECONDS), results.getLast().get(15, TimeUnit.SECONDS));
+            var before = desk.queue(feed, merchant, shop).counts().messages();
+            batches.forEach(source -> desk.sync(source, merchant, shop));
+            var after = desk.queue(feed, merchant, shop).counts().messages();
+            System.out.printf("reverse=%s results=%s messages=%d replay=%d%n", reverse, statuses, before, after);
+            assertEquals(List.of("ok", "ok"), statuses);
+            assertEquals(6, before);
+            assertEquals(6, after);
+            assertEquals(3, read(first).mail().size());
+            assertEquals(3, read(second).mail().size());
+        }
     }
 
     private Command reschedule() {

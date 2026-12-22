@@ -16,7 +16,7 @@ import io.github.aiops.workbench.cases.CaseFeed.Mail;
 
 /** Deterministic local extraction. Only the latest revision of an excerpt is an input. */
 public final class CaseIntake {
-    static final String VERSION = "local-intake-ja-v8";
+    static final String VERSION = "local-intake-ja-v9";
     static final String MANUAL = "未识别语言或意图，转人工核对";
     private static final String BOARD = "(?:(?:うち|自宅|私|机|デスク)の|この)?"
             + "(?:天板(?:の厚(?:み|さ))?|(?:机|デスク)の厚(?:み|さ))(?:は|が|:)?";
@@ -40,25 +40,27 @@ public final class CaseIntake {
     private static final Pattern REPLACEMENT = Pattern.compile("正しくは" + ASSERTION, Pattern.CASE_INSENSITIVE);
     private static final Pattern CORRECTION_NOTICE = Pattern.compile("(?:訂正|修正)(?:です|します|いたします)?");
     private static final String MEASURE = "(?:厚さ|厚み|寸法|数値|数字|実測|実寸|測定|計測)";
-    private static final String DESK = "(?:机|デスク|天板|(?:手元|自分|自宅|対象|手持ち)の板|この板)";
+    private static final String DESK = "(?:机|デスク|天板|実物(?=[はをがも])|(?:手元|自分|自宅|対象|手持ち)の板|この板)";
     private static final String REFERENCE = "(?:(?:商品|説明|掲載)?(?:画像|写真|図面|図)"
             + "|カタログ|仕様書|説明書|商品ページ|商品説明|マニュアル)";
     private static final Pattern REFERENCE_MENTION = Pattern.compile(REFERENCE);
     // Attribute the reported reading itself. A separate comparison with a catalog does not retract it.
+    private static final String REPORTED = "(?:お?伝えした|書いた|記載した|回答した|お?知らせした)の";
     private static final String REPORT = "(?:その|この|" + PREVIOUS + "の?)?" + MEASURE
-            + "|" + PREVIOUS + "(?:お?伝えした|書いた|記載した|回答した|お?知らせした)の";
+            + "|" + PREVIOUS + REPORTED;
     // The predicate refers to the prior number. A new remark about width alone says nothing about thickness.
     private static final String NON_THICKNESS = "(?:横幅|横の長さ|幅|奥行き?|高さ|長さ|縦幅|横寸法)";
     private static final String ESTIMATE = "(?:推測|推定|目測|概算|見込み|予想|目安|想像|憶測)";
-    private static final String NON_MEASUREMENT = "(?:" + NON_THICKNESS + "|" + ESTIMATE + ")"
+    private static final String NON_MEASUREMENT = "(?:(?:天板の|机の)?" + NON_THICKNESS + "|" + ESTIMATE + ")"
             + "(?:です|でした|だ|した|しました|にすぎません|に過ぎません|になります|で?(?=[、,]|$))";
     private static final String NOT_MEASURED = "実測(?:値|したもの)?(?:では|じゃ)(?:ありません|ない|なく)";
+    private static final String NOT_THICKNESS = "(?:天板の)?厚(?:さ|み)(?:では|じゃ)(?:ありません|ない|なく)";
     private static final Pattern NO_ACTUAL_VALUE = Pattern.compile("(?:^|[、,])" + NOT_MEASURED);
     private static final Pattern INDIRECT_READING = Pattern.compile(
-            "(?:(?<![0-9.])" + LENGTH + "|" + REPORT + ")"
-            + "(?:というの)?(?:は|が|って)(?:実は|あくまで|単なる)?"
-            + "(?:" + REFERENCE + "(?:の|に|から|より|で|を|値)|" + NON_MEASUREMENT
-            + "|" + NOT_MEASURED + ")", Pattern.CASE_INSENSITIVE);
+            "(?:(?<![0-9.])" + LENGTH + "(?:と" + REPORTED + ")?|" + REPORT + ")"
+            + "(?:というの)?(?:は|が|って)[、,]?(?:実は|あくまで|単なる)?"
+            + "(?:" + REFERENCE + "(?:の|に|から|より|で(?!は)|を|値)|" + NON_MEASUREMENT
+            + "|" + NOT_THICKNESS + "|" + NOT_MEASURED + ")", Pattern.CASE_INSENSITIVE);
     private static final Pattern NOT_YET_MEASURED = Pattern.compile(
             "(?:^|(?:" + DESK + "|" + MEASURE + ")[^。!?]*)(?:これから|今から|後で|あとで|後ほど|後日|明日)"
             + "(?:改めて)?(?:測り|測る|測定|実測|計測)"
@@ -155,7 +157,7 @@ public final class CaseIntake {
         private boolean uncertain;
 
         private void add(String source) {
-            var excerpt = Normalizer.normalize(source, Normalizer.Form.NFKC).replaceAll("\\h+", "")
+            var excerpt = Normalizer.normalize(source, Normalizer.Form.NFKC).replaceAll("[\\h\\v]+", "")
                     .replace("ミリメートル", "mm").replace("ミリ", "mm")
                     .replace("センチメートル", "cm").replace("センチ", "cm");
             var topic = CaseTopic.of(excerpt);

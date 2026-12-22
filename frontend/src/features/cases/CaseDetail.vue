@@ -9,10 +9,9 @@ const emit = defineEmits<{
   assign: [operation: Assignment, reason: string]
   download: [type: 'attachment' | 'export']
 }>()
-const state = computed(() => communication(props.data.history, props.data.item.ended))
+const state = computed(() => communication(props.data.history, props.data.item.ended, props.data.mail))
 const reply = ref(state.value.draft || props.data.advice.publicText || '')
 const reason = ref('HANDOFF')
-const has = (kind: Kind) => props.data.history.some(event => event.kind === kind)
 const canDraft = computed(() => props.data.item.mine && !props.data.item.ended && props.data.advice.publicText)
 const variants = computed(() => {
   const core = props.data.advice.publicText
@@ -55,12 +54,12 @@ const different = computed(() => {
       · {{ data.zone }} · {{ data.deadlineRef }}</p>
     <div class="case-status">
       <span>拟答 · {{ state.draftStatus }}</span>
-      <span>{{ state.receipt }}</span>
+      <span>本轮 · {{ state.receipt }}</span>
       <span>{{ state.result }}</span>
     </div>
     <section class="case-next">
       <h3>内部建议</h3>
-      <p>{{ data.item.ended ? '原工单沟通已结束，页面问题仍需独立核实。' : data.advice.next }}</p>
+      <p>{{ data.item.ended && !data.conflict ? '原工单沟通已结束，页面问题仍需独立核实。' : data.advice.next }}</p>
       <p>截止 {{ when(data.item.due) }} · {{ data.item.ended ? '提醒已停止' : '当前提醒' }}
         <template v-if="data.correctionReason"> · 原提醒 {{ when(data.originalDue) }} 已撤销，{{ data.correctionReason }}</template>
       </p>
@@ -96,7 +95,7 @@ const different = computed(() => {
         <dt>已审事实</dt>
         <dd v-if="!data.advice.citations.length">暂无可引用的答复依据</dd>
         <dd v-for="fact in data.advice.citations" :key="fact.decision">
-          厚度 {{ fact.value }} {{ fact.unit }} · 对外答复 v{{ fact.version }} · 证据 #{{ fact.evidenceRevision }}
+          {{ data.advice.maximumOnly ? '厚度上限' : '厚度' }} {{ fact.value }} {{ fact.unit }} · 对外答复 v{{ fact.version }} · 证据 #{{ fact.evidenceRevision }}
         </dd>
         <template v-if="data.advice.page">
           <dt>历史快照</dt><dd>{{ data.advice.page.mapping }} · {{ data.advice.page.position }}
@@ -144,9 +143,9 @@ const different = computed(() => {
       </template>
       <p v-else lang="ja">{{ state.draft || data.advice.publicText || '待核实后再拟答' }}</p>
       <p>采纳只保存稿件。原渠道的发送记录与处理结果分别核实，发送记录不证明原文一致。</p>
-      <div v-if="data.item.mine" class="case-actions">
-        <span v-if="!data.receiptAvailable && !has('RECEIPT')">原工单暂缺发送凭据，发送仍待核实。</span>
-        <button v-else-if="!has('RECEIPT')" :disabled="busy" @click="emit('write','RECEIPT')">核对发送凭据</button>
+      <div v-if="data.item.mine && !data.conflict" class="case-actions">
+        <button v-if="data.receiptAvailable" :disabled="busy" @click="emit('write','RECEIPT')">核对发送凭据</button>
+        <span v-else-if="!state.verified">原工单暂缺本轮发送凭据，发送仍待核实。</span>
         <button v-if="!data.item.ended" :disabled="busy" @click="emit('write','END')">核对沟通结束记录</button>
       </div>
     </section>

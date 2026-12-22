@@ -100,13 +100,14 @@ def revoke(project, merchant, actor, partial=False):
     """)
 
 
-def approve(port, op):
+def approve(port, op, part="FULL"):
     ledger = demo.request(port, op, demo.PRODUCT + "imports", dict(
         requestId=str(uuid4()), version=0, fileName="jp.csv", format="CSV", retryOf=None,
         content="record,sku,variant,lot,attribute,value,unit,level,qualifiers\n"
                 "jp,CABLE-01,B,LOT-1,厚度,15–35,mm,商品,含两端"))
     demo.request(port, op, demo.PRODUCT + "decisions",
-                 demo.approval(ledger, ledger["candidates"][0], 0, "L-JP", "2026-01-01T00:00:00+09:00"))
+                 demo.approval(ledger, ledger["candidates"][0], 0, "L-JP", "2026-01-01T00:00:00+09:00")
+                 | {"part": part})
 
 
 def private(port, user, target):
@@ -257,23 +258,43 @@ def initial(browser, port, cs, op, west):
     return first, second
 
 
-def handoffs(browser, port, cs, op, project, tenant, first, second):
+def identity_check(page, port, user, project, tenant, actor, target, baseline=False):
     # Simulate a mismatch in the disposable ticket identity, then restore exactly the same fixture.
-    original = query(port, op, J2)
-    mismatch = f"UPDATE case_contact SET buyer_key=reverse(buyer_key) WHERE store_id='{SHOP}' AND object_id='{J2}'"
-    provision(project, tenant, OP, mismatch + ";")
+    original = query(port, user, target)
+    mismatch = f"UPDATE case_contact SET buyer_key=reverse(buyer_key) WHERE store_id='{SHOP}' AND object_id='{target}';"
+    provision(project, tenant, actor, mismatch)
     try:
-        with second.expect_response(lambda r: r.url.endswith("/api/demo/cases/sync")) as response:
-            button(second, "同步获准来信").click()
+        with page.expect_response(lambda r: r.url.endswith("/api/demo/cases/sync")) as response:
+            button(page, "同步获准来信").click()
         assert response.value.status == 409
-        expect(second.locator(".notice")).to_contain_text("来源冲突")
-        expect(second.locator(".case-detail h2")).to_contain_text("JP-J2")
-        assert query(port, op, J2) == original
+        expect(page.locator(".notice")).to_contain_text("来源冲突")
+        expect(page.locator(".case-detail h2")).to_contain_text(original["item"]["ticket"])
+        pending = query(port, user, target)
+        if baseline:
+            assert pending == original
+            expect(button(page, "核对沟通结束记录")).to_be_enabled()
+        else:
+            # Chromium may discard a zero-length response. Replay through the HTTP client,
+            # which checks both the status and the absence of any rejection body.
+            query(port, user, "sync", {}, 409)
+            assert pending["conflict"] and not pending["policies"] and not pending["advice"]["publicText"]
+            assert all(pending[k] == original[k] for k in ("version", "mail", "assignment", "deadlineRef"))
+            expect(page.locator(".case-next")).to_contain_text("工单归属有冲突")
+            for title in ("核对发送凭据", "核对沟通结束记录", "同步原工单改期", "采纳拟答"):
+                expect(button(page, title)).to_have_count(0)
+            for kind in ("RECEIPT", "END", "DEADLINE"):
+                query(port, user, target, change(original["version"], original["assignment"], kind), 409)
+            assert query(port, user, target) == pending
+        screenshot(page, "identity")
     finally:
-        provision(project, tenant, OP, mismatch + ";")
-    query(port, op, "sync", {})
-    assert query(port, op, J2) == original
+        provision(project, tenant, actor, mismatch)
+    query(port, user, "sync", {})
+    assert query(port, user, target) == original
     print("冲突工单返回 409，界面提示来源冲突，回读原记录未改，来源恢复后重放一致。", flush=True)
+
+
+def handoffs(browser, port, cs, op, project, tenant, first, second):
+    identity_check(second, port, op, project, tenant, OP, J2)
     grant(project, tenant, CS, J2)
     revoke(project, tenant, OP, partial=True)
     private(port, op, J2)
