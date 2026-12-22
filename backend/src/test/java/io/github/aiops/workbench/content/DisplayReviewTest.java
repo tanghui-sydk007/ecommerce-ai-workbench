@@ -32,6 +32,29 @@ class DisplayReviewTest {
     }
 
     @Test
+    void ingestionCutoffIsInclusiveAndUsesTheOffsetOfEachTimestamp() {
+        var original = seen("one", "11:00", null, "35 mm");
+        var cutoff = instant("2026-12-12T04:00:00Z");
+        assertFalse(original.futureAt(cutoff));
+        assertTrue(original.futureAt(cutoff.minusNanos(1)));
+        var receipt = new Evidence(Kind.ACCEPTED, Method.FILE, "channel", "1", "1", "export/1",
+                "L-JP", "JP", "ja-JP", "CABLE-01", "B", image, "V2", "2026-12-11T20:00:00-08:00",
+                at("13:00"), null, null, "op-V2");
+        assertFalse(receipt.futureAt(cutoff));
+        assertTrue(receipt.futureAt(cutoff.minusSeconds(1)));
+    }
+
+    @Test
+    void nonEmptyRevisionAndOperationArePartOfTheOriginal() {
+        var original = seen("one", "11:00", null, "35 mm");
+        assertFalse(original.sameOriginal(seen("one", "11:00", "V2", "35 mm")));
+        var withOperation = new Evidence(Kind.OBSERVATION, Method.MANUAL, "observer", "one", "1", "archive/one",
+                "L-JP", "JP", "ja-JP", "CABLE-01", "B", image, null, at("11:00"), at("13:00"), "35 mm",
+                Coverage.CLEAR, "op-2");
+        assertFalse(original.sameOriginal(withOperation));
+    }
+
+    @Test
     void receiptAndOldImageDoNotVerifyDisplay() {
         var receipt = new Evidence(Kind.ACCEPTED, Method.FILE, "channel", "1", "1", "export/1",
                 "L-JP", "JP", "ja-JP", "CABLE-01", "B", image, "V2", at("10:00"), at("10:01"),

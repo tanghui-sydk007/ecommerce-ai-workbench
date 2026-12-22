@@ -78,11 +78,13 @@ def enter(page):
     return round((perf_counter() - started) * 1000)
 
 
-def save(page, label):
+def save(page, label, source_file=None):
     page.get_by_role("checkbox", name="已核对来源、适用范围和位置").check()
     with page.expect_response("**/api/demo/" + PATH) as reply:
         button(page, label).click()
     assert reply.value.ok, (label, reply.value.status)
+    if source_file is not None:
+        assert reply.value.request.post_data_json["evidence"] == source_file
     ui.ready(page)
     expect(page.locator("form.capture")).to_have_count(0)
     return reply.value.json()
@@ -121,10 +123,54 @@ def record(page, row, rejected=False):
         expect(button(page, "保存证据")).to_be_disabled()
         button(page, "取消").click()
         return None
-    saved = save(page, "保存证据")
-    last = saved["items"][-1]["history"][-1]["evidence"]
-    assert last["method"] == row["method"] and last["event"] == row["event"]
+    saved = save(page, "保存证据", row if row["method"] in ("FILE", "TRANSCRIPT") else None)
+    history = saved["items"][-1]["history"]
+    if saved["duplicate"]:
+        # A retry after closing has no new step. The latest step can itself be CLOSE.
+        assert any(proof and proof["method"] == row["method"] and proof["event"] == row["event"]
+                   for proof in (step["evidence"] for step in history))
+    else:
+        last = history[-1]["evidence"]
+        assert last["method"] == row["method"] and last["event"] == row["event"]
     return saved
+
+
+def time_and_replay(page, port, peer, goal, current):
+    future = goal["location"] | dict(slot="image-future")
+    add_goal(page, goal | dict(location=future))
+    sample = current | dict(method="FILE", location=future, event="future")
+    del sample["observedRevision"]
+    clue = record(page, sample | dict(observedAt="2099-12-12T11:00:00+09:00", receivedAt="2099-12-12T11:01:00+09:00"))
+    expect(page.get_by_test_id("display")).to_have_text("未核实")
+    expect(button(page, "完成位置核验")).to_be_disabled()
+    expect(page.locator(".timeline")).to_contain_text("晚于入库")
+    assert demo.request(port, peer, READ) == clue
+    wrong = record(page, sample | dict(event="actual", value="45 mm"))
+    expect(page.get_by_test_id("display")).to_have_text("不符")
+    found = wrong["items"][-1]["finding"]
+    assert found["asOf"] == current["observedAt"] and not found["closed"] and found["reopened"] == 0
+    assert demo.request(port, peer, READ) == wrong
+    ui.capture(page, "future")
+
+    location = goal["location"] | dict(slot="image-replay")
+    add_goal(page, goal | dict(location=location))
+    proof = sample | dict(event="replay", location=location)
+    record(page, proof)
+    button(page, "完成位置核验").click()
+    expect(page.locator(".reading")).to_contain_text("已完成")
+    closed = demo.request(port, peer, READ)
+    empty = proof | dict(observedRevision="", operation="")
+    retry = record(page, empty)
+    assert retry == closed | {"duplicate": True}
+    expect(page.locator(".display")).to_contain_text("相同证据已登记")
+    expect(page.locator(".reading")).to_contain_text("已完成")
+    assert demo.request(port, peer, READ) == closed
+    ui.capture(page, "empty-retry")
+    conflict = record(page, empty | dict(value="45 mm"))
+    expect(page.get_by_test_id("display")).to_have_text("冲突待核")
+    expect(page.locator(".reading")).to_contain_text("重开 1 次")
+    assert conflict["version"] == closed["version"] + 1 and demo.request(port, peer, READ) == conflict
+    print("2099 仅留线索，2026 实见不符。缺省改空串版本不变，保持完成。原件异文重开 1 次。", flush=True)
 
 
 def other_media(page, port, peer):
@@ -211,6 +257,7 @@ def exercise(browser, port, users):
     assert page.locator(".content-desk").evaluate("e => e.scrollWidth <= e.clientWidth")
     ui.capture(page, "current-only")
     page.set_viewport_size({"width": 1360, "height": 1120})
+    time_and_replay(page, port, peer, independent, current)
     other_media(page, port, peer)
     page.close()
     result = demo.request(port, peer, READ)

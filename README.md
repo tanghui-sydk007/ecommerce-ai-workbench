@@ -112,7 +112,10 @@ python -I -B -X utf8 validation/collaboration.py
 }
 ```
 
-页面观察文件将 `kind` 改为 `OBSERVATION`，另给唯一事件号、实际原件、观察与收件时间、`value` 和 `coverage`（`CLEAR`、`PARTIAL`、`UNREADABLE` 或 `FAILED`）。无识别依据时省略 `observedRevision` 和 `operation`。已有转写用 `method=TRANSCRIPT`，只比对文字。所见值与应显示片段按原文比较。原件位置仅作回查索引，应用不抓取链接，不运行图像识别或调用渠道。
+页面观察文件将 `kind` 改为 `OBSERVATION`，另给唯一事件号、实际原件、观察与收件时间、`value` 和 `coverage`（`CLEAR`、`PARTIAL`、`UNREADABLE` 或 `FAILED`）。已有转写用 `method=TRANSCRIPT`，只比对文字。所见值与应显示片段按原文比较。原件位置仅作回查索引，应用不抓取链接，不运行图像识别或调用渠道。
+
+- 按时区换算后，观察时间不得晚于收件时间，两者均不得晚于本条记录的数据库入库时间。未来记录只留线索，重新读取或换版后也不参与判定。可先导入两项时间均为 2099 年的 `35 mm`，应无法完成。再导入 2026 年实际看到的 `45 mm`，应显示不符。
+- 无识别依据时可省略 `observedRevision` 和 `operation`。判断同一来源、事件号和来源修订的原件时，这两项的缺省、`null` 和空串等价。完成后只把这两项改为空串再导入，版本和历史应不变。再把所见值改为 `45 mm`，应提示冲突并重开一次。每次导入使用新请求号。
 
 从仓库根目录运行下面的检查。最后两步为浏览器专项，需要 Docker、Python Playwright 与 Chromium。独立 `verify` 会清理临时目录，`build` 将供浏览器操作的成品保留在本机。已有同一版本的成品时也可用 `--jar` 指定文件。
 

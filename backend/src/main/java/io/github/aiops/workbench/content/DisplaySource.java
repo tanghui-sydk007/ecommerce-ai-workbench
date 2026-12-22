@@ -111,15 +111,26 @@ public final class DisplaySource {
             return new EventKey(source, event, sourceRevision);
         }
 
+        boolean futureAt(Instant recordedAt) {
+            Instant observed = instant(observedAt);
+            return instant(receivedAt).isAfter(recordedAt) || observed != null && observed.isAfter(recordedAt);
+        }
+
+        // A cleared optional control and an omitted identifier both mean "unknown".
+        // Keep the submitted representation for the audit trail and the request digest.
+        private static boolean sameIdentifier(String first, String second) {
+            return Objects.toString(first, "").equals(Objects.toString(second, ""));
+        }
+
         boolean sameOriginal(Evidence other) {
             // Arrival is transport metadata, not part of the external event.
             return key().equals(other.key()) && kind == other.kind && method == other.method
                     && Objects.equals(reference, other.reference) && Objects.equals(mapping, other.mapping)
                     && Objects.equals(market, other.market) && Objects.equals(locale, other.locale)
                     && Objects.equals(sku, other.sku) && Objects.equals(variant, other.variant)
-                    && Objects.equals(location, other.location) && Objects.equals(observedRevision, other.observedRevision)
+                    && Objects.equals(location, other.location) && sameIdentifier(observedRevision, other.observedRevision)
                     && Objects.equals(instant(observedAt), instant(other.observedAt)) && Objects.equals(value, other.value)
-                    && coverage == other.coverage && Objects.equals(operation, other.operation);
+                    && coverage == other.coverage && sameIdentifier(operation, other.operation);
         }
 
         String scopeError(Listing shop, Target target) {

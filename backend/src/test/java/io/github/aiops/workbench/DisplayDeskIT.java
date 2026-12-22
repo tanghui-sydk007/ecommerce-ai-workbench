@@ -20,6 +20,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.context.SecurityContextHolder;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import static io.github.aiops.workbench.ProductFixture.login;
 import static io.github.aiops.workbench.content.DisplayDesk.Command.*;
@@ -31,6 +32,7 @@ class DisplayDeskIT extends R1aFixture {
     private static final Position IMAGE = new Position(Media.IMAGE, "image-2", "40,80,310,90");
     private static final JsonNode DAY = input("F12").required("fixture");
     @Autowired DisplayDesk desk;
+    @Autowired ObjectMapper json;
 
     @BeforeEach
     void authorizeReview() {
@@ -47,10 +49,13 @@ class DisplayDeskIT extends R1aFixture {
     }
 
     private static Evidence observed(JsonNode sample, String rev) {
-        String id = sample.required("id").asString();
+        return snapshot(sample.required("id").asString(), at(sample.required("at").asString()),
+                at(sample.required("received").asString()), rev, null, sample.required("mm").asInt() + " mm");
+    }
+
+    private static Evidence snapshot(String id, String observed, String received, String rev, String operation, String value) {
         return new Evidence(Kind.OBSERVATION, Method.MANUAL, "合成日店观察", id, "1", "合成归档/" + id,
-                JP, "JP", "ja-JP", "CABLE-01", "B", IMAGE, rev, at(sample.required("at").asString()),
-                at(sample.required("received").asString()), sample.required("mm").asInt() + " mm", Coverage.CLEAR, null);
+                JP, "JP", "ja-JP", "CABLE-01", "B", IMAGE, rev, observed, received, value, Coverage.CLEAR, operation);
     }
 
     private State create(String shop, Target goal) {
@@ -105,6 +110,108 @@ class DisplayDeskIT extends R1aFixture {
         assertTrue(item.history().stream().allMatch(s -> s.actor().equals(editor.subjectId()) && s.recordedAt() != null));
         assertEquals(0, desk.read(target, "L-US").version());
         assertEquals(0, desk.read(target, "H-A").version());
+    }
+
+    @Test
+    void futureObservationCannotCloseOrOutrankARealRollback() {
+        var goal = create(JP, plan("check", null, null));
+        var future = snapshot("future", "2099-12-12T11:00:00+09:00", "2099-12-12T11:01:00+09:00",
+                null, null, "35 mm");
+        var clue = record(goal, future);
+        var item = clue.items().getFirst();
+        assertEquals(Status.UNVERIFIED, item.finding().display());
+        assertNull(item.finding().asOf());
+        assertTrue(item.finding().missing());
+        assertTrue(item.history().getLast().note().contains("入库"));
+        assertThrows(IllegalArgumentException.class, () -> close(clue));
+        assertTrue(record(clue, future).duplicate());
+        var actual = record(clue, observed(DAY.required("observations").get(2), null));
+        assertEquals(actual, desk.read(target, JP));
+        var result = actual.items().getFirst().finding();
+        assertEquals(Status.MISMATCH, result.display());
+        assertEquals(at("12:00"), result.asOf());
+        assertFalse(result.closed());
+        assertEquals(0, result.reopened());
+        var revised = create(JP, plan("V2", "change", "10:00"));
+        for (var entry : revised.items()) assertEquals(Status.MISMATCH, entry.finding().current());
+    }
+
+    @Test
+    void futureReceiptDoesNotDisputeOrReserveAnOriginalAndOffsetsCompareAsInstants() {
+        var goal = create(JP, plan("check", null, null));
+        var invalid = record(goal, snapshot("view", at("11:00"), "2099-12-12T11:01:00Z", null, null, "35 mm"));
+        assertFalse(invalid.items().getFirst().finding().eligible());
+        var valid = snapshot("view", at("11:00"), "2026-12-12T02:00:00Z", null, null, "35 mm");
+        var done = close(record(invalid, valid));
+        var retry = snapshot("view", "2026-12-12T02:00:00Z", at("11:02"), null, null, "35 mm");
+        assertTrue(record(done, retry).duplicate());
+        var late = record(done, observed(DAY.required("observations").get(1), null));
+        var ignored = record(late, snapshot("view", "2099-12-12T11:00:00Z", at("12:01"), null, null, "45 mm"));
+        assertEquals(done.items().getFirst().finding(), ignored.items().getFirst().finding());
+        assertEquals(ignored, desk.read(target, JP));
+    }
+
+    @Test
+    void absentAndEmptyOptionalIdentifiersAreTheSameOriginalButAnActualDifferenceReopensOnce() {
+        var goal = create(JP, plan("check", null, null));
+        var original = snapshot("view", at("11:00"), at("11:01"), null, null, "35 mm");
+        var done = close(record(goal, original));
+        for (var variant : List.of(
+                snapshot("view", at("11:00"), at("11:01"), "", "", "35 mm"),
+                snapshot("view", at("11:00"), at("11:01"), null, "", "35 mm"),
+                snapshot("view", at("11:00"), at("11:05"), "", null, "35 mm"))) {
+            var replay = record(done, variant);
+            assertTrue(replay.duplicate());
+            assertEquals(done.version(), replay.version());
+            assertEquals(done.items(), replay.items());
+            assertEquals(done, desk.read(target, JP));
+        }
+        var changed = snapshot("view", at("11:00"), at("11:01"), "", "", "45 mm");
+        var conflict = record(done, changed);
+        var result = conflict.items().getFirst().finding();
+        assertEquals(Status.CONFLICT, result.display());
+        assertFalse(result.closed());
+        assertEquals(1, result.reopened());
+        assertTrue(record(conflict, changed).duplicate());
+        assertEquals(conflict, desk.read(target, JP));
+    }
+
+    @Test
+    void oldLedgerKeepsItsVersionButInvalidClosesAndEquivalentReplaysStayInHistory() {
+        var id = create(JP, plan("check", null, null)).items().getFirst().id();
+        // Both dates are in the past today. The first observation was in the future at ingestion.
+        seedLegacy(new Change(UUID.randomUUID(), 1, JP, RECORD, id, null,
+                snapshot("early", at("12:00"), at("12:01"), null, null, "35 mm")), "10:00");
+        seedLegacy(new Change(UUID.randomUUID(), 2, JP, CLOSE, id, null, null), "10:01");
+        var initial = desk.read(target, JP);
+        assertEquals(Status.UNVERIFIED, initial.items().getFirst().finding().current());
+        assertFalse(initial.items().getFirst().finding().closed());
+        assertThrows(IllegalArgumentException.class, () -> close(initial));
+
+        var original = snapshot("view", at("11:00"), at("11:01"), null, null, "35 mm");
+        var done = close(record(initial, original));
+        seedLegacy(new Change(UUID.randomUUID(), done.version(), JP, RECORD, id, null,
+                snapshot("view", at("11:00"), at("11:01"), "", "", "35 mm")), "12:02");
+        var restored = desk.read(target, JP);
+        assertEquals(6, restored.version());
+        var item = restored.items().getFirst();
+        assertEquals(6, item.history().size());
+        assertEquals(done.items().getFirst().finding(), item.finding());
+        assertFalse(item.history().getLast().disputed());
+        assertTrue(record(restored, original).duplicate());
+        var back = record(restored, observed(DAY.required("observations").get(2), null));
+        assertEquals(Status.MISMATCH, back.items().getFirst().finding().current());
+        assertEquals(1, back.items().getFirst().finding().reopened());
+    }
+
+    private void seedLegacy(Change entry, String recorded) {
+        admin(editor, db -> db.sql("""
+                insert into display_record (merchant_id,store_id,workspace,object_id,mapping,version,request_id,
+                    actor_id,target_id,command,body,recorded_at)
+                values (?,?,'PRODUCT',?,?,?,?,?,?,?,cast(? as jsonb),cast(? as timestamptz))
+                """).params(target.merchantId(), target.storeId(), target.objectId(), JP, entry.version() + 1,
+                entry.requestId(), editor.subjectId(), entry.targetId(), entry.action().name(),
+                json.writeValueAsString(entry), at(recorded)).update());
     }
 
     @Test

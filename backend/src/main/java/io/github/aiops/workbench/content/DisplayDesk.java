@@ -46,7 +46,7 @@ public class DisplayDesk {
     }
 
     public record Step(long version, UUID actor, Instant recordedAt, Command action, Evidence evidence,
-                       String note, Finding after, boolean disputed) {}
+                       String note, Finding after, boolean disputed, boolean historyOnly) {}
     public record Item(UUID id, Target target, Finding finding, Instant until, List<Step> history) {}
     public record CoverageRow(Listing listing, int missing, int match, int mismatch, int pending) {}
     public record State(String mapping, long version, List<CoverageRow> coverage, List<Item> items, boolean duplicate) {}
@@ -90,7 +90,8 @@ public class DisplayDesk {
                 .query(rs -> {
                     var board = boards.get(rs.getString("mapping"));
                     if (board != null) board.append(json.readValue(rs.getString("body"), Change.class),
-                            rs.getObject("actor_id", UUID.class), rs.getObject("recorded_at", OffsetDateTime.class).toInstant());
+                            rs.getObject("actor_id", UUID.class),
+                            rs.getObject("recorded_at", OffsetDateTime.class).toInstant(), true);
                 });
         return boards;
     }
@@ -145,7 +146,7 @@ public class DisplayDesk {
                 """).params(params).param("version", board.version + 1).param("request", input.requestId())
                 .param("actor", actor).param("target", input.subject()).param("command", input.action().name())
                 .param("body", body).query(OffsetDateTime.class).single();
-        board.append(input, actor, recorded.toInstant());
+        board.append(input, actor, recorded.toInstant(), false);
     }
 
     private record Place(Position position, String locale) {}
@@ -173,12 +174,18 @@ public class DisplayDesk {
             return new Item(id, target, review.finding(), until, history);
         }
 
+        void log(long version, UUID actor, Instant at, Change command, String note, boolean historyOnly) {
+            history.add(new Step(version, actor, at, command.action(), command.evidence(),
+                    note, review.finding(), false, historyOnly));
+        }
+
         // A subsequently registered replacement can predate an already received observation.
         // Preserve prior decisions in the timeline and recompute only this bounded interval.
         void bound(Listing listing, Instant start, Instant end) {
             until = end;
             review = new DisplayReview(listing, target, start, end);
             for (Step step : history) {
+                if (step.historyOnly()) continue;
                 if (step.evidence() != null) review.record(step.evidence(), step.disputed());
                 if (step.action() == Command.CLOSE && review.finding().eligible() && !review.finding().closed()) {
                     review.close();
@@ -191,7 +198,7 @@ public class DisplayDesk {
             if (proof.disputed()) note = "同一来源标识异文，待复核 · " + note;
             if (reused) note = "沿用原件复核 · " + note;
             history.add(new Step(proof.version(), proof.actor(), proof.at(), Command.RECORD, proof.evidence(),
-                    note, review.finding(), proof.disputed()));
+                    note, review.finding(), proof.disputed(), false));
         }
     }
 
@@ -200,6 +207,7 @@ public class DisplayDesk {
         final Map<UUID, GoalRecord> records = new LinkedHashMap<>();
         final Map<Place, Timeline> positions = new HashMap<>();
         final Map<EventKey, List<Evidence>> originals = new HashMap<>();
+        final Map<EventKey, List<Evidence>> futureClues = new HashMap<>();
         long version;
 
         Board(Listing listing) {
@@ -227,10 +235,18 @@ public class DisplayDesk {
             // Never store an original under another listing's grants, even as a rejected clue.
             var goal = records.get(input.targetId());
             if (goal == null || item.scopeError(listing, goal.target) != null) throw new IllegalArgumentException();
-            return originals.getOrDefault(item.key(), List.of()).stream().anyMatch(item::sameOriginal);
+            return seen(item);
         }
 
-        void append(Change command, UUID actor, Instant at) {
+        private boolean seen(Evidence item) {
+            if (originals.getOrDefault(item.key(), List.of()).stream().anyMatch(item::sameOriginal)) return true;
+            // An impossible receipt must not reserve the event against a corrected arrival.
+            var clues = futureClues.get(item.key());
+            return clues != null && clues.stream().anyMatch(old -> item.sameOriginal(old)
+                    && instant(item.receivedAt()).equals(instant(old.receivedAt())));
+        }
+
+        void append(Change command, UUID actor, Instant at, boolean replay) {
             version++;
             var selected = records.get(command.subject());
             if (command.action() == Command.CREATE) selected = new GoalRecord(listing, command);
@@ -238,18 +254,35 @@ public class DisplayDesk {
             var target = selected.target;
             var place = new Place(target.location(), target.locale());
             var timeline = positions.computeIfAbsent(place, k -> new Timeline());
-            var evidence = command.evidence();
-            if (evidence == null) {
-                if (command.action() == Command.CREATE) {
-                    register(timeline, selected);
-                    records.put(selected.id, selected);
-                    timeline.goals.add(selected);
-                } else {
-                    if (selected.until != null) throw new Conflict();
-                    selected.review.close();
+            if (command.action() == Command.CREATE) {
+                register(timeline, selected);
+                records.put(selected.id, selected);
+                timeline.goals.add(selected);
+                selected.log(version, actor, at, command, "登记核验范围", false);
+                return;
+            }
+            if (command.action() == Command.CLOSE) {
+                if (selected.until != null) throw new Conflict();
+                var finding = selected.review.finding();
+                // A historical close may have depended on a now excluded proof.
+                if (replay && (!finding.eligible() || finding.closed())) {
+                    selected.log(version, actor, at, command, "历史完成操作未生效，请复核依据", true);
+                    return;
                 }
-                selected.history.add(new Step(version, actor, at, command.action(), null,
-                        command.action() == Command.CREATE ? "登记核验范围" : "完成本位置核验", selected.review.finding(), false));
+                selected.review.close();
+                selected.log(version, actor, at, command, "完成本位置核验", false);
+                return;
+            }
+            // Use the original database timestamp even on replay. Exclude before indexing
+            // disputes or sharing proofs with other locations and revision windows.
+            var evidence = command.evidence();
+            if (evidence.futureAt(at)) {
+                futureClues.computeIfAbsent(evidence.key(), k -> new ArrayList<>()).add(evidence);
+                selected.log(version, actor, at, command, "观察或收件时间晚于入库，仅留线索", true);
+                return;
+            }
+            if (replay && seen(evidence)) {
+                selected.log(version, actor, at, command, "相同证据已登记，保留首次收件时间", true);
                 return;
             }
             var known = originals.computeIfAbsent(evidence.key(), k -> new ArrayList<>());
