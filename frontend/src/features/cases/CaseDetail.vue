@@ -44,7 +44,7 @@ const policyClock = { ORDER: '下单', APPLICATION: '申请', UNKNOWN: '事件�
       <p>截止 {{ when(data.item.due) }} · {{ data.item.ended ? '提醒已停止' : '当前提醒' }}
         <template v-if="data.correctionReason"> · 原提醒 {{ when(data.originalDue) }} 已撤销，{{ data.correctionReason }}</template>
       </p>
-      <button v-if="data.item.mine && !data.correctionReason && !data.item.ended"
+      <button v-if="data.item.mine && data.correctionAvailable && !data.item.ended"
               :disabled="busy" @click="emit('write', 'DEADLINE')">同步原工单改期</button>
     </section>
     <section>

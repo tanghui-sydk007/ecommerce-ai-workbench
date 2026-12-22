@@ -13,6 +13,9 @@ import io.github.aiops.workbench.cases.CaseDesk.Kind;
 import io.github.aiops.workbench.cases.CaseFeed;
 import io.github.aiops.workbench.cases.CaseFeed.*;
 import io.github.aiops.workbench.cases.Policy;
+import io.github.aiops.workbench.facts.FactImports;
+import io.github.aiops.workbench.facts.FactParser;
+import io.github.aiops.workbench.facts.FactReviews;
 import io.github.aiops.workbench.security.AccessControl.Identity;
 import io.github.aiops.workbench.security.AccessControl.ObjectKey;
 import io.github.aiops.workbench.security.AccessControl.Workspace;
@@ -46,6 +49,8 @@ class CaseDeskIT {
     private final OffsetDateTime at = OffsetDateTime.parse("2026-12-12T10:00:00+09:00");
     private final CaseFeed feed = mock(CaseFeed.class);
     @Autowired CaseDesk desk;
+    @Autowired FactImports imports;
+    @Autowired FactReviews reviews;
     @Autowired Flyway flyway;
 
     private void provision(Consumer<JdbcClient> changes) {
@@ -430,6 +435,232 @@ class CaseDeskIT {
 
     private Command end(CaseDesk.Detail ticket) {
         return new Command(UUID.randomUUID(), ticket.version(), ticket.assignment(), Kind.END, null, null);
+    }
+
+    @Test
+    void currentRevisionDeterminesTheLineOnFullReplay() {
+        var old = mail("1", "m", 1, null, 40);
+        var current = mail("2", "m", 2, "a", 32);
+        when(feed.ticket(first)).thenReturn(ticket("A", "one", "a", current, old));
+        when(feed.ticket(second)).thenReturn(ticket("B", "two", "b", mail("3", "n", 1, "b", 32)));
+        var synced = desk.sync(feed, merchant, shop);
+        assertEquals("a", read(first).line());
+        assertEquals("32 mm", read(first).intake().measurement());
+        assertEquals(2, synced.counts().messages());
+        when(feed.ticket(first)).thenReturn(ticket("A", "one", "a", old, current));
+        assertEquals(synced, desk.sync(feed, merchant, shop));
+        assertEquals("a", read(first).line());
+    }
+
+    @Test
+    void sameRevisionCanContainBothOriginalAndSupplementOnFirstSync() {
+        var unknown = mail("1", "m", 1, "　", 40);
+        var linked = mail("2", "m", 1, "b", 40);
+        when(feed.ticket(first)).thenReturn(ticket("A", "one", "b", unknown, linked));
+        when(feed.ticket(second)).thenReturn(ticket("B", "two", "c", mail("3", "p", 1, "c", 32)));
+        var synced = desk.sync(feed, merchant, shop);
+        var state = read(first);
+        assertEquals("b", state.line());
+        assertEquals("40 mm", state.intake().measurement());
+        assertEquals(1, state.mail().size());
+        when(feed.ticket(first)).thenReturn(ticket("A", "one", "b", linked, unknown));
+        assertEquals(synced, desk.sync(feed, merchant, shop));
+        assertEquals(state, read(first));
+        when(feed.ticket(first)).thenReturn(ticket("A", "one", "b", mail("4", "other", 1, null, 32)));
+        desk.sync(feed, merchant, shop);
+        assertNull(read(first).line());
+        assertNull(read(first).advice().publicText());
+        assertNull(desk.extract(first).measurement());
+    }
+
+    @Test
+    void aFollowUpCannotLendItsLineToAnotherMessage() {
+        var unknown = mail("1", "m", 1, null, 40);
+        var question = new Mail("2", "n", 1, "もう一度ご確認ください。", "b", at.plusHours(1));
+        when(feed.ticket(first)).thenReturn(ticket("A", "one", "b", unknown, question));
+        when(feed.ticket(second)).thenReturn(ticket("B", "two", "c", mail("3", "p", 1, "c", 32)));
+        desk.sync(feed, merchant, shop);
+        assertNull(read(first).intake().measurement());
+        when(feed.ticket(first)).thenReturn(ticket("A", "one", "b", question));
+        desk.sync(feed, merchant, shop);
+        assertNull(read(first).intake().measurement());
+        assertNull(desk.extract(first).measurement());
+        when(feed.ticket(first)).thenReturn(ticket("A", "one", "b", mail("1", "m", 1, "b", 40)));
+        desk.sync(feed, merchant, shop);
+        assertEquals("40 mm", read(first).intake().measurement());
+    }
+
+    @Test
+    void oldUnlinkedDeliveryDoesNotRollbackAnotherTicketsFollowUp() {
+        var old = linkedTicket("A", "one", null, null, mail("1", "m", 1, null, 40));
+        when(feed.ticket(first)).thenReturn(old);
+        when(feed.ticket(second)).thenReturn(ticket("B", "two", "b", mail("2", "n", 1, "b", 32)));
+        desk.sync(feed, merchant, shop);
+        when(feed.ticket(first)).thenReturn(ticket("A", "one", "a", mail("1", "m", 1, "a", 40)));
+        desk.sync(feed, merchant, shop);
+        var complete = read(first);
+        when(feed.ticket(first)).thenReturn(old);
+        when(feed.ticket(second)).thenReturn(ticket("B", "two", "b", mail("3", "p", 1, "b", 32)));
+        var queue = desk.sync(feed, merchant, shop);
+        assertEquals(3, queue.counts().messages());
+        assertEquals(2, read(second).item().messages());
+        assertEquals(complete, read(first));
+        assertEquals(queue, desk.sync(feed, merchant, shop));
+        when(feed.ticket(first)).thenReturn(ticket("A", "one", "other", mail("1", "m", 1, "other", 40)));
+        assertThrows(CaseDesk.Conflict.class, () -> desk.sync(feed, merchant, shop));
+        assertEquals(complete, read(first));
+    }
+
+    private Label label(String ticket, String line, String mapping, String lot, String proof) {
+        return new Label("order-" + ticket, line, "B", mapping, lot, new Evidence(ticket, proof, at));
+    }
+
+    private Ticket withLabel(Ticket ticket, Label label) {
+        return new Ticket(ticket.source(), ticket.ticket(), ticket.buyer(), ticket.order(), ticket.line(),
+                ticket.market(), ticket.ordered(), ticket.applied(), ticket.zone(), ticket.initial(), ticket.assignee(),
+                ticket.mail(), label);
+    }
+
+    @Test
+    void aCollisionWithoutAnyAcceptedMailMustNotCountACustomerOrderOrLabel() {
+        when(feed.ticket(first)).thenReturn(ticket("A", "one", "a", mail("1", "m", 1, "a", 40)));
+        when(feed.ticket(second)).thenReturn(withLabel(ticket("B", "two", "b", mail("2", "m", 1, "b", 40)),
+                label("B", "b", "L-JP", "LOT-1", "B/proof")));
+        var counts = desk.sync(feed, merchant, shop).counts();
+        assertTrue(read(second).conflict());
+        assertEquals(0, read(second).item().messages());
+        assertAll(() -> assertEquals(1, counts.messages()), () -> assertEquals(1, counts.orders()),
+                () -> assertEquals(1, counts.buyers()), () -> assertEquals(0, counts.verifiedB()),
+                () -> assertEquals(1, counts.pending()));
+        assertEquals(counts, desk.sync(feed, merchant, shop).counts());
+    }
+
+    @Test
+    void trustedInitialLabelCanArriveAfterTheLinkAndCannotDrift() {
+        var a = ticket("A", "one", "a", mail("1", "m", 1, "a", 40));
+        when(feed.ticket(first)).thenReturn(a);
+        when(feed.ticket(second)).thenReturn(ticket("B", "two", "b", mail("2", "n", 1, "b", 32)));
+        desk.sync(feed, merchant, shop);
+        var before = read(first);
+        var evidence = label("A", "a", "L-JP", "LOT-1", "A/proof");
+        when(feed.ticket(first)).thenReturn(withLabel(a, evidence));
+        assertNull(read(first).label());
+        var queue = desk.sync(feed, merchant, shop);
+        var after = read(first);
+        assertEquals(evidence, after.label());
+        assertEquals(before.version() + 1, after.version());
+        assertEquals(1, queue.counts().verifiedB());
+        assertEquals(queue, desk.sync(feed, merchant, shop));
+        assertEquals(after, read(first));
+        when(feed.ticket(first)).thenReturn(withLabel(a, label("A", "a", "L-JP", "LOT-2", "A/proof")));
+        assertNull(read(first).label());
+        assertNull(read(first).advice().publicText());
+    }
+
+    @Test
+    void changedLiveLabelsCannotReplaceAnInitialOrManualProofOnRead() {
+        var a = ticket("A", "one", "a", mail("1", "m", 1, "a", 40));
+        var initial = label("A", "a", "L-JP", "LOT-1", "A/proof");
+        var manual = label("B", "b", "L-JP", "LOT-1", "B/proof");
+        when(feed.ticket(first)).thenReturn(withLabel(a, initial));
+        when(feed.ticket(second)).thenReturn(ticket("B", "two", "b", mail("2", "n", 1, "b", 32)));
+        when(feed.label(second)).thenReturn(manual);
+        desk.sync(feed, merchant, shop);
+        var verified = write(second, new Command(UUID.randomUUID(), 1, 1, Kind.LABEL, null, null));
+        assertEquals(manual, verified.label());
+        assertEquals(initial, read(first).label());
+        when(feed.ticket(first)).thenReturn(withLabel(a, label("A", "a", "L-JP", "LOT-2", "A/proof")));
+        when(feed.label(second)).thenReturn(label("B", "b", "L-JP", "LOT-2", "B/proof2"));
+        assertAll(() -> assertNull(read(first).label()), () -> assertNull(read(second).label()),
+                () -> assertEquals(verified.history(), read(second).history()));
+        when(feed.label(second)).thenReturn(label("B", "b", "L-JP", "LOT-1", "B/changed"));
+        assertNull(read(second).label());
+        when(feed.label(second)).thenReturn(new Label("order-B", "b", "B", "L-JP", "LOT-1",
+                new Evidence("B", "B/proof", at.plusMinutes(1))));
+        assertNull(read(second).label());
+        when(feed.label(second)).thenReturn(label("B", "b", "L-US", "LOT-1", "B/proof"));
+        assertNull(read(second).label());
+        when(feed.label(second)).thenReturn(manual);
+        assertEquals(verified, read(second));
+    }
+
+    @Test
+    void jpTicketCannotUseAnAuthorizedUSListingWithTheSameVariantAndLot() {
+        var editor = new Identity(merchant, UUID.randomUUID());
+        var reviewer = new Identity(merchant, staff);
+        provision(admin -> {
+            ProductFixture.provision(admin, editor, ledger);
+            ProductFixture.provision(admin, reviewer, ledger);
+        });
+        ProductFixture.login(editor);
+        var row = imports.submit(ledger, new FactImports.Upload(UUID.randomUUID(), 0, "guide.csv",
+                FactParser.Format.CSV, """
+                record,mapping,lot,attribute,value,unit,level,qualifiers
+                guide,L-US,LOT-1,thickness,15-35,mm,product,含两端
+                """, null)).candidates().getFirst();
+        ProductFixture.login(reviewer);
+        for (var mapping : List.of("L-JP", "L-US")) {
+            reviews.decide(ledger, new FactReviews.Change(UUID.randomUUID(), 0, 1, row.id(), mapping, "LOT-1",
+                    FactReviews.ActionType.APPROVE, FactReviews.Part.FULL, List.of(FactReviews.Purpose.ANSWER),
+                    at.minusYears(3), null, "已核实说明书与批次", null));
+        }
+        when(feed.ticket(first)).thenReturn(withLabel(ticket("A", "one", "a", mail("1", "m", 1, "a", 40)),
+                label("A", "a", "L-US", "LOT-1", "A/proof")));
+        when(feed.ticket(second)).thenReturn(withLabel(ticket("B", "two", "b", mail("2", "n", 1, "b", 40)),
+                label("B", "b", "L-JP", "LOT-1", "B/proof")));
+        desk.sync(feed, merchant, shop);
+        var verified = read(second);
+        var reply = verified.advice();
+        assertTrue(reply.publicText().contains("範囲外"));
+        assertNull(read(first).advice().publicText());
+        assertTrue(read(first).advice().citations().isEmpty());
+        var draft = write(second, new Command(UUID.randomUUID(), verified.version(), verified.assignment(),
+                Kind.DRAFT, reply.publicText(), reply.basis()));
+        when(feed.ticket(second)).thenReturn(withLabel(ticket("B", "two", "b", mail("2", "n", 1, "b", 40)),
+                label("B", "b", "L-JP", "LOT-2", "B/proof")));
+        var drift = read(second);
+        assertEquals(draft.version(), drift.version());
+        assertTrue(drift.history().getLast().stale());
+        assertNull(drift.history().getLast().draft());
+        assertThrows(CaseDesk.Conflict.class, () -> write(second, new Command(UUID.randomUUID(), drift.version(),
+                drift.assignment(), Kind.ADOPT, reply.publicText(), reply.basis())));
+    }
+
+    private Command reschedule() {
+        var ticket = read(first);
+        return new Command(UUID.randomUUID(), ticket.version(), ticket.assignment(), Kind.DEADLINE, null, null);
+    }
+
+    @Test
+    void deadlineAndReasonStayWithTheLatestObservedProof() {
+        when(feed.ticket(first)).thenReturn(ticket("A", "one", "a", mail("1", "m", 1, "a", 40)));
+        when(feed.ticket(second)).thenReturn(ticket("B", "two", "b", mail("2", "n", 1, "b", 32)));
+        desk.sync(feed, merchant, shop);
+        var current = new Deadline(new Evidence("A", "A/noon", at.plusHours(2)), at.plusDays(3), "中午改期");
+        var old = new Deadline(new Evidence("A", "A/old", at.plusHours(1)), at.plusDays(2), "早间旧证");
+        var fresh = new Deadline(new Evidence("A", "A/new", at.plusHours(3)), at.plusDays(2), "下午提前");
+        when(feed.correction(first)).thenReturn(current);
+        assertTrue(read(first).correctionAvailable());
+        var request = reschedule();
+        var latest = write(first, request);
+        assertFalse(latest.correctionAvailable());
+        assertEquals("中午改期", latest.correctionReason());
+        when(feed.correction(first)).thenReturn(old);
+        assertAll(() -> assertEquals(latest, read(first)), () -> assertEquals(latest, write(first, request)),
+                () -> assertThrows(CaseDesk.Conflict.class, () -> write(first, reschedule())),
+                () -> assertEquals(current.due().toInstant(), read(first).item().due()));
+        assertTrue(desk.queue(feed, merchant, shop).items().contains(latest.item()));
+        when(feed.correction(first)).thenReturn(new Deadline(
+                new Evidence("A", "A/same-time", at.plusHours(2)), at.plusDays(1), "同一时点"));
+        assertFalse(read(first).correctionAvailable());
+        assertThrows(CaseDesk.Conflict.class, () -> write(first, reschedule()));
+        when(feed.correction(first)).thenReturn(fresh);
+        assertTrue(read(first).correctionAvailable());
+        var earlier = write(first, reschedule());
+        assertEquals("下午提前", earlier.correctionReason());
+        assertEquals(fresh.due().toInstant(), earlier.item().due());
+        assertEquals(2, earlier.history().size());
+        assertEquals(earlier, write(first, request));
     }
 
     @Test

@@ -18,6 +18,7 @@ public final class CaseRules {
                 buyers = new HashSet<>(), b = new HashSet<>();
         int messages = 0, unlinked = 0, unknown = 0;
         for (var row : rows) {
+            if (row.messages() == 0) continue; // Conflict-only tickets have no accepted customer evidence.
             messages += row.messages();
             if (row.buyer() == null || row.buyer().isBlank()) unknown++;
             else buyers.add(new Key(row.source(), row.buyer()));

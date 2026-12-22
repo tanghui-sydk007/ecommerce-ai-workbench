@@ -2,6 +2,8 @@ package io.github.aiops.workbench.cases;
 
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
+import java.time.temporal.ChronoUnit;
+import java.util.HashMap;
 import java.util.List;
 import java.util.UUID;
 
@@ -9,8 +11,17 @@ import io.github.aiops.workbench.security.AccessControl.ObjectKey;
 
 /** Read-only source port. Keys come from the authenticated scope, never from model output. */
 public interface CaseFeed {
-    record Mail(String delivery, String message, int revision, String excerpt, String line, OffsetDateTime received) {}
-    record Evidence(String ticket, String reference, OffsetDateTime observed) {}
+    record Mail(String delivery, String message, int revision, String excerpt, String line, OffsetDateTime received) {
+        public Mail {
+            if (line != null && line.isBlank()) line = null;
+        }
+    }
+    record Evidence(String ticket, String reference, OffsetDateTime observed) {
+        public Evidence {
+            // Align proof identity and chronology with PostgreSQL timestamptz precision.
+            if (observed != null) observed = observed.truncatedTo(ChronoUnit.MICROS);
+        }
+    }
     record Label(String order, String line, String edition, String mapping, String lot, Evidence proof) {}
     record Deadline(Evidence proof, OffsetDateTime due, String reason) {}
     record Ticket(String source, String ticket, String buyer, String order, String line, String market,
@@ -20,10 +31,17 @@ public interface CaseFeed {
             if (ticket == null || ticket.isBlank() || source == null || source.isBlank()) throw new IllegalArgumentException();
             if (order != null && order.isBlank()) order = null;
             mail = List.copyOf(mail);
-            String candidate = line;
-            if (order == null || line == null || line.isBlank() || mail.stream().anyMatch(m -> !candidate.equals(m.line()))) {
-                line = null;
+            var latest = new HashMap<String, Integer>();
+            var linked = new HashMap<String, Integer>();
+            for (var m : mail) {
+                latest.merge(m.message(), m.revision(), Math::max);
+                if (line != null && line.equals(m.line())) linked.merge(m.message(), m.revision(), Math::max);
             }
+            // A missing copy cannot invalidate an explicit link on the same revision.
+            String candidate = line;
+            if (order == null || line == null || line.isBlank() || !latest.equals(linked)
+                    || mail.stream().anyMatch(m -> m.revision() == latest.get(m.message())
+                        && m.line() != null && !candidate.equals(m.line()))) line = null;
         }
     }
     record Observation(String mapping, String position, String image, String body, OffsetDateTime observed) {}

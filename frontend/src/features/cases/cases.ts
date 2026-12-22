@@ -48,6 +48,7 @@ export interface Detail {
   originalDue: string
   deadlineRef: string
   correctionReason: string | null
+  correctionAvailable: boolean
   mail: { message: string, revision: number, excerpt: string, received: string }[]
   policies: { name: string, event: 'ORDER' | 'APPLICATION' | 'UNKNOWN', at: string | null,
     rule: null | { market: string, version: string, basis: string, from: string, until: string | null } }[]

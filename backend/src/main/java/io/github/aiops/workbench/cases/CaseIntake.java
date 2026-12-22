@@ -16,7 +16,7 @@ import io.github.aiops.workbench.cases.CaseFeed.Mail;
 
 /** Deterministic local extraction. Only the latest revision of an excerpt is an input. */
 public final class CaseIntake {
-    static final String VERSION = "local-intake-ja-v3";
+    static final String VERSION = "local-intake-ja-v4";
     private static final String BOARD = "(?:(?:うち|自宅|私|机|デスク)の|この)?"
             + "(?:天板(?:の厚(?:み|さ))?|(?:机|デスク)の厚(?:み|さ))(?:は|が|:)?";
     private static final String LENGTH = "([0-9]{1,3}(?:\\.[0-9]+)?)(mm|cm)";
@@ -24,15 +24,27 @@ public final class CaseIntake {
     // Match the entire assertion, including what follows the unit. A numerical prefix alone
     // cannot distinguish an actual measurement from a denial, estimate, alternative or question.
     private static final Pattern STATED = Pattern.compile(BOARD + ASSERTION, Pattern.CASE_INSENSITIVE);
+    private static final String PREVIOUS = "(?:先ほど|先程|先の|前回|以前)";
+    private static final String WRONG = "(?:間違|誤り|誤っ|取り消|撤回|正しく(?:ない|ありません)|違って)";
     private static final Pattern DENIED = Pattern.compile(
-            BOARD + LENGTH + "(?:(?:では|じゃ)(?:ありません|ない(?:です)?|無い)|(?:では|じゃ|で)なく(?:て)?)",
+            "(?:" + BOARD + "|" + PREVIOUS + "の?)?" + LENGTH
+                    + "(?:(?:では|じゃ)(?:ありません|ない(?:です)?|無い)|(?:では|じゃ|で)なく(?:て)?"
+                    + "|(?:という数字)?(?:は|を|が)" + WRONG + "(?:い|です|でした|します|しました|た|います)?)",
             Pattern.CASE_INSENSITIVE);
     private static final Pattern CORRECTION = Pattern.compile(
             "(?:(?:実測(?:値)?|実際(?:の厚さ)?)(?:は|が|:)?)?" + ASSERTION, Pattern.CASE_INSENSITIVE);
     private static final Pattern LENGTH_MENTION = Pattern.compile("[0-9](mm|cm)", Pattern.CASE_INSENSITIVE);
     private static final Pattern REPLACEMENT = Pattern.compile("^(?:訂正(?:します|です|いたします)?|修正します)[。!:、,]");
+    private static final String MEASURE = "(?:厚さ|厚み|寸法|数値|数字|実測|実寸|測定)";
     private static final Pattern WITHDRAWAL = Pattern.compile(
-            "訂正|修正|(?:厚さ|厚み|天板|寸法|数値|測定)[^。!]*(?:間違|誤り|誤っ|取り消|撤回)");
+            "訂正|修正|(?:" + MEASURE + "|天板|回答|" + PREVIOUS + ")[^。!]*" + WRONG);
+    // Uncertainty about installation alone does not retract the board's measured thickness.
+    private static final Pattern UNKNOWN = Pattern.compile(MEASURE
+            + "[^。!]*(?:不明|未測定|未確認|(?:分|わ)か(?:らな|りません))"
+            + "|(?:" + MEASURE + "|天板)[^。!]*測(?:っ|れ)て(?:いな|いません)");
+    private static final Pattern UNITLESS = Pattern.compile(
+            "(?:" + BOARD + "|(?:厚さ|厚み|実測値?|寸法)(?:は|が|:)?)"
+                    + "(?:約|およそ)?[0-9]+(?:[.][0-9]+)?(?![0-9.]|mm|cm)", Pattern.CASE_INSENSITIVE);
 
     public record Result(String model, String language, String intent, String product, String measurement,
                          String missing, boolean needsReview) {}
@@ -60,15 +72,16 @@ public final class CaseIntake {
         boolean uncertain = false;
         boolean hadWithdrawal = false;
         for (var report : reports.values()) {
-            if (report.replaces || report.withdrawn) {
+            if (report.replaces || report.withdrawn || report.unknown) {
+                hadWithdrawal |= report.unknown && !active.isEmpty();
                 active.clear();
                 uncertain = false;
             }
             active.removeAll(report.denied);
             active.addAll(report.stated);
-            hadWithdrawal |= report.withdrawn;
+            hadWithdrawal |= report.withdrawn || !report.denied.isEmpty();
             uncertain |= report.uncertain || !Collections.disjoint(report.stated, report.denied)
-                    || report.withdrawn && !report.stated.isEmpty();
+                    || (report.withdrawn || report.unknown) && !report.stated.isEmpty();
         }
         boolean review = linked && (uncertain || active.size() > 1 || hadWithdrawal && active.isEmpty());
         String value = linked && !review && active.size() == 1 ? active.iterator().next() : null;
@@ -82,6 +95,7 @@ public final class CaseIntake {
         private final Set<String> denied = new HashSet<>();
         private boolean replaces;
         private boolean withdrawn;
+        private boolean unknown;
         private boolean uncertain;
 
         private void add(String source) {
@@ -89,23 +103,29 @@ public final class CaseIntake {
                     .replace("ミリメートル", "mm").replace("ミリ", "mm")
                     .replace("センチメートル", "cm").replace("センチ", "cm");
             var assertions = new HashSet<String>();
-            boolean withdrawal = false;
+            boolean withdrawal = false, missing = false;
             boolean afterDenial = false;
             // A soft line wrap or comma can precede a negation. Split only at a sentence
             // boundary or an explicit negative/contrast followed by a comma.
             for (String part : excerpt.split("[。!]+|(?<=なく)[、,]|(?<=なくて)[、,]|(?<=ですが)[、,]")) {
                 String clause = part.strip();
+                var negative = DENIED.matcher(clause);
+                if (negative.matches()) {
+                    // Retract only this number, never unrelated measurements on the same line.
+                    var value = millimeters(negative);
+                    denied.add(value);
+                    assertions.remove(value);
+                    afterDenial = true;
+                    continue;
+                }
                 // A postscript can retract an assertion earlier in this very message.
                 if (WITHDRAWAL.matcher(clause).find()) {
                     assertions.clear();
                     withdrawal = true;
                 }
-                var negative = DENIED.matcher(clause);
-                if (negative.matches()) {
-                    denied.add(millimeters(negative));
-                    withdrawal = true;
-                    afterDenial = true;
-                    continue;
+                if (UNKNOWN.matcher(clause).find() || UNITLESS.matcher(clause).find()) {
+                    assertions.clear();
+                    missing = true;
                 }
                 var match = STATED.matcher(clause);
                 var correction = CORRECTION.matcher(clause);
@@ -122,6 +142,7 @@ public final class CaseIntake {
             stated.addAll(assertions);
             replaces |= REPLACEMENT.matcher(excerpt).find() && !assertions.isEmpty();
             withdrawn |= withdrawal && assertions.isEmpty();
+            unknown |= missing && assertions.isEmpty();
         }
     }
 

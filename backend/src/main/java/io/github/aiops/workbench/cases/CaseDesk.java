@@ -43,7 +43,8 @@ public class CaseDesk {
                            Instant at, String draft, boolean stale) {}
     public record Detail(Item item, String source, String line, String zone, String deadlineRef,
                          Instant originalDue, String originalDeadlineRef, String correctionReason,
-                         long version, long assignment, boolean canTransfer, List<Assignments.Event> handoffs,
+                         boolean correctionAvailable, long version, long assignment, boolean canTransfer,
+                         List<Assignments.Event> handoffs,
                          Map<Long, String> missingAtHandoff,
                          List<Mail> mail, Label label, List<Match> policies, CaseIntake.Result intake,
                          CaseAdvice.Finding advice, List<Activity> history, String attachment,
@@ -82,7 +83,8 @@ public class CaseDesk {
     }
 
     private Item item(CaseStore.Row row, Assignments.Task task) {
-        return new Item(row.objectId(), row.ticket(), row.orderRef(), row.edition(), row.dueAt(), row.messages(),
+        return new Item(row.objectId(), row.ticket(), row.orderRef(), row.messages() == 0 ? null : row.edition(),
+                row.dueAt(), row.messages(),
                 task.ownerId(), task.mine(), task.canClaim(), row.ended());
     }
 
@@ -116,9 +118,12 @@ public class CaseDesk {
         return new Match(provision.name(), event, at, rule);
     }
 
-    private static Label confirmed(Ticket source, CaseStore.Row row, Label label) {
-        if (!CaseStore.matches(source, label) || !Objects.equals(row.edition(), label.edition())
-                || !Objects.equals(row.orderRef(), label.order()) || !Objects.equals(row.lineRef(), label.line())) {
+    private static Label confirmed(Ticket source, CaseStore.Row row, String line, Label label) {
+        if (row.conflict() || !CaseStore.matches(source, label) || !Objects.equals(row.edition(), label.edition())
+                || !row.market().equals(source.market()) || !Objects.equals(row.labelMapping(), label.mapping())
+                || !Objects.equals(row.labelLot(), label.lot()) || !Objects.equals(row.labelRef(), label.proof().reference())
+                || !Objects.equals(row.labelObservedAt(), label.proof().observed().toInstant())
+                || !Objects.equals(row.orderRef(), label.order()) || !Objects.equals(line, label.line())) {
             return null;
         }
         return label;
@@ -141,23 +146,24 @@ public class CaseDesk {
         var source = source(feed, key, row);
         var mail = store.mail(key);
         var history = store.history(key);
-        var label = confirmed(source, row, source.initialLabel() == null && row.edition() != null
+        var line = store.confirmedLine(key, row);
+        var label = confirmed(source, row, line, source.initialLabel() == null && row.edition() != null
                 ? feed.label(key) : source.initialLabel());
         boolean model = modelAllowed(key);
-        var intake = model ? CaseIntake.extract(mail, row.lineRef() != null, label != null) : null;
-        var finding = advice.check(ledger, feed, row, label, intake);
+        var intake = model ? CaseIntake.extract(mail, line != null, label != null) : null;
+        var finding = advice.check(ledger, feed, row, line, label, intake);
         var events = history.stream().map(e -> {
             boolean stale = e.draft() != null && !Objects.equals(e.basis(), finding.basis());
             return new Activity(e.revision(), e.actorId(), e.kind(), e.sourceRef(), e.observedAt(), e.dueAt(),
                     e.createdAt(), stale ? null : e.draft(), stale);
         }).toList();
-        var policies = feed.policies(source.market()).stream().map(p -> lookup(p, source.market(), row)).toList();
+        var policies = feed.policies(row.market()).stream().map(p -> lookup(p, row.market(), row)).toList();
         var attachment = authorized(key, Field.ATTACHMENT, Action.READ) ? checked(feed.attachment(key), row) : null;
-        var correction = row.deadlineRef().equals(source.initial().proof().reference()) ? null : feed.correction(key);
         var receipt = feed.receipt(key);
-        return new Detail(item(row, task), row.source(), row.lineRef(), row.sourceZone(), row.deadlineRef(),
-                task.dueAt(), source.initial().proof().reference(), correction == null ? null : correction.reason(),
-                row.revision(), task.revision(), assignments.canReceive(key, peer), assignments.history(key), store.missing(key),
+        return new Detail(item(row, task), row.source(), line, row.sourceZone(), row.deadlineRef(),
+                task.dueAt(), row.originalDeadlineRef(), row.correctionReason(),
+                task.mine() && newerDeadline(feed.correction(key), row), row.revision(), task.revision(),
+                assignments.canReceive(key, peer), assignments.history(key), store.missing(key),
                 mail, label, policies, intake, finding, events, attachment == null ? null : attachment.filename(),
                 attachment != null && authorized(key, Field.ATTACHMENT, Action.EXPORT),
                 authorized(key, Field.ORIGINAL, Action.EXPORT), model, row.conflict(), valid(receipt, row.ticket()));
@@ -167,6 +173,14 @@ public class CaseDesk {
                 && proof.reference() != null && !proof.reference().isBlank();
     }
 
+    private static boolean newerDeadline(Deadline correction, CaseStore.Row row) {
+        return correction != null && correction.due() != null && correction.reason() != null
+                && !correction.reason().isBlank() && valid(correction.proof(), row.ticket())
+                && !correction.proof().reference().equals(row.originalDeadlineRef())
+                && !correction.proof().reference().equals(row.deadlineRef())
+                && correction.proof().observed().toInstant().isAfter(row.deadlineObservedAt());
+    }
+
     public Detail change(CaseFeed feed, ObjectKey key, ObjectKey ledger, UUID peer, Command change) {
         assignments.requireOwner(key);
         var actor = access.require(key, Field.ORIGINAL, Action.READ).subjectId();
@@ -174,9 +188,9 @@ public class CaseDesk {
         var state = detail(feed, key, ledger, peer);
         if (state.version() != change.version() || state.assignment() != change.assignment()) throw new Conflict();
         var source = feed.ticket(key);
-        String edition = null;
+        Label label = null;
         Evidence proof = null;
-        OffsetDateTime due = null;
+        Deadline correction = null;
         switch (change.kind()) {
             case DRAFT, ADOPT -> {
                 if (state.item().ended() || !Objects.equals(change.basis(), state.advice().basis())) throw new Conflict();
@@ -188,26 +202,25 @@ public class CaseDesk {
                 }
             }
             case LABEL -> {
-                var label = feed.label(key);
-                if (state.item().edition() != null || !CaseStore.matches(source, label)
+                label = feed.label(key);
+                if (state.conflict() || state.item().edition() != null || !CaseStore.matches(source, label)
+                        || !store.read(key).market().equals(source.market())
                         || !Objects.equals(state.line(), label.line()) || !Objects.equals(state.item().order(), label.order())) {
                     throw new Conflict();
                 }
                 proof = label.proof();
-                edition = label.edition();
             }
             case RECEIPT -> proof = feed.receipt(key);
             case END -> proof = feed.outcome(key);
             case DEADLINE -> {
-                var correction = feed.correction(key);
-                if (correction == null || correction.due() == null || correction.reason().isBlank()) throw new Conflict();
+                correction = feed.correction(key);
+                if (!newerDeadline(correction, store.read(key))) throw new Conflict();
                 proof = correction.proof();
-                due = correction.due();
             }
         }
         if (change.kind() != Kind.DRAFT && change.kind() != Kind.ADOPT && change.kind() != Kind.DISCARD
                 && !valid(proof, state.item().ticket())) throw new Conflict();
-        store.append(key, actor, change, change.basis(), proof, due, edition);
+        store.append(key, actor, change, change.basis(), proof, correction, label);
         return detail(feed, key, ledger, peer);
     }
 
@@ -226,7 +239,7 @@ public class CaseDesk {
 
     private String handoffStatus(ObjectKey key, CaseStore.Row row) {
         if (row.conflict()) return "核对来源冲突";
-        if (row.lineRef() == null) return "核对订单行";
+        if (store.confirmedLine(key, row) == null) return "核对订单行";
         if (row.edition() == null) return "补实物款式与批次标签";
         if (row.ended()) return "沟通已结束";
         if (!modelAllowed(key)) return "转人工核对来信缺项";
@@ -256,6 +269,6 @@ public class CaseDesk {
     public CaseIntake.Result extract(ObjectKey key) {
         var row = store.read(key);
         if (!modelAllowed(key)) throw denied();
-        return CaseIntake.extract(store.mail(key), row.lineRef() != null, row.edition() != null);
+        return CaseIntake.extract(store.mail(key), store.confirmedLine(key, row) != null, row.edition() != null);
     }
 }

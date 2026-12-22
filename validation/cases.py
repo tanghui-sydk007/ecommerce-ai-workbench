@@ -193,6 +193,7 @@ def initial(browser, port, cs, op, west):
     expect(first.locator(".case-status")).to_contain_text("发送未核实")
     click(first, "同步原工单改期")
     expect(first.locator(".case-next")).to_contain_text("已撤销")
+    expect(button(first, "同步原工单改期")).to_have_count(0)
     first.reload()
     expect(first.locator(".case-status")).to_contain_text("已采纳")
     d = query(port, cs, J1)
@@ -342,6 +343,7 @@ def restart(port, users):
     op = users["EASTOP"]
     details = [query(port, op, key) for key in (J1, J2)]
     assert all(d["item"]["ended"] for d in details)
+    assert details[0]["correctionReason"] and not details[0]["correctionAvailable"]
     assert [[e["kind"] for e in d["history"]].count("RECEIPT") for d in details] == [1, 0]
     assert details[0]["item"]["mine"] and details[0]["assignment"] in (5, 6)
     assert details[0]["item"]["due"] != details[0]["originalDue"]
@@ -374,6 +376,14 @@ def measurements(browser, port, users, project, tenant):
 
     original = query(port, op, J1)["advice"]
     assert "40 mm" in original["publicText"] and "範囲外" in original["publicText"]
+    for excerpt in ("先ほどお伝えした天板の厚さは正しくありません。正しい厚さはまだ分かりません。",
+                    "先ほどの回答は誤りです。天板の厚さは不明です。",
+                    "先ほどの数字を撤回します。まだ天板の厚さは測っていません。"):
+        lost = revision(excerpt, "C3")
+        assert lost["intake"]["measurement"] is None and not lost["advice"]["publicText"]
+        reject_old(lost, original)
+    ordinary = revision("もう一度ご確認ください。", "C3")
+    assert ordinary["advice"] == original
     withdrawn = revision("先ほどお伝えした天板の厚さは間違いです。正しい厚さはまだ分かりません。", "C3")
     assert withdrawn["intake"]["measurement"] is None and not withdrawn["advice"]["publicText"]
     assert not withdrawn["item"]["ended"] and any(e["kind"] == "END" for e in withdrawn["history"])
@@ -418,6 +428,12 @@ def measurements(browser, port, users, project, tenant):
     corrected = revision("トレー取付の件です。天板は40mmではありません。実測は30mmです。")
     text = corrected["advice"]["publicText"]
     assert corrected["intake"]["measurement"] == "30 mm" and "30 mm" in text and "範囲外" not in text
+    unitless = revision("天板は40です。", "C3")
+    assert unitless["intake"]["measurement"] is None and not unitless["advice"]["publicText"]
+    reject_old(unitless, corrected["advice"])
+    corrected = revision("もう一度ご確認ください。", "C3")
+    assert corrected["advice"]["publicText"] == text
+    print("三种撤回和缺单位来信均拒绝采纳旧稿（409），普通追问保留有效实测。", flush=True)
     for basis, status in [(original["basis"], 409), (corrected["advice"]["basis"], 400)]:
         query(port, op, J1, change(corrected["version"], corrected["assignment"], "ADOPT",
                                    draft=original["publicText"], basis=basis), status)
@@ -472,8 +488,9 @@ def measure(port, op, project, tenant):
             SELECT '{tenant}','{SHOP}','CASE',id,1,'{OP}','INITIALIZE','MISSING_PROOF',gen_random_uuid() FROM extra;
         INSERT INTO case_contact(merchant_id,store_id,object_id,source,ticket_key,order_key,messages,revision)
             SELECT '{tenant}','{SHOP}',id,'负载',ref,ref,1,1 FROM extra;
-        INSERT INTO case_order_ref(merchant_id,store_id,object_id,ticket,order_ref,source_zone,due_at,deadline_ref)
-            SELECT '{tenant}','{SHOP}',id,'load-'||ref,ref,'Asia/Tokyo',now(),ref FROM extra;
+        INSERT INTO case_order_ref(merchant_id,store_id,object_id,ticket,order_ref,market,source_zone,due_at,
+                                    deadline_ref,deadline_observed_at)
+            SELECT '{tenant}','{SHOP}',id,'load-'||ref,ref,'JP','Asia/Tokyo',now(),ref,now() FROM extra;
         INSERT INTO case_message_owner(merchant_id,store_id,object_id,source,external_message)
             SELECT '{tenant}','{SHOP}',id,'负载',ref FROM extra;
         INSERT INTO case_message(merchant_id,store_id,object_id,source,external_message,source_rev,excerpt,

@@ -15,7 +15,9 @@ CREATE TABLE case_contact (
 CREATE TABLE case_order_ref (
     merchant_id uuid NOT NULL, store_id uuid NOT NULL, object_id uuid NOT NULL,
     ticket text NOT NULL, order_ref text, line_ref text, ordered_at timestamptz, applied_at timestamptz,
-    source_zone text NOT NULL, due_at timestamptz NOT NULL, deadline_ref text NOT NULL,
+    market text NOT NULL, source_zone text NOT NULL, due_at timestamptz NOT NULL, deadline_ref text NOT NULL,
+    deadline_observed_at timestamptz NOT NULL,
+    label_mapping text, label_lot text, label_ref text, label_observed_at timestamptz,
     PRIMARY KEY (merchant_id, store_id, object_id),
     FOREIGN KEY (merchant_id, store_id, object_id) REFERENCES case_contact
 );
@@ -24,13 +26,18 @@ CREATE TABLE case_order_ref (
 CREATE TABLE case_delivery (
     merchant_id uuid NOT NULL, store_id uuid NOT NULL, object_id uuid NOT NULL, source text NOT NULL,
     delivery text NOT NULL, event_key text NOT NULL, digest text NOT NULL,
-    disposition text NOT NULL CHECK (disposition IN ('ACCEPTED','DUPLICATE','CONFLICT')),
+    disposition text NOT NULL CHECK (disposition IN ('ACCEPTED','DUPLICATE','CONFLICT','LINKED')),
+    source_rev int, line_ref text,
+    CHECK ((disposition = 'LINKED') = (source_rev IS NOT NULL AND line_ref IS NOT NULL)),
     received_at timestamptz NOT NULL, recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     PRIMARY KEY (merchant_id, store_id, source, delivery, digest),
     FOREIGN KEY (merchant_id, store_id, object_id, source) REFERENCES case_contact (merchant_id, store_id, object_id, source)
 );
 CREATE UNIQUE INDEX case_delivery_once ON case_delivery (merchant_id, store_id, source, delivery)
-    WHERE disposition <> 'CONFLICT';
+    WHERE disposition IN ('ACCEPTED','DUPLICATE');
+-- An unchanged revision may receive its line later. Do not rewrite the original message.
+CREATE UNIQUE INDEX case_line_once ON case_delivery (merchant_id, store_id, source, event_key, source_rev)
+    WHERE disposition = 'LINKED';
 
 -- A later revision must still belong to the original contact, even if the actor cannot see it.
 CREATE TABLE case_message_owner (
@@ -59,6 +66,7 @@ CREATE TABLE case_activity (
     revision bigint NOT NULL, actor_id uuid NOT NULL, request_id uuid NOT NULL, digest text NOT NULL,
     kind text NOT NULL CHECK (kind IN ('LABEL','DRAFT','ADOPT','DISCARD','RECEIPT','END','DEADLINE')),
     draft text, basis text, source_ref text, observed_at timestamptz, due_at timestamptz,
+    label_mapping text, label_lot text, deadline_reason text,
     created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     PRIMARY KEY (merchant_id, store_id, object_id, revision),
     UNIQUE (merchant_id, store_id, object_id, actor_id, request_id),
@@ -66,7 +74,8 @@ CREATE TABLE case_activity (
     FOREIGN KEY (merchant_id, store_id, object_id) REFERENCES case_contact,
     CHECK ((kind IN ('DRAFT','ADOPT')) = (draft IS NOT NULL AND basis IS NOT NULL)),
     CHECK ((kind IN ('LABEL','RECEIPT','END','DEADLINE')) = (source_ref IS NOT NULL AND observed_at IS NOT NULL)),
-    CHECK ((kind = 'DEADLINE') = (due_at IS NOT NULL))
+    CHECK ((kind = 'DEADLINE') = (due_at IS NOT NULL AND deadline_reason IS NOT NULL)),
+    CHECK ((kind = 'LABEL') = (label_mapping IS NOT NULL AND label_lot IS NOT NULL))
 );
 
 -- A change of owner freezes the missing item, even if later evidence resolves it.

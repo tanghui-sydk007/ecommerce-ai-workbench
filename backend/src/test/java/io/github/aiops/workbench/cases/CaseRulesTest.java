@@ -162,6 +162,36 @@ class CaseRulesTest {
     }
 
     @Test
+    void aSpecificDenialOnlyRemovesThatMeasurement() {
+        var first = new CaseFeed.Mail("d1", "a", 1, "天板は40mmです。", "l", order);
+        var second = new CaseFeed.Mail("d2", "b", 1, "天板は3.2cmです。", "l", order.plusMinutes(2));
+        var denial = new CaseFeed.Mail("d3", "c", 1, "天板は40mmではありません。", "l", order.plusMinutes(5));
+        assertTrue(CaseIntake.extract(List.of(first, second), true, true).needsReview());
+        assertEquals("32 mm", CaseIntake.extract(List.of(denial, second, first), true, true).measurement());
+        for (var text : List.of("先ほどの40mmを撤回します。", "40mmは誤りです。", "天板は4cmではありません。")) {
+            var withdrawn = new CaseFeed.Mail("d3", "c", 1, text, "l", order.plusMinutes(5));
+            assertEquals("32 mm", CaseIntake.extract(List.of(first, second, withdrawn), true, true).measurement(), text);
+        }
+        for (var text : List.of("もう一度ご確認ください。", "天板に取り付けられるか分かりません。")) {
+            var follow = new CaseFeed.Mail("d4", "d", 1, text, "l", order.plusMinutes(6));
+            assertEquals("40 mm", CaseIntake.extract(List.of(first, follow), true, true).measurement(), text);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"先ほどお伝えした天板の厚さは正しくありません。正しい厚さはまだ分かりません。",
+            "先ほどの回答は誤りです。天板の厚さは不明です。", "先ほどの数字を撤回します。まだ天板の厚さは測っていません。",
+            "天板の厚みは未測定です。", "天板は40です。", "机の厚さは３．２です。", "天板の厚さ：42",
+            "天板は40ですが、取り付けられますか？", "天板の厚さはまだ測れていません。"})
+    void aLostOrIncompleteMeasurementCannotReuseTheOldNumber(String followUp) {
+        var first = new CaseFeed.Mail("d1", "m", 1, "トレー取付。天板は30mmです。", "l", order);
+        var later = new CaseFeed.Mail("d2", "n", 1, followUp, "l", order.plusMinutes(1));
+        var result = CaseIntake.extract(List.of(first, later), true, true);
+        assertNull(result.measurement());
+        assertFalse(result.missing().isBlank());
+    }
+
+    @Test
     void aNewMeasurementCanResolveAnEarlierWithdrawal() {
         var first = new CaseFeed.Mail("d1", "a", 1, "天板は40mmです。", "l", order);
         var withdrawn = new CaseFeed.Mail("d2", "b", 1, "天板の厚さは間違いです。", "l", order.plusMinutes(5));

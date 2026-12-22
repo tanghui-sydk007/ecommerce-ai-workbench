@@ -39,9 +39,9 @@ public class CaseAdvice {
         return new Finding(reason, null, List.of(), null, null);
     }
 
-    Finding check(ObjectKey ledger, CaseFeed feed, CaseStore.Row row, Label label, CaseIntake.Result intake) {
+    Finding check(ObjectKey ledger, CaseFeed feed, CaseStore.Row row, String line, Label label, CaseIntake.Result intake) {
         if (row.conflict()) return pending("同一来源修订出现异文，先回原工单核对");
-        if (row.orderRef() == null || row.lineRef() == null) return pending("先关联订单行，不推断款式");
+        if (row.orderRef() == null || line == null) return pending("先关联订单行，不推断款式");
         if (intake == null || !"ja-JP".equals(intake.language()) || !"安装适配".equals(intake.intent())) {
             return pending("未识别语言或意图，转人工核对");
         }
@@ -54,7 +54,9 @@ public class CaseAdvice {
         if (!access.visible(Workspace.PRODUCT, Field.SUMMARY, Action.READ).contains(ledger)
                 || !access.visible(Workspace.PRODUCT, Field.ORIGINAL, Action.READ).contains(ledger)
                 || catalog.visible(ledger).stream().noneMatch(l -> l.mapping().equals(label.mapping())
-                    && l.variant().equals(label.edition()))) return pending("商品依据待获权同事核实");
+                    && l.variant().equals(label.edition()) && l.market().equals(row.market()))) {
+            return pending("请获权同事核实商品、款式和市场映射");
+        }
         var proof = catalog.proofs(ledger).stream().filter(p -> p.mapping().equals(label.mapping())
                 && p.lot().equals(label.lot())).findFirst().orElse(null);
         if (proof == null) return pending("先核标签批次与商品映射");
@@ -70,6 +72,6 @@ public class CaseAdvice {
         var text = String.join(" ", Stream.of(List.of(reply.text()), reply.excerpts(), reply.conditions(),
                 List.of(reply.followUp())).flatMap(List::stream).filter(s -> !s.isBlank()).toList());
         return new Finding(reply.followUp().isBlank() ? "只说明已核厚度条件，购买时页面与责任待查" : intake.missing(),
-                text, citations, CaseStore.digest(result.ruleVersion(), proof.id(), citations, text), page);
+                text, citations, CaseStore.digest(result.ruleVersion(), row.market(), label, proof.id(), citations, text), page);
     }
 }
