@@ -233,14 +233,15 @@ class CaseStore {
                         rs.getString(3), rs.getString(4), rs.getInt(5))).list();
     }
 
+    // A backfilled outcome stays in history. Only the source clock tells us which mail it covers.
     private static final String ROWS = """
             select object_id,source,ticket,order_ref,line_ref,edition,source_zone,ordered_at,applied_at,
                    coalesce(d.due_at,r.due_at) as due_at,coalesce(d.source_ref,r.deadline_ref) as deadline_ref,
                    c.revision,messages,
                    exists(select from case_activity a where (a.merchant_id,a.store_id,a.object_id)=
-                       (c.merchant_id,c.store_id,c.object_id) and a.kind='END'
+                       (c.merchant_id,c.store_id,c.object_id) and a.kind='END' and a.observed_at is not null
                        and not exists(select from case_message m where (m.merchant_id,m.store_id,m.object_id)=
-                           (c.merchant_id,c.store_id,c.object_id) and m.recorded_at>a.created_at)) as ended,
+                           (c.merchant_id,c.store_id,c.object_id) and m.received_at>a.observed_at)) as ended,
                    exists(select from case_delivery i where (i.merchant_id,i.store_id,i.object_id)=
                        (c.merchant_id,c.store_id,c.object_id) and i.disposition='CONFLICT') as conflict
               from case_contact c join case_order_ref r using(merchant_id,store_id,object_id)

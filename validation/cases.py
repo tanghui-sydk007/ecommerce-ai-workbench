@@ -350,55 +350,87 @@ def restart(port, users):
 
 def measurements(browser, port, users, project, tenant):
     op, cs = users["EASTOP"], users["EASTCS"]
+    revisions = {"C1": 1, "C3": 1}
 
-    def revision(number, excerpt, message="C1"):
+    def revision(excerpt, message="C1"):
         # The demo feed is read-only. Append a synthetic source revision in the disposable DB.
+        revisions[message] += 1
+        number = revisions[message]
         provision(project, tenant, OP, f"""
             INSERT INTO case_message(merchant_id,store_id,object_id,source,external_message,source_rev,
                                      excerpt,line_ref,digest,received_at)
                 SELECT merchant_id,store_id,object_id,source,external_message,{number},'{excerpt}',line_ref,
-                       'synthetic-{message}-{number}',now()
+                       'synthetic-{message}-{number}',
+                       timestamptz '2026-12-13 10:00:00+09' + {sum(revisions.values())} * interval '1 minute'
                 FROM case_message WHERE store_id='{SHOP}' AND object_id='{J1}'
                     AND external_message='{message}' AND source_rev=1;
             UPDATE case_contact SET revision=revision+1 WHERE store_id='{SHOP}' AND object_id='{J1}';
         """)
         return query(port, op, J1)
 
+    def reject_old(current, old):
+        query(port, op, J1, change(current["version"], current["assignment"], "ADOPT",
+                                   draft=old["publicText"], basis=old["basis"]), 409)
+
     original = query(port, op, J1)["advice"]
     assert "40 mm" in original["publicText"] and "範囲外" in original["publicText"]
-    follow = revision(2, "前の40mmというのは間違いでした。実測は30mmです。", "C3")
+    withdrawn = revision("先ほどお伝えした天板の厚さは間違いです。正しい厚さはまだ分かりません。", "C3")
+    assert withdrawn["intake"]["measurement"] is None and not withdrawn["advice"]["publicText"]
+    assert not withdrawn["item"]["ended"] and any(e["kind"] == "END" for e in withdrawn["history"])
+    reject_old(withdrawn, original)
+    page = login(browser, port, op)
+    open_inbox(page)
+    open_row(page, "JP-J1")
+    expect(page.locator(".case-status")).to_contain_text("沟通中")
+    expect(page.locator(".case-next")).to_contain_text("转人工")
+    expect(button(page, "采纳拟答")).to_have_count(0)
+    follow = revision("前の40mmというのは間違いでした。実測は30mmです。", "C3")
     assert follow["advice"]["publicText"] is None and "转人工" in follow["advice"]["next"]
-    query(port, op, J1, change(follow["version"], follow["assignment"], "ADOPT",
-                               draft=original["publicText"], basis=original["basis"]), 409)
-    explicit = revision(3, "天板は40mmではありません。実測は30mmです。", "C3")
+    reject_old(follow, original)
+    explicit = revision("天板は40mmではありません。実測は30mmです。", "C3")
     assert explicit["intake"]["measurement"] == "30 mm"
     assert "30 mm" in explicit["advice"]["publicText"] and "範囲外" not in explicit["advice"]["publicText"]
-    query(port, op, J1, change(explicit["version"], explicit["assignment"], "ADOPT",
-                               draft=original["publicText"], basis=original["basis"]), 409)
-    revision(4, "もう一度ご確認ください。", "C3")
-    corrected = revision(2, "トレー取付の件です。天板は40mmではありません。実測は30mmです。")
+    reject_old(explicit, original)
+    revision("もう一度ご確認ください。", "C3")
+    prior = revision("トレー取付。天板は40mmではなく、32mmです。")["advice"]
+    assert "32 mm" in prior["publicText"]
+    conflict = revision("天板は40mmです。", "C3")
+    assert not conflict["advice"]["publicText"] and conflict["intake"]["needsReview"]
+    reject_old(conflict, prior)
+    revision("もう一度ご確認ください。", "C3")
+    inside = revision("トレー取付。天板は35mmです。")["advice"]
+    assert "35 mm" in inside["publicText"] and "範囲外" not in inside["publicText"]
+    for correction in ("訂正します。天板は40ミリです。", "訂正します。画像は35mmですが、私の机の厚さは40mmです。"):
+        outside = revision(correction, "C3")
+        assert outside["intake"]["measurement"] == "40 mm" and "範囲外" in outside["advice"]["publicText"]
+        reject_old(outside, inside)
+    button(page, "刷新").click()
+    expect(page.locator(".case-reply textarea")).to_have_value(outside["advice"]["publicText"])
+    revision("もう一度ご確認ください。", "C3")
+    wrapped = revision("トレー取付。天板は35mm\nではありません。")
+    assert not wrapped["advice"]["publicText"] and wrapped["intake"]["needsReview"]
+    reject_old(wrapped, inside)
+    print("撤回、反向冲突、换行否定均拒绝旧稿。两种明确更正均回读 40 mm 超限。", flush=True)
+    corrected = revision("トレー取付の件です。天板は40mmではありません。実測は30mmです。")
     text = corrected["advice"]["publicText"]
     assert corrected["intake"]["measurement"] == "30 mm" and "30 mm" in text and "範囲外" not in text
     for basis, status in [(original["basis"], 409), (corrected["advice"]["basis"], 400)]:
         query(port, op, J1, change(corrected["version"], corrected["assignment"], "ADOPT",
                                    draft=original["publicText"], basis=basis), status)
-    page = login(browser, port, op)
-    open_inbox(page)
-    open_row(page, "JP-J1")
+    button(page, "刷新").click()
     expect(page.locator(".case-reply textarea")).to_have_value(text)
     click(page, "采纳拟答")
     assert query(port, op, J1)["history"][-1]["draft"] == text
-    unclear = revision(3, "トレー取付。天板は40mmではありません。")
+    unclear = revision("トレー取付。天板は40mmではありません。")
     assert unclear["advice"]["publicText"] is None and unclear["intake"]["measurement"] is None
-    query(port, op, J1, change(unclear["version"], unclear["assignment"], "ADOPT",
-                               draft=original["publicText"], basis=original["basis"]), 409)
+    reject_old(unclear, original)
     button(page, "刷新").click()
     expect(page.locator(".case-next")).to_contain_text("转人工")
     expect(button(page, "采纳拟答")).to_have_count(0)
     print("实测 40 mm 超限。另封信明确更正和原信修订均为 30 mm，旧稿被拒。仍有歧义时转人工。", flush=True)
 
     grant(project, tenant, CS, J1)
-    missing = revision(4, "トレー取付の件です。天板の厚さは不明です。")
+    missing = revision("トレー取付の件です。天板の厚さは不明です。")
     assert missing["label"]["edition"] == "B" and missing["intake"]["missing"] == "核对桌板厚度及单位"
     button(page, "刷新").click()
     expect(page.locator(".case-next")).to_contain_text("核对桌板厚度及单位")
@@ -406,7 +438,7 @@ def measurements(browser, port, users, project, tenant):
     taken = query(port, cs, J1)
     transfer = str(taken["assignment"])
     assert taken["item"]["mine"] and taken["missingAtHandoff"][transfer] == missing["intake"]["missing"]
-    revision(5, "トレー取付の件です。天板は30mmです。")
+    revision("トレー取付の件です。天板は30mmです。")
     return transfer
 
 

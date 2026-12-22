@@ -22,6 +22,10 @@ public final class Policy {
         if (at == null) return null;
         var matches = candidates.stream().filter(rule -> !at.isBefore(rule.from())
                 && (rule.until() == null || at.isBefore(rule.until()))).toList();
-        return matches.size() == 1 ? matches.getFirst() : null;
+        if (matches.size() != 1) return null;
+        var match = matches.getFirst();
+        if (match.version() == null || match.version().codePoints()
+                .allMatch(c -> Character.isWhitespace(c) || Character.isSpaceChar(c))) return null;
+        return match;
     }
 }

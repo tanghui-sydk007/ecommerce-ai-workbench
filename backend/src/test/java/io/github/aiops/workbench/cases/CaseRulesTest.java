@@ -7,6 +7,9 @@ import io.github.aiops.workbench.cases.CaseRules.Scope;
 import io.github.aiops.workbench.cases.Policy.Event;
 import io.github.aiops.workbench.cases.Policy.Rule;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -25,6 +28,26 @@ class CaseRulesTest {
             if (event == Event.UNKNOWN) assertNull(hit);
             else assertEquals(event == Event.ORDER ? "旧" : "新", hit.version());
             assertNull(Policy.select("JP", rules, null, null));
+        }
+    }
+
+    @Test
+    void effectiveRuleRequiresItsOwnVersion() {
+        var valid = new Rule("JP", "v1", Event.ORDER, order, boundary, "原规则");
+        var unnamed = new Rule("JP", "", Event.ORDER, order, boundary, "未标版本");
+        assertEquals(valid, Policy.select("JP", List.of(valid), order, application));
+        assertNull(Policy.select("JP", List.of(valid, unnamed), order, application));
+        var outside = new Rule("JP", "", Event.ORDER, boundary, null, "后续修订");
+        assertEquals(valid, Policy.select("JP", List.of(valid, outside), order, application));
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = {"", "  ", "　\t", "\u00a0"})
+    void anUnversionedPolicyCannotBeVerified(String version) {
+        for (var event : List.of(Event.ORDER, Event.APPLICATION)) {
+            var unversioned = new Rule("JP", version, event, order, null, "原规则");
+            assertNull(Policy.select("JP", List.of(unversioned), order, application));
         }
     }
 
@@ -110,6 +133,49 @@ class CaseRulesTest {
                 () -> assertTrue(CaseIntake.extract(List.of(first, follow), true, true).needsReview()),
                 () -> assertTrue(CaseIntake.extract(List.of(unclear), true, true).needsReview()),
                 () -> assertEquals("40 mm", CaseIntake.extract(List.of(control), true, true).measurement()));
+    }
+
+    @Test
+    void aDenialDoesNotSuppressLaterContradictoryMeasurements() {
+        var correction = new CaseFeed.Mail("d1", "a", 1, "天板は40mmではなく、32mmです。", "l", order);
+        var later = new CaseFeed.Mail("d2", "b", 1, "天板は40mmです。", "l", order.plusMinutes(5));
+        var same = new CaseFeed.Mail("d3", "c", 1, "天板は3.2cmです。", "l", order.plusMinutes(5));
+        assertEquals("32 mm", CaseIntake.extract(List.of(correction, same), true, true).measurement());
+        var result = CaseIntake.extract(List.of(later, correction), true, true);
+        assertNull(result.measurement());
+        assertTrue(result.needsReview());
+        var simultaneous = new CaseFeed.Mail("d4", "d", 1, later.excerpt(), "l", order);
+        assertTrue(CaseIntake.extract(List.of(correction, simultaneous), true, true).needsReview());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"先ほどお伝えした天板の厚さは間違いです。正しい厚さはまだ分かりません。",
+            "訂正します。まだ測っていません。", "訂正します。画像は35mmですが、実寸は未確認です。"})
+    void aWithdrawalWithoutAConfirmedValueBlocksTheOldDraft(String excerpt) {
+        var first = new CaseFeed.Mail("d1", "a", 1, "トレー取付。天板は40mmです。", "l", order);
+        var later = new CaseFeed.Mail("d2", "b", 1, excerpt, "l", order.plusMinutes(5));
+        var result = CaseIntake.extract(List.of(first, later), true, true);
+        assertNull(result.measurement());
+        assertTrue(result.needsReview());
+    }
+
+    @Test
+    void aLineBreakDoesNotEndTheAssertion() {
+        var denied = new CaseFeed.Mail("d", "a", 1, "天板は35mm\nではありません。", "l", order);
+        var result = CaseIntake.extract(List.of(denied), true, true);
+        assertNull(result.measurement());
+        assertTrue(result.needsReview());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"訂正します。天板は40ミリです。",
+            "訂正します。画像は35mmですが、私の机の厚さは40mmです。"})
+    void anExplicitCorrectionSupersedesThePreviousValue(String excerpt) {
+        var first = new CaseFeed.Mail("d1", "a", 1, "トレー取付。天板は35mmです。", "l", order);
+        var later = new CaseFeed.Mail("d2", "b", 1, excerpt, "l", order.plusMinutes(5));
+        var result = CaseIntake.extract(List.of(later, first), true, true);
+        assertEquals("40 mm", result.measurement());
+        assertFalse(result.needsReview());
     }
 
     @Test

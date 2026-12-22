@@ -377,6 +377,62 @@ class CaseDeskIT {
     }
 
     @Test
+    void lateOutcomeCannotEndALaterQuestionOrAnotherTicket() {
+        var firstMail = mail("1", "m", 1, "a", 40);
+        var follow = new Mail("2", "n", 1, "もう一度確認してください。", "a", at.plusHours(1));
+        when(feed.ticket(first)).thenReturn(ticket("A", "buyer", "a", firstMail, follow));
+        when(feed.ticket(second)).thenReturn(ticket("B", "buyer", "b", mail("3", "p", 1, "b", 40)));
+        desk.sync(feed, merchant, shop);
+        var earlier = new Evidence("A", "A/end1", at.plusMinutes(15));
+        when(feed.outcome(first)).thenReturn(earlier);
+        when(feed.outcome(second)).thenReturn(earlier);
+        assertThrows(CaseDesk.Conflict.class, () -> write(second, end(read(second))));
+        var request = end(read(first));
+        var recorded = write(first, request);
+        assertEquals("A/end1", recorded.history().getFirst().ref());
+        assertAll(
+                () -> assertFalse(recorded.item().ended(), "10:15 does not cover 11:00"),
+                () -> assertFalse(write(first, request).item().ended(), "idempotent replay"),
+                () -> assertFalse(desk.queue(feed, merchant, shop).items().stream().anyMatch(CaseDesk.Item::ended)));
+
+        when(feed.outcome(first)).thenReturn(new Evidence("A", "A/end2", at.plusMinutes(90)));
+        var closed = write(first, end(read(first)));
+        assertTrue(closed.item().ended());
+        assertEquals(2, closed.history().size());
+        assertEquals(closed, read(first));
+        assertEquals(List.of(first.objectId()), desk.queue(feed, merchant, shop).items().stream()
+                .filter(CaseDesk.Item::ended).map(CaseDesk.Item::id).toList());
+        assertFalse(read(second).item().ended());
+    }
+
+    @Test
+    void aFollowUpReopensTheTicketAndOnlyNewerEvidenceCanEndIt() {
+        var original = mail("1", "m", 1, "a", 40);
+        when(feed.ticket(first)).thenReturn(ticket("A", "buyer", "a", original));
+        when(feed.ticket(second)).thenReturn(ticket("B", "other", "b", mail("3", "p", 1, "b", 40)));
+        when(feed.outcome(first)).thenReturn(new Evidence("A", "A/end1", at.plusMinutes(15)));
+        desk.sync(feed, merchant, shop);
+        var request = end(read(first));
+        assertTrue(write(first, request).item().ended());
+        var earlier = new Mail("4", "q", 1, "補足です。", "a", at.plusMinutes(5));
+        when(feed.ticket(first)).thenReturn(ticket("A", "buyer", "a", original, earlier));
+        desk.sync(feed, merchant, shop);
+        assertTrue(read(first).item().ended(), "late delivery of a previously covered message");
+        var follow = new Mail("2", "n", 1, "追記です。", "a", at.plusHours(1));
+        when(feed.ticket(first)).thenReturn(ticket("A", "buyer", "a", original, earlier, follow));
+        desk.sync(feed, merchant, shop);
+        assertFalse(read(first).item().ended());
+        assertFalse(write(first, request).item().ended());
+        assertEquals(1, read(first).history().size());
+        when(feed.outcome(first)).thenReturn(new Evidence("A", "A/end2", at.plusMinutes(90)));
+        assertTrue(write(first, end(read(first))).item().ended());
+    }
+
+    private Command end(CaseDesk.Detail ticket) {
+        return new Command(UUID.randomUUID(), ticket.version(), ticket.assignment(), Kind.END, null, null);
+    }
+
+    @Test
     void sameBuyerCannotShareProofAndAnAdoptionIsNotASend() {
         when(feed.ticket(first)).thenReturn(ticket("A", "one", "a", mail("1", "m", 1, "a", 40)));
         when(feed.ticket(second)).thenReturn(ticket("B", "one", "b", mail("2", "n", 1, "b", 40)));
