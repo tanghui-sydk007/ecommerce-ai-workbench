@@ -1,6 +1,6 @@
 import { createApp, h, nextTick, shallowRef } from 'vue'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import type { Task } from '../desk/model'
+import { displayKey, type Task } from '../desk/model'
 import ContentDesk from './ContentDesk.vue'
 import { parseDraft, type Change, type Draft, type Run, type State } from './content'
 
@@ -88,6 +88,32 @@ async function switchTo(data: State) {
   selector.dispatchEvent(new Event('change'))
   await settle()
 }
+
+it('返回文案前按当前授权读取，不显示已撤权店铺的旧文案或交付详情', async () => {
+  const original = snapshot({ mapping: 'L-JP', draft: japanese, deliveries: [delivery] })
+  const directory = original.listings.map(listing => ({ listing, missing: 0, match: 0, mismatch: 0, pending: 0 }))
+  app.provide(displayKey, async <T>(_: Task, mapping: string) => ({
+    mapping, version: 0, coverage: mapping === 'L-JP' ? directory : directory.slice(0, 1),
+    items: [], duplicate: false, staff: {},
+  }) as T)
+  await mount(original)
+  click('页面与素材核验')
+  await settle()
+  find<HTMLButtonElement>('.shops button').click()
+  await settle()
+  expect(find<HTMLAnchorElement>('header a:last-of-type').href).toContain('mapping=L-US')
+  let resolve!: (value: State) => void
+  load.mockImplementationOnce(() => new Promise<State>(ok => { resolve = ok }))
+  click('返回文案与交付')
+  await nextTick()
+  expect(document.querySelector('.composition')).toBeNull()
+  expect(document.body.textContent).not.toContain(delivery.name)
+  resolve(snapshot({ listings: original.listings.slice(0, 1) }))
+  await settle()
+  expect(textarea('标题').value).toBe(english.title)
+  expect(document.body.textContent).not.toContain(delivery.name)
+  expect(document.querySelector('option[value="L-JP"]')).toBeNull()
+})
 
 it('首稿为空时先生成候选，明确采用和保存后才产生稿件版本', async () => {
   const blank = snapshot({ draftVersion: 0, version: 0, draft: null, report: null })

@@ -33,6 +33,7 @@ python3 -m http.server 3000 --bind 127.0.0.1 --directory prototype
 | --- | --- |
 | 已做 | 四个入口、健康检查、[服务端权限](#access)、[来源与修订](#revisions)、[待办交接和固定响应任务](#demo)、[资料导入与核对](./docs/商品与内容.md)。协作演示使用独立 PostgreSQL 和 Redis。[模块边界](./docs/技术架构与选型.md#modules)已加入构建检查。 |
 | 商品路径 | [按店铺审定与登记供货](./docs/商品与内容.md#review)，[英日稿件逐句核对、反查和交付](./docs/商品与内容.md#copies)，[员工试问](./docs/商品与内容.md#questions)。仅使用合成资料、本地固定句式与规则。 |
+| R1B · #14 | [页面与素材核验](#display)可按位置回读交付凭据、所见现状和改版结果。当前覆盖合成文件与人工证明，位置完成记录独立于问题结案。 |
 | 验收进度 | [R1A 本地软件验收](./docs/商品路径验收.md) 46 项全部通过，覆盖两商家、理线架和耗材、英日两站。已复查跨零点换批、同店混发、换人重启、撤权和文件回读。生产身份源、真实模型质量、渠道结果与商家效果未验证。 |
 | 下一步 | 进入 [R1B](./AI运营工作台-PRD.md#acceptance)。可按[分工与交接](#coordination)并行推进 [#14 区分提交回执和页面现状](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/14) 与 [#15 多次来信和客服交接](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/15)。两条路径都保留来源、版本和时间。 |
 | 后续核验 | R1B 复验 R1A。模型质量使用另外的留出样本。真实渠道和商家效果分别取证，数字人等扩展按阶段计划另行决定。 |
@@ -89,6 +90,46 @@ python -I -B -X utf8 validation/collaboration.py
 ```
 
 [专项脚本](./validation/collaboration.py)使用 `build` 生成的 JAR，自动创建临时数据库和两家商户，在两次 Java 进程间核对交接、草稿和待核费用。在该临时项目里撤权、停止 Redis，结束后回收容器和卷。每轮截图另存到 `.local/validation/collaboration-*/`。默认离线检查与 CI 无需安装浏览器。
+
+<a id="display"></a>
+
+### 页面与素材核验（#14）
+
+在[本机协作演示](#demo)用运营账号打开 US-103 → 多语言稿件 → 日本站 → 页面与素材核验。先按获准范围登记位置和应显示的片段。每个店铺分别列出相符、不符、待核和未提供。未登记的范围不计为已检查。这里只生成本地核验记录。
+
+1. 选择「改版与受理均须核实」，目标修订填 `V2`，应显示 `35 mm`，依据 `B1#2`，操作号 `change-1`，变更时间 `2026-12-12T10:00:00+09:00`。选「图片区域」，标识 `image-2`，填 `40,80,310,90`（原图左、上、宽、高，像素）。字幕用起止毫秒，结束点不含。页面字段和问答用稳定标识。
+2. 点「登记证据」。可将下面的合成回执保存为 UTF-8 JSON 后导入。每次核对一份、至多 16 KB。核对原件后保存，检查「渠道已接收」与「未核实」同时出现。
+3. 在同一位置分别录入有来源的人工观察。保留原始时区、来源事件号和修订。9 时的旧图只补历史，11 时能认出 V2 且完整看到 `35 mm` 才可完成。明确点击完成后，12 时再看到 `45 mm` 会重开该位置。重复收件保留首次记录。同一请求号只能重放原参数，回放后页面会重新读取当前结论。同刻矛盾或同一来源事件修订出现异文时待人复核。
+4. 只关心页面时选「只查现状」。即使缺少提交凭证，也可凭可复核的授权观察完成，提交结果仍未知。切换店铺或账号重新读取，检查授权与核验历史。每条历史保留原始操作、记录人和入库时间，结论按当前规则复算到该条。
+
+```json
+{
+  "kind": "ACCEPTED", "method": "FILE", "operation": "change-1",
+  "source": "合成日店受理记录", "event": "accept", "sourceRevision": "1", "reference": "合成归档/日店受理",
+  "mapping": "L-JP", "market": "JP", "locale": "ja-JP", "sku": "CABLE-01", "variant": "B",
+  "location": {"kind": "IMAGE", "slot": "image-2", "region": "40,80,310,90"},
+  "observedRevision": "V2", "observedAt": "2026-12-12T10:00:00+09:00", "receivedAt": "2026-12-12T10:01:00+09:00"
+}
+```
+
+页面观察文件将 `kind` 改为 `OBSERVATION`，另给唯一事件号、实际原件、观察与收件时间、`value` 和 `coverage`（`CLEAR`、`PARTIAL`、`UNREADABLE` 或 `FAILED`）。已有转写用 `method=TRANSCRIPT`，只比对文字。所见值与应显示片段按原文比较。原件位置仅作回查索引，应用不抓取链接，不运行图像识别或调用渠道。
+
+- 按时区换算后，观察时间不得晚于收件时间，两者均不得晚于本条记录的数据库入库时间。时间倒置或在未来的记录只留线索，重新读取或换版后也不参与判定。观察为 11 时、收件误填为 10 时，核对原件后可只更正收件时间再导入。
+- 复跑时请确保数据库时钟准确，样例使用 2026 年 12 月 12 日的日店记录。先导入两项时间均为 2099 年的 `35 mm`，应无法完成。再导入 2026 年的 `45 mm`，应显示不符。
+- 无识别依据时可省略 `observedRevision` 和 `operation`。判断同一来源、事件号和来源修订的原件时，这两项的缺省、`null` 和空串等价。完成后只把这两项改为空串再导入，版本和历史应不变。再把所见值改为 `45 mm`，应提示冲突并重开一次。每次导入使用新请求号。
+
+从仓库根目录运行下面的检查。最后两步为浏览器专项，需要 Docker、Python Playwright 与 Chromium。独立 `verify` 会清理临时目录，`build` 将供浏览器操作的成品保留在本机。已有同一版本的成品时也可用 `--jar` 指定文件。
+
+```sh
+python3 -I -B -X utf8 validation/check.py
+python3 -I -B -X utf8 tools/dev.py verify
+python3 -I -B -X utf8 tools/dev.py build
+python3 -I -B -X utf8 validation/display.py --load
+```
+
+[浏览器专项](./validation/display.py)可加 `--chromium` 指向已安装的浏览器。用 `--baseline --jar 路径` 对照 #31 的成品。截图仅存于 `.local/validation/display-*`。可选[读取负载](./validation/display_load.py)使用另一个临时商家，1,000 个位置各一份观察，预热 3 轮，连续 30 轮取第 29 个有序值，分别测浏览器定位和重新读取整页。200 个问题的联合负载与问题重开交由阶段验收。
+
+[服务规则](./backend/src/main/java/io/github/aiops/workbench/content/DisplayReview.java)按观察时刻选择同一位置的可信证据，收件时间用于解释迟到。[集成测试](./backend/src/test/java/io/github/aiops/workbench/DisplayDeskIT.java)将原题与补充对照分开。F12 未明示此前结案，F34 缺可识别修订的证据，见[原题前提](./docs/核心业务模型.md#review)。本地通过不能证明真实页面已改。
 
 <a id="access"></a>
 

@@ -1,3 +1,9 @@
+import type { InjectionKey } from 'vue'
+
+// Task-scoped transport only. The content feature owns the request and response models.
+export const displayKey: InjectionKey<<T>(task: Task, mapping: string, body?: object) => Promise<T | undefined>>
+  = Symbol('task.display')
+
 // Only synthetic examples. These choices never create an authenticated identity.
 export const people = {
   op: { name: '林夏', role: '运营主管' },
