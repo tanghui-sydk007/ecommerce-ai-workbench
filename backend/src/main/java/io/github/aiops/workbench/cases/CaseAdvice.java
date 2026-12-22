@@ -50,6 +50,7 @@ public class CaseAdvice {
             return new Finding("仅追问实物标签上的款式和批次", "型番とロット番号が分かるラベルの写真をいただけますか。",
                     List.of(), CaseStore.digest("label-request-v1", row.objectId(), row.lineRef()), null);
         }
+        if (intake.needsReview()) return pending(intake.missing());
         if (!access.visible(Workspace.PRODUCT, Field.SUMMARY, Action.READ).contains(ledger)
                 || !access.visible(Workspace.PRODUCT, Field.ORIGINAL, Action.READ).contains(ledger)
                 || catalog.visible(ledger).stream().noneMatch(l -> l.mapping().equals(label.mapping())

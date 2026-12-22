@@ -219,10 +219,19 @@ public class CaseDesk {
             case TRANSFER -> assignments.transfer(key, peer, change);
             default -> throw new IllegalArgumentException();
         };
-        var row = store.read(key);
-        String missing = row.conflict() ? "核对来源冲突" : row.lineRef() == null ? "核对订单行"
-                : row.edition() == null ? "补实物款式与批次标签" : row.ended() ? "沟通已结束" : "核对原工单结果";
-        store.handoff(key, revision, missing);
+        // Keep this snapshot on the assignment revision, even after subsequent source updates.
+        var row = store.readForHandoff(key);
+        store.handoff(key, revision, handoffStatus(key, row));
+    }
+
+    private String handoffStatus(ObjectKey key, CaseStore.Row row) {
+        if (row.conflict()) return "核对来源冲突";
+        if (row.lineRef() == null) return "核对订单行";
+        if (row.edition() == null) return "补实物款式与批次标签";
+        if (row.ended()) return "沟通已结束";
+        if (!modelAllowed(key)) return "转人工核对来信缺项";
+        var intake = CaseIntake.extract(store.mail(key), true, true);
+        return intake.missing().isEmpty() ? "核对原工单结果" : intake.missing();
     }
 
     private static Attachment checked(Attachment attachment, CaseStore.Row row) {

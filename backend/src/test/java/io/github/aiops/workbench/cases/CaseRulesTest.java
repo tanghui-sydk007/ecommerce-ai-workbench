@@ -72,6 +72,20 @@ class CaseRulesTest {
     }
 
     @Test
+    void distinguishNegatedThicknessFromTheActualMeasurement() {
+        for (var correction : List.of("天板は40mmではありません。実測は30mmです。",
+                "天板の厚さは４０ｍｍではなく、実測値は３ｃｍです。", "天板は40 mmじゃなくて、天板は30 mmです。")) {
+            var mail = new CaseFeed.Mail("d", "m", 1, "トレー取付。" + correction, "l", order);
+            assertEquals("30 mm", CaseIntake.extract(List.of(mail), true, true).measurement(), correction);
+        }
+        for (var unclear : List.of("天板は40mmではありません。", "天板は40mmじゃないです。",
+                "天板は40mmではなく、たぶん30mmです。", "天板は40mmか30mmです。", "天板は40mmですか？")) {
+            var mail = new CaseFeed.Mail("d", "m", 1, "トレー取付。" + unclear, "l", order);
+            assertNull(CaseIntake.extract(List.of(mail), true, true).measurement(), unclear);
+        }
+    }
+
+    @Test
     void publicRewriteCannotAppendPrivateAdviceOrPromises() {
         String core = "天板の厚さをご確認ください。";
         assertTrue(CaseRules.publishable("お問い合わせありがとうございます。" + core, core));

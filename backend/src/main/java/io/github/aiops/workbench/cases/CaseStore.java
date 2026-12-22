@@ -249,8 +249,16 @@ class CaseStore {
     }
 
     Row read(ObjectKey key) {
+        return read(key, false);
+    }
+
+    Row readForHandoff(ObjectKey key) {
+        return read(key, true);
+    }
+
+    private Row read(ObjectKey key, boolean lock) {
         access.require(key, Field.ORIGINAL, Action.READ);
-        return sql(key, ROWS + " where " + KEY).query(Row.class).optional()
+        return sql(key, ROWS + " where " + KEY + (lock ? " for update of c" : "")).query(Row.class).optional()
                 .orElseThrow(() -> new AccessDeniedException("Unavailable"));
     }
 

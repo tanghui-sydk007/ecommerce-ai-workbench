@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.UUID;
 import java.util.function.Consumer;
 
+import io.github.aiops.workbench.assignment.Assignments;
 import io.github.aiops.workbench.cases.CaseDesk;
 import io.github.aiops.workbench.cases.CaseDesk.Command;
 import io.github.aiops.workbench.cases.CaseDesk.Kind;
@@ -275,6 +276,31 @@ class CaseDeskIT {
         when(feed.ticket(second)).thenReturn(ticket("B", "same", "x", mail("3", "next", 1, "x", 40)));
         assertThrows(CaseDesk.Conflict.class, () -> desk.sync(feed, merchant, shop));
         assertEquals(counts, desk.queue(feed, merchant, shop).counts());
+    }
+
+    @Test
+    void handoffRetainsMissingMeasurementAfterAuthorizedSupplementAndReplay() {
+        var unknown = new Mail("1", "m", 1, "トレー取付。天板の厚さは不明です。", "a", at);
+        when(feed.ticket(first)).thenReturn(ticket("A", "buyer", "a", unknown));
+        when(feed.ticket(second)).thenReturn(ticket("B", "other", "b", mail("2", "n", 1, "b", 40)));
+        when(feed.label(first)).thenReturn(new Label("order-A", "a", "B", "L-JP", "LOT-1",
+                new Evidence("A", "実物", at)));
+        desk.sync(feed, merchant, shop);
+        var state = write(first, new Command(UUID.randomUUID(), 1, 1, Kind.LABEL, null, null));
+        assertEquals("B", state.item().edition());
+        assertEquals("核对桌板厚度及单位", state.intake().missing());
+        var release = new Assignments.Change(UUID.randomUUID(), 1, Assignments.Reason.MISSING_PROOF);
+        desk.assign(first, null, Assignments.Operation.RELEASE, release);
+        when(feed.ticket(first)).thenReturn(ticket("A", "buyer", "a", mail("3", "m", 2, "a", 30)));
+        desk.sync(feed, merchant, shop);
+        desk.assign(first, null, Assignments.Operation.RELEASE, release);
+        desk.assign(first, null, Assignments.Operation.CLAIM,
+                new Assignments.Change(UUID.randomUUID(), 2, Assignments.Reason.REASSIGNED));
+        var after = read(first);
+        assertEquals("30 mm", after.intake().measurement());
+        assertEquals("核对桌板厚度及单位", after.missingAtHandoff().get(2L));
+        assertEquals("核对原工单结果", after.missingAtHandoff().get(3L));
+        assertEquals(3, after.handoffs().size());
     }
 
     @Test

@@ -49,10 +49,15 @@ def main():
                 baseline(port, users["EASTCS"])
                 return
             check(port, users, project, settings, args.chromium)
-        with smoke.running(jar, toolchain.java(env), runtime) as port:
-            restart(port, users)
-            if args.load:
-                measure(port, users["EASTOP"], project, settings["SPRING_FLYWAY_PLACEHOLDERS_EAST"])
+        tenant = settings["SPRING_FLYWAY_PLACEHOLDERS_EAST"]
+        with sync_playwright() as pw, pw.chromium.launch(executable_path=args.chromium, headless=True) as browser:
+            with smoke.running(jar, toolchain.java(env), runtime) as port:
+                restart(port, users)
+                transfer = measurements(browser, port, users, project, tenant)
+            with smoke.running(jar, toolchain.java(env), runtime) as port:
+                follow_up(browser, port, users["EASTCS"], transfer)
+                if args.load:
+                    measure(port, users["EASTOP"], project, tenant)
 
 
 J1, J2 = str(UUID(int=0x101)), str(UUID(int=0x102))
@@ -341,6 +346,70 @@ def restart(port, users):
     assert details[0]["item"]["mine"] and details[0]["assignment"] in (5, 6)
     assert details[0]["item"]["due"] != details[0]["originalDue"]
     print("重启后两单结果与独立发送状态、期限、经办人回读一致。", flush=True)
+
+
+def measurements(browser, port, users, project, tenant):
+    op, cs = users["EASTOP"], users["EASTCS"]
+
+    def revision(number, excerpt):
+        # The demo feed is read-only. Append a synthetic source revision in the disposable DB.
+        provision(project, tenant, OP, f"""
+            INSERT INTO case_message(merchant_id,store_id,object_id,source,external_message,source_rev,
+                                     excerpt,line_ref,digest,received_at)
+                SELECT merchant_id,store_id,object_id,source,external_message,{number},'{excerpt}',line_ref,
+                       'synthetic-{number}',now()
+                FROM case_message WHERE store_id='{SHOP}' AND object_id='{J1}'
+                    AND external_message='C1' AND source_rev=1;
+            UPDATE case_contact SET revision=revision+1 WHERE store_id='{SHOP}' AND object_id='{J1}';
+        """)
+        return query(port, op, J1)
+
+    original = query(port, op, J1)["advice"]
+    assert "40 mm" in original["publicText"] and "範囲外" in original["publicText"]
+    corrected = revision(2, "トレー取付の件です。天板は40mmではありません。実測は30mmです。")
+    text = corrected["advice"]["publicText"]
+    assert corrected["intake"]["measurement"] == "30 mm" and "30 mm" in text and "範囲外" not in text
+    for basis, status in [(original["basis"], 409), (corrected["advice"]["basis"], 400)]:
+        query(port, op, J1, change(corrected["version"], corrected["assignment"], "ADOPT",
+                                   draft=original["publicText"], basis=basis), status)
+    page = login(browser, port, op)
+    open_inbox(page)
+    open_row(page, "JP-J1")
+    expect(page.locator(".case-reply textarea")).to_have_value(text)
+    click(page, "采纳拟答")
+    assert query(port, op, J1)["history"][-1]["draft"] == text
+    unclear = revision(3, "トレー取付。天板は40mmではありません。")
+    assert unclear["advice"]["publicText"] is None and unclear["intake"]["measurement"] is None
+    query(port, op, J1, change(unclear["version"], unclear["assignment"], "ADOPT",
+                               draft=original["publicText"], basis=original["basis"]), 409)
+    button(page, "刷新").click()
+    expect(page.locator(".case-next")).to_contain_text("转人工")
+    expect(button(page, "采纳拟答")).to_have_count(0)
+    print("实测 40 mm 超限，更正为 30 mm 后仅采纳新稿。旧稿被拒，仅否定时转人工。", flush=True)
+
+    grant(project, tenant, CS, J1)
+    missing = revision(4, "トレー取付の件です。天板の厚さは不明です。")
+    assert missing["label"]["edition"] == "B" and missing["intake"]["missing"] == "核对桌板厚度及单位"
+    button(page, "刷新").click()
+    expect(page.locator(".case-next")).to_contain_text("核对桌板厚度及单位")
+    click(page, "转交获权同事")
+    taken = query(port, cs, J1)
+    transfer = str(taken["assignment"])
+    assert taken["item"]["mine"] and taken["missingAtHandoff"][transfer] == missing["intake"]["missing"]
+    revision(5, "トレー取付の件です。天板は30mmです。")
+    return transfer
+
+
+def follow_up(browser, port, cs, transfer):
+    current = query(port, cs, J1)
+    assert current["intake"]["measurement"] == "30 mm" and not current["intake"]["missing"]
+    assert current["missingAtHandoff"][transfer] == "核对桌板厚度及单位"
+    page = login(browser, port, cs)
+    open_inbox(page)
+    open_row(page, "JP-J1")
+    expect(page.locator(".case-detail")).to_contain_text("桌板 30 mm")
+    expect(page.locator(".case-detail")).to_contain_text("当时进度 核对桌板厚度及单位")
+    print("已核 B 款、厚度未知时转交，补证重启后当前为 30 mm，历史仍保留厚度及单位缺项。", flush=True)
 
 
 def measure(port, op, project, tenant):
