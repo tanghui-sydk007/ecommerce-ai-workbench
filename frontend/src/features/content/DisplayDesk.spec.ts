@@ -49,6 +49,7 @@ it('separates receipt, display and history and does not enable close on a receip
   expect(document.querySelector('[data-testid=receipt]')?.textContent).toBe('渠道已接收')
   expect(document.querySelector('[data-testid=display]')?.textContent).toBe('未核实')
   expect(document.querySelector('details')?.textContent).toContain('林夏')
+  expect(document.querySelector('details')?.textContent).toContain('按当前规则复算至此')
   expect(button('完成位置核验')?.disabled).toBe(true)
   button('登记证据')!.click()
   await settle()

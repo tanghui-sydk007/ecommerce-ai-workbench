@@ -150,7 +150,7 @@ onUnmounted(() => { ++turn })
               <p>观察 {{ step.evidence.observedAt || '未提供' }}<br>收件 {{ step.evidence.receivedAt }}</p>
             </template>
             <p>记录人 {{ state.staff[step.actor] || '授权人员' }} · 入库 {{ step.recordedAt }}</p>
-            <p>当时结论 · {{ deliveries[step.after.delivery] }} · 展示{{ statuses[step.after.display] }}
+            <p>按当前规则复算至此 · {{ deliveries[step.after.delivery] }} · 展示{{ statuses[step.after.display] }}
               · 重开 {{ step.after.reopened }} 次</p>
           </details>
         </section>

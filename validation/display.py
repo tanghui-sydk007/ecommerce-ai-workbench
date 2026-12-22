@@ -144,6 +144,7 @@ def time_and_replay(page, port, peer, goal, current):
     expect(page.get_by_test_id("display")).to_have_text("未核实")
     expect(button(page, "完成位置核验")).to_be_disabled()
     expect(page.locator(".timeline")).to_contain_text("晚于入库")
+    expect(page.locator(".timeline details").first).to_contain_text("按当前规则复算至此")
     assert demo.request(port, peer, READ) == clue
     wrong = record(page, sample | dict(event="actual", value="45 mm"))
     expect(page.get_by_test_id("display")).to_have_text("不符")
