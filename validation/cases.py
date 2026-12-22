@@ -384,6 +384,9 @@ def measurements(browser, port, users, project, tenant):
     expect(page.locator(".case-status")).to_contain_text("沟通中")
     expect(page.locator(".case-next")).to_contain_text("转人工")
     expect(button(page, "采纳拟答")).to_have_count(0)
+    retracted = revision("私の机の厚さは40mmです。\n追記：先ほどお伝えした天板の厚さは間違いです。正しい厚さはまだ分かりません。", "C3")
+    assert retracted["intake"]["measurement"] is None and not retracted["advice"]["publicText"]
+    reject_old(retracted, original)
     follow = revision("前の40mmというのは間違いでした。実測は30mmです。", "C3")
     assert follow["advice"]["publicText"] is None and "转人工" in follow["advice"]["next"]
     reject_old(follow, original)
@@ -405,7 +408,8 @@ def measurements(browser, port, users, project, tenant):
         assert outside["intake"]["measurement"] == "40 mm" and "範囲外" in outside["advice"]["publicText"]
         reject_old(outside, inside)
     button(page, "刷新").click()
-    expect(page.locator(".case-reply textarea")).to_have_value(outside["advice"]["publicText"])
+    # The original, approved 40 mm draft in initial() includes the operator's greeting.
+    expect(page.locator(".case-reply textarea")).to_have_value("ご連絡ありがとうございます。" + outside["advice"]["publicText"])
     revision("もう一度ご確認ください。", "C3")
     wrapped = revision("トレー取付。天板は35mm\nではありません。")
     assert not wrapped["advice"]["publicText"] and wrapped["intake"]["needsReview"]

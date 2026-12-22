@@ -150,6 +150,8 @@ class CaseRulesTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"先ほどお伝えした天板の厚さは間違いです。正しい厚さはまだ分かりません。",
+            "訂正します。天板は35mmです。今お伝えした厚さも間違いです。正しい厚さはまだ分かりません。",
+            "私の机の厚さは40mmです。\n追記：先ほどお伝えした天板の厚さは間違いです。正しい厚さはまだ分かりません。",
             "訂正します。まだ測っていません。", "訂正します。画像は35mmですが、実寸は未確認です。"})
     void aWithdrawalWithoutAConfirmedValueBlocksTheOldDraft(String excerpt) {
         var first = new CaseFeed.Mail("d1", "a", 1, "トレー取付。天板は40mmです。", "l", order);
@@ -157,6 +159,19 @@ class CaseRulesTest {
         var result = CaseIntake.extract(List.of(first, later), true, true);
         assertNull(result.measurement());
         assertTrue(result.needsReview());
+    }
+
+    @Test
+    void aNewMeasurementCanResolveAnEarlierWithdrawal() {
+        var first = new CaseFeed.Mail("d1", "a", 1, "天板は40mmです。", "l", order);
+        var withdrawn = new CaseFeed.Mail("d2", "b", 1, "天板の厚さは間違いです。", "l", order.plusMinutes(5));
+        var fresh = new CaseFeed.Mail("d3", "c", 1, "天板は32mmです。", "l", order.plusMinutes(10));
+        var result = CaseIntake.extract(List.of(first, withdrawn, fresh), true, true);
+        assertEquals("32 mm", result.measurement());
+        assertFalse(result.needsReview());
+        var denied = new CaseFeed.Mail("d4", "d", 1, "天板は40mmではありません。", "l", order.plusMinutes(5));
+        var corrected = new CaseFeed.Mail("d5", "e", 1, "天板は40mmではなく、32mmです。", "l", order.plusMinutes(10));
+        assertEquals("32 mm", CaseIntake.extract(List.of(first, denied, corrected), true, true).measurement());
     }
 
     @Test

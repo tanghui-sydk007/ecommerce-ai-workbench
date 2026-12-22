@@ -58,17 +58,20 @@ public final class CaseIntake {
         }
         var active = new HashSet<String>();
         boolean uncertain = false;
+        boolean hadWithdrawal = false;
         for (var report : reports.values()) {
-            if (report.replaces) {
+            if (report.replaces || report.withdrawn) {
                 active.clear();
                 uncertain = false;
             }
             active.removeAll(report.denied);
             active.addAll(report.stated);
-            uncertain |= report.uncertain || !Collections.disjoint(report.stated, report.denied);
+            hadWithdrawal |= report.withdrawn;
+            uncertain |= report.uncertain || !Collections.disjoint(report.stated, report.denied)
+                    || report.withdrawn && !report.stated.isEmpty();
         }
-        String value = linked && !uncertain && active.size() == 1 ? active.iterator().next() : null;
-        boolean review = linked && (uncertain || active.size() > 1);
+        boolean review = linked && (uncertain || active.size() > 1 || hadWithdrawal && active.isEmpty());
+        String value = linked && !review && active.size() == 1 ? active.iterator().next() : null;
         return new Result(VERSION, ja ? "ja-JP" : "待核", intent, product, value,
                 !linked ? "核对订单行" : !confirmed ? "补实物款式与批次标签" :
                         review ? "转人工核对桌板厚度及单位" : value == null ? "核对桌板厚度及单位" : "", review);
@@ -78,20 +81,25 @@ public final class CaseIntake {
         private final Set<String> stated = new HashSet<>();
         private final Set<String> denied = new HashSet<>();
         private boolean replaces;
+        private boolean withdrawn;
         private boolean uncertain;
 
         private void add(String source) {
             var excerpt = Normalizer.normalize(source, Normalizer.Form.NFKC).replaceAll("\\h+", "")
                     .replace("ミリメートル", "mm").replace("ミリ", "mm")
                     .replace("センチメートル", "cm").replace("センチ", "cm");
-            boolean replacement = REPLACEMENT.matcher(excerpt).find();
-            boolean withdrawal = WITHDRAWAL.matcher(excerpt).find();
-            boolean measured = false;
+            var assertions = new HashSet<String>();
+            boolean withdrawal = false;
             boolean afterDenial = false;
             // A soft line wrap or comma can precede a negation. Split only at a sentence
             // boundary or an explicit negative/contrast followed by a comma.
             for (String part : excerpt.split("[。!]+|(?<=なく)[、,]|(?<=なくて)[、,]|(?<=ですが)[、,]")) {
                 String clause = part.strip();
+                // A postscript can retract an assertion earlier in this very message.
+                if (WITHDRAWAL.matcher(clause).find()) {
+                    assertions.clear();
+                    withdrawal = true;
+                }
                 var negative = DENIED.matcher(clause);
                 if (negative.matches()) {
                     denied.add(millimeters(negative));
@@ -102,19 +110,18 @@ public final class CaseIntake {
                 var match = STATED.matcher(clause);
                 var correction = CORRECTION.matcher(clause);
                 if (match.matches()) {
-                    stated.add(millimeters(match));
-                    measured = true;
+                    assertions.add(millimeters(match));
                 } else if (afterDenial && correction.matches()) {
-                    stated.add(millimeters(correction));
-                    measured = true;
+                    assertions.add(millimeters(correction));
                 } else if (LENGTH_MENTION.matcher(clause).find() && !referenceOnly(clause)) {
                     // Includes corrections in a follow-up which omits the word "board".
                     uncertain = true;
                 }
                 afterDenial = false;
             }
-            replaces |= replacement && measured;
-            uncertain |= withdrawal && !measured;
+            stated.addAll(assertions);
+            replaces |= REPLACEMENT.matcher(excerpt).find() && !assertions.isEmpty();
+            withdrawn |= withdrawal && assertions.isEmpty();
         }
     }
 
