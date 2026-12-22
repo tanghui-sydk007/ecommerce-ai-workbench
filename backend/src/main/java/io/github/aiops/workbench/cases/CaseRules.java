@@ -1,5 +1,6 @@
 package io.github.aiops.workbench.cases;
 
+import java.time.Instant;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -7,6 +8,12 @@ import java.util.regex.Pattern;
 
 public final class CaseRules {
     private CaseRules() {}
+
+    static boolean observed(CaseFeed.Evidence proof, String ticket, Instant now) {
+        return proof != null && ticket.equals(proof.ticket()) && proof.observed() != null
+                && !proof.observed().toInstant().isAfter(now)
+                && proof.reference() != null && !proof.reference().isBlank();
+    }
 
     record Scope(String source, String order, String buyer, String edition, int messages) {}
     public record Counts(int messages, int orders, int verifiedB, int pending, int unlinked,

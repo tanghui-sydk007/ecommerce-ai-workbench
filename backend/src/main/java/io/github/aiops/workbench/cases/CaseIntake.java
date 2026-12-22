@@ -16,7 +16,8 @@ import io.github.aiops.workbench.cases.CaseFeed.Mail;
 
 /** Deterministic local extraction. Only the latest revision of an excerpt is an input. */
 public final class CaseIntake {
-    static final String VERSION = "local-intake-ja-v5";
+    static final String VERSION = "local-intake-ja-v6";
+    static final String MANUAL = "未识别语言或意图，转人工核对";
     private static final String BOARD = "(?:(?:うち|自宅|私|机|デスク)の|この)?"
             + "(?:天板(?:の厚(?:み|さ))?|(?:机|デスク)の厚(?:み|さ))(?:は|が|:)?";
     private static final String LENGTH = "([0-9]{1,3}(?:\\.[0-9]+)?)(mm|cm)";
@@ -40,6 +41,17 @@ public final class CaseIntake {
     private static final Pattern CORRECTION_NOTICE = Pattern.compile("(?:訂正|修正)(?:です|します|いたします)?");
     private static final String MEASURE = "(?:厚さ|厚み|寸法|数値|数字|実測|実寸|測定|計測)";
     private static final String DESK = "(?:机|デスク|天板)";
+    private static final String IMAGE = "(?:商品|説明|掲載)?(?:画像|写真|図面|図)";
+    private static final Pattern IMAGE_MENTION = Pattern.compile(IMAGE);
+    // "The 40 mm I mentioned was from the picture" withdraws a report. "The picture
+    // shows 40 mm" on its own is just a comparison, even when the numbers coincide.
+    private static final Pattern IMAGE_SOURCE = Pattern.compile(
+            "(?:(?<![0-9.])" + LENGTH + "|(?:その|この|" + PREVIOUS + "の?)?" + MEASURE + ")"
+            + "(?:というの)?(?:は|が|って)" + IMAGE + "(?:の|に|から|で|を)", Pattern.CASE_INSENSITIVE);
+    private static final Pattern NOT_YET_MEASURED = Pattern.compile(
+            "(?:^|(?:" + DESK + "|" + MEASURE + ")[^。!?]*)(?:これから|今から|後で|あとで|後ほど|後日|明日)"
+            + "(?:改めて)?(?:測り|測る|測定|実測|計測)"
+            + "|(?:" + DESK + "|" + MEASURE + ")[^。!?]*(?:測る|(?:測定|計測|実測)する)(?:予定|つもり)");
     private static final Pattern OTHER_DESK = Pattern.compile(
             "(?:" + MEASURE + "|" + PREVIOUS + ")[^。!]*(?:別|隣|他|違う|別な)の?" + DESK + "(?:の|です|でした)");
     private static final Pattern WITHDRAWAL = Pattern.compile(
@@ -49,11 +61,6 @@ public final class CaseIntake {
             + "[^。!]*(?:不明|未確認|(?:分|わ)か(?:らな|りません))"
             + "|(?:" + MEASURE + "|" + DESK + ")[^。!]*(?:未(?:計測|測定|実測)"
             + "|(?:測[っれ]|(?:測定|計測|実測)し)て(?:いな|いません|ません))");
-    private static final Pattern INSTALL = Pattern.compile("取(?:り)?付");
-    private static final Pattern CHANGED_TOPIC = Pattern.compile(
-            "取(?:り)?付[^。!]*(?:解決し(?:た|ました)|解決済|完了し(?:た|ました)|不要にな)"
-            + "|(?:今は|今回は|次は|代わりに|別件で)[^。!]*(?:返品|返金|交換|キャンセル)"
-            + "|(?:返品|返金|交換|キャンセル)[^。!]*(?:だけ|申請方法|手続き|したい)");
     private static final Pattern UNITLESS = Pattern.compile(
             "(?:" + BOARD + "|(?:厚さ|厚み|実測値?|寸法)(?:は|が|:)?)"
                     + "(?:約|およそ)?[0-9]+(?:[.][0-9]+)?(?![0-9.]|mm|cm)", Pattern.CASE_INSENSITIVE);
@@ -109,13 +116,17 @@ public final class CaseIntake {
                     || (report.withdrawn || report.unknown) && !report.stated.isEmpty();
         }
         if (changedTopic) return new Result(VERSION, ja ? "ja-JP" : "待核", "意图待核", product, null,
-                "诉求已变，转人工核对当前问题", true);
+                "转人工核对当前诉求，暂停原安装答复", true);
         String intent = install ? "安装适配" : "意图待核";
         boolean review = linked && (uncertain || active.size() > 1 || hadWithdrawal && active.isEmpty());
         String value = linked && !review && active.size() == 1 ? active.iterator().next() : null;
-        return new Result(VERSION, ja ? "ja-JP" : "待核", intent, product, value,
-                !linked ? "核对订单行" : !confirmed ? "补实物款式与批次标签" :
-                        review ? "转人工核对桌板厚度及单位" : value == null ? "核对桌板厚度及单位" : "", review);
+        String missing;
+        if (!linked) missing = "核对订单行";
+        else if (!ja || !install) missing = MANUAL;
+        else if (!confirmed) missing = "补实物款式与批次标签";
+        else if (review) missing = "转人工核对桌板厚度及单位";
+        else missing = value == null ? "核对桌板厚度及单位" : "";
+        return new Result(VERSION, ja ? "ja-JP" : "待核", intent, product, value, missing, review);
     }
 
     private static final class Measurements {
@@ -132,8 +143,9 @@ public final class CaseIntake {
             var excerpt = Normalizer.normalize(source, Normalizer.Form.NFKC).replaceAll("\\h+", "")
                     .replace("ミリメートル", "mm").replace("ミリ", "mm")
                     .replace("センチメートル", "cm").replace("センチ", "cm");
-            install |= INSTALL.matcher(excerpt).find();
-            changedTopic |= CHANGED_TOPIC.matcher(excerpt).find();
+            var topic = CaseTopic.of(excerpt);
+            install |= topic == CaseTopic.INSTALLATION;
+            changedTopic |= topic == CaseTopic.REVIEW;
             var assertions = new HashSet<String>();
             boolean withdrawal = false, correctionNotice = false, missing = false;
             boolean afterDenial = false;
@@ -142,12 +154,19 @@ public final class CaseIntake {
             for (String part : excerpt.split("[。!]+|(?<=なく)[、,]|(?<=なくて)[、,]|(?<=ですが)[、,]")) {
                 String clause = part.strip();
                 var negative = DENIED.matcher(clause);
-                if (negative.matches()) {
-                    // Retract only this number, never unrelated measurements on the same line.
+                var fromImage = IMAGE_SOURCE.matcher(clause);
+                var retracted = negative.matches() ? negative : fromImage.find() ? fromImage : null;
+                if (retracted != null) {
+                    // Withdraw a specific reading when given. Only a general retraction clears all reports.
                     correctionNotice = false;
-                    var value = millimeters(negative);
-                    denied.add(value);
-                    assertions.remove(value);
+                    if (retracted.group(1) == null) {
+                        assertions.clear();
+                        withdrawal = true;
+                    } else {
+                        var value = millimeters(retracted);
+                        denied.add(value);
+                        assertions.remove(value);
+                    }
                     afterDenial = true;
                     continue;
                 }
@@ -158,7 +177,8 @@ public final class CaseIntake {
                     assertions.clear();
                     withdrawal = true;
                 }
-                if (UNKNOWN.matcher(clause).find() || UNITLESS.matcher(clause).find()) {
+                if (UNKNOWN.matcher(clause).find() || UNITLESS.matcher(clause).find()
+                        || NOT_YET_MEASURED.matcher(clause).find()) {
                     assertions.clear();
                     missing = true;
                 }
@@ -174,7 +194,7 @@ public final class CaseIntake {
                     assertions.add(millimeters(match));
                 } else if ((withdrawal || correctionNotice) && replacement.matches()) {
                     assertions.add(millimeters(replacement));
-                } else if (afterDenial && correction.matches()) {
+                } else if ((afterDenial || correctionNotice && clause.startsWith("実測")) && correction.matches()) {
                     assertions.add(millimeters(correction));
                 } else if (LENGTH_MENTION.matcher(clause).find() && !referenceOnly(clause)) {
                     // Includes corrections in a follow-up which omits the word "board".
@@ -191,7 +211,7 @@ public final class CaseIntake {
 
     private static boolean referenceOnly(String clause) {
         return !clause.contains("天板") && !clause.contains("実測") && !clause.contains("厚")
-                && (clause.contains("画像") || clause.contains("上限") || clause.contains("まで"));
+                && (IMAGE_MENTION.matcher(clause).find() || clause.contains("上限") || clause.contains("まで"));
     }
 
     private CaseIntake() {}

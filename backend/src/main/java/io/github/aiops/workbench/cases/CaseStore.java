@@ -3,6 +3,7 @@ package io.github.aiops.workbench.cases;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.Clock;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.HashMap;
@@ -41,11 +42,14 @@ class CaseStore {
     private final AccessControl access;
     private final Assignments assignments;
     private final TransactionTemplate nested;
+    private final Clock clock;
 
-    CaseStore(JdbcClient jdbc, AccessControl access, Assignments assignments, PlatformTransactionManager transactions) {
+    CaseStore(JdbcClient jdbc, AccessControl access, Assignments assignments, PlatformTransactionManager transactions,
+              Clock clock) {
         this.jdbc = jdbc;
         this.access = access;
         this.assignments = assignments;
+        this.clock = clock;
         this.nested = new TransactionTemplate(transactions);
         this.nested.setPropagationBehavior(TransactionDefinition.PROPAGATION_NESTED);
     }
@@ -67,12 +71,11 @@ class CaseStore {
         }
     }
 
-    static boolean matches(Ticket ticket, Label label) {
-        return label != null && label.proof() != null && ticket.line() != null && ticket.order() != null
-                && ticket.ticket().equals(label.proof().ticket()) && ticket.order().equals(label.order())
+    boolean matches(Ticket ticket, Label label) {
+        return label != null && CaseRules.observed(label.proof(), ticket.ticket(), clock.instant())
+                && ticket.line() != null && ticket.order() != null && ticket.order().equals(label.order())
                 && ticket.line().equals(label.line()) && label.edition() != null && !label.edition().isBlank()
-                && label.lot() != null && !label.lot().isBlank() && label.mapping() != null && !label.mapping().isBlank()
-                && label.proof().reference() != null && !label.proof().reference().isBlank() && label.proof().observed() != null;
+                && label.lot() != null && !label.lot().isBlank() && label.mapping() != null && !label.mapping().isBlank();
     }
 
     private String scoped(ObjectKey key, String source, String value) {
@@ -109,7 +112,11 @@ class CaseStore {
 
     private void ingestTicket(ObjectKey key, Ticket ticket) {
         var actor = access.require(key, Field.ORIGINAL, Action.EDIT).subjectId();
-        assignments.initialize(key, ticket.assignee(), ticket.initial().due().toInstant(), true);
+        // The deadline may be in the future. Its source evidence must already exist on this ticket.
+        var initial = ticket.initial();
+        if (initial == null || initial.due() == null
+                || !CaseRules.observed(initial.proof(), ticket.ticket(), clock.instant())) throw new CaseDesk.Conflict();
+        assignments.initialize(key, ticket.assignee(), initial.due().toInstant(), true);
         var source = ticket.source();
         var ticketKey = scoped(key, source, ticket.ticket());
         var label = matches(ticket, ticket.initialLabel()) ? ticket.initialLabel() : null;
@@ -129,13 +136,13 @@ class CaseStore {
                         :edition,:mapping,:lot,:label,:labelAt)
                     """).param("ticket", ticket.ticket()).param("order", ticket.order()).param("line", ticket.line())
                     .param("ordered", ticket.ordered()).param("applied", ticket.applied())
-                    .param("market", ticket.market()).param("observed", ticket.initial().proof().observed())
+                    .param("market", ticket.market()).param("observed", initial.proof().observed())
                     .param("edition", label == null ? null : label.edition())
                     .param("mapping", label == null ? null : label.mapping()).param("lot", label == null ? null : label.lot())
                     .param("label", label == null ? null : label.proof().reference())
                     .param("labelAt", label == null ? null : label.proof().observed())
-                    .param("zone", ticket.zone().getId()).param("due", ticket.initial().due())
-                    .param("ref", ticket.initial().proof().reference()).update();
+                    .param("zone", ticket.zone().getId()).param("due", initial.due())
+                    .param("ref", initial.proof().reference()).update();
         }
         record Identity(String ticketKey, String buyerKey) {}
         var active = sql(key, "select ticket_key,buyer_key from case_contact where " + KEY + " for update")

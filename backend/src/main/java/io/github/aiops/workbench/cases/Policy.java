@@ -13,7 +13,9 @@ public final class Policy {
 
     public static Rule select(String market, List<Rule> versions, OffsetDateTime ordered, OffsetDateTime applied) {
         var candidates = versions.stream().filter(rule -> market.equals(rule.market())).toList();
-        if (candidates.isEmpty() || candidates.stream().map(Rule::event).distinct().count() != 1) return null;
+        // A missing lower bound could overlap any other revision of this provision.
+        if (candidates.isEmpty() || candidates.stream().anyMatch(rule -> rule.event() == null || rule.from() == null)
+                || candidates.stream().map(Rule::event).distinct().count() != 1) return null;
         var at = switch (candidates.getFirst().event()) {
             case ORDER -> ordered;
             case APPLICATION -> applied;

@@ -71,7 +71,8 @@ class CaseController {
     @PostMapping("/{id}/assign/{operation}")
     Inbox assign(@AuthenticationPrincipal Identity user, @PathVariable UUID id,
                  @PathVariable Assignments.Operation operation, @RequestBody Assignments.Change change) {
-        desk.assign(feed, key(user, id), DemoAccounts.colleague(user), operation, change);
+        desk.assign(feed, key(user, id), accounts.merchant(user).materials(), DemoAccounts.colleague(user),
+                operation, change);
         return list(user);
     }
 

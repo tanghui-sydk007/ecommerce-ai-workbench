@@ -19,6 +19,69 @@ class CaseRulesTest {
     private final OffsetDateTime boundary = OffsetDateTime.parse("2026-12-10T00:00:00+09:00");
 
     @Test
+    void anIncompleteEventOrIntervalCannotSelectAPolicy() {
+        var valid = new Rule("JP", "v1", Event.ORDER, order, boundary, "手册");
+        var missing = new Rule("JP", "v2", Event.ORDER, null, null, "手册");
+        assertNull(Policy.select("JP", List.of(missing), order, application));
+        assertNull(Policy.select("JP", List.of(valid, missing), order, application));
+        assertNull(Policy.select("JP", List.of(new Rule("JP", "v1", null, order, null, "手册")), order, application));
+        assertNull(Policy.select("JP", List.of(valid), null, application));
+        assertEquals(valid, Policy.select("JP", List.of(valid), order, null));
+        assertNull(Policy.select("JP", List.of(valid), boundary, application));
+    }
+
+    private CaseIntake.Result followUp(String question) {
+        var first = new CaseFeed.Mail("1", "a", 1, "トレー取り付け。天板は40mmです。", "a", order);
+        var next = new CaseFeed.Mail("2", "b", 1, question, "a", order.plusHours(1));
+        return CaseIntake.extract(List.of(next, first), true, true);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"先ほどの40mmは画像の数値です。自分の天板はこれから測ります。",
+            "その数字は写真の寸法です。", "先程の4cmは商品画像に書いてある値です。",
+            "自宅の机の厚みは後で測ります。", "実際の天板はこれから測定します。"})
+    void anImageValueOrPendingMeasurementIsNotAMeasuredBoard(String question) {
+        var result = followUp(question);
+        assertEquals("安装适配", result.intent());
+        assertNull(result.measurement());
+        assertTrue(result.needsReview());
+    }
+
+    @Test
+    void imageComparisonsAndAnActualCorrectionRemainUsable() {
+        for (var text : List.of("画像は35mmまでです。", "画像には40mmと書いてあります。",
+                "写真には35mmと書いてあります。", "もう一度ご確認ください。")) {
+            assertEquals("40 mm", followUp(text).measurement(), text);
+        }
+        assertEquals("32 mm", followUp("先ほどの40mmは画像の数値です。実測は32mmです。").measurement());
+        assertEquals("32 mm", followUp("訂正します。実測値は3.2cmです。").measurement());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"取り付けできました。返品を希望します。", "取り付けできました。返品したいです。",
+            "返品をお願いします。", "返金を希望しています。", "返品か取り付けか迷っています。",
+            "返品はしません。交換を希望します。", "取り付けができました。"})
+    void aSupersedingOrAmbiguousRequestNeedsConfirmation(String text) {
+        var result = followUp(text);
+        assertNotEquals("安装适配", result.intent());
+        assertTrue(result.needsReview());
+        assertNull(result.measurement());
+        assertFalse(result.missing().contains("标签"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"返品したいわけではありません。取り付けの質問です。",
+            "返品を希望していません。取付について教えてください。", "返品ではなく、取り付けの件です。",
+            "返品したいわけではありませんが、取り付けの質問です。", "返品するつもりはありません。取り付けに困っています。",
+            "取り付けはまだできません。", "普通に取り付けできますか？"})
+    void negatedRequestsOrInstallationFollowUpsRetainTheQuestion(String text) {
+        var result = followUp(text);
+        assertEquals("安装适配", result.intent());
+        assertEquals("40 mm", result.measurement());
+        assertFalse(result.needsReview());
+    }
+
+    @Test
     void aRuleMustCarryASubstantiveBasisEvenWhenVersionAndApplicationMatch() {
         var valid = new Rule("JP", "v3", Event.APPLICATION, boundary, null, "申请手册第三版");
         assertEquals(valid, Policy.select("JP", List.of(valid), order, application));
@@ -216,7 +279,7 @@ class CaseRulesTest {
         assertTrue(CaseIntake.extract(List.of(first, second), true, true).needsReview());
         assertEquals("32 mm", CaseIntake.extract(List.of(denial, second, first), true, true).measurement());
         for (var text : List.of("先ほどの40mmを撤回します。", "40mmは誤りです。", "天板は4cmではありません。",
-                "訂正します。天板は40mmではありません。")) {
+                "訂正します。天板は40mmではありません。", "先ほどの40mmは画像の数値です。")) {
             var withdrawn = new CaseFeed.Mail("d3", "c", 1, text, "l", order.plusMinutes(5));
             assertEquals("32 mm", CaseIntake.extract(List.of(first, second, withdrawn), true, true).measurement(), text);
         }

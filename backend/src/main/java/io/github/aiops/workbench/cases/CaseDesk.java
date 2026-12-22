@@ -156,9 +156,14 @@ public class CaseDesk {
         return authorized(key, Field.ORIGINAL, Action.MODEL_INPUT) && authorized(key, Field.SUMMARY, Action.MODEL_INPUT);
     }
 
+    private static void requireLedger(ObjectKey key, ObjectKey ledger) {
+        if (key.workspace() != Workspace.CASE || ledger.workspace() != Workspace.PRODUCT
+                || !key.merchantId().equals(ledger.merchantId())) throw denied();
+    }
+
     @Transactional(isolation = Isolation.REPEATABLE_READ)
     public Detail detail(CaseFeed feed, ObjectKey key, ObjectKey ledger, UUID peer) {
-        if (key.workspace() != Workspace.CASE || !key.merchantId().equals(ledger.merchantId())) throw denied();
+        requireLedger(key, ledger);
         var task = assignments.get(key);
         var row = store.read(key);
         var source = source(feed, key, row);
@@ -175,7 +180,8 @@ public class CaseDesk {
                     e.createdAt(), stale ? null : e.draft(), stale);
         }).toList();
         var policies = feed.policies(row.market()).stream().map(p -> lookup(p, row.market(), row)).toList();
-        var attachment = authorized(key, Field.ATTACHMENT, Action.READ) ? checked(feed.attachment(key), row) : null;
+        var attachment = authorized(key, Field.ATTACHMENT, Action.READ) ? feed.attachment(key) : null;
+        if (attachment != null) checked(attachment, row);
         var receipt = feed.receipt(key);
         return new Detail(item(row, task, label), row.source(), line, row.sourceZone(), row.deadlineRef(),
                 row.originalDue(), row.originalDeadlineRef(), row.correctionReason(),
@@ -187,9 +193,7 @@ public class CaseDesk {
                 authorized(key, Field.ORIGINAL, Action.EXPORT), model, row.conflict(), valid(receipt, row.ticket()));
     }
     private boolean valid(Evidence proof, String ticket) {
-        return proof != null && ticket.equals(proof.ticket()) && proof.observed() != null
-                && !proof.observed().toInstant().isAfter(clock.instant())
-                && proof.reference() != null && !proof.reference().isBlank();
+        return CaseRules.observed(proof, ticket, clock.instant());
     }
 
     private boolean newerDeadline(Deadline correction, CaseStore.Row row) {
@@ -223,7 +227,7 @@ public class CaseDesk {
             case LABEL -> {
                 var source = source(feed, key, current);
                 label = feed.label(key);
-                if (state.conflict() || current.edition() != null || !CaseStore.matches(source, label)
+                if (state.conflict() || current.edition() != null || !store.matches(source, label)
                         || !current.market().equals(source.market())
                         || !Objects.equals(state.line(), label.line()) || !Objects.equals(state.item().order(), label.order())) {
                     throw new Conflict();
@@ -244,7 +248,9 @@ public class CaseDesk {
         return detail(feed, key, ledger, peer);
     }
 
-    public void assign(CaseFeed feed, ObjectKey key, UUID peer, Assignments.Operation operation, Assignments.Change change) {
+    public void assign(CaseFeed feed, ObjectKey key, ObjectKey ledger, UUID peer,
+                       Assignments.Operation operation, Assignments.Change change) {
+        requireLedger(key, ledger);
         store.read(key);
         long revision = switch (operation) {
             case CLAIM -> assignments.claim(key, change);
@@ -254,18 +260,22 @@ public class CaseDesk {
         };
         // Keep this snapshot on the assignment revision, even after subsequent source updates.
         var row = store.lock(key);
-        var missing = handoffStatus(feed, key, row);
+        var missing = handoffStatus(feed, key, ledger, row);
         if (row.ended()) missing = missing.isEmpty() ? "沟通已结束" : "沟通已结束，仍需" + missing;
         store.handoff(key, revision, missing.isEmpty() ? "核对原工单结果" : missing);
     }
 
-    private String handoffStatus(CaseFeed feed, ObjectKey key, CaseStore.Row row) {
+    private String handoffStatus(CaseFeed feed, ObjectKey key, ObjectKey ledger, CaseStore.Row row) {
         if (row.conflict()) return "核对来源冲突";
         var line = store.confirmedLine(key, row);
         if (line == null) return "核对订单行";
+        if (!modelAllowed(key)) return "转人工核对来信缺项";
         var label = store.confirmedLabel(feed, key, source(feed, key, row), row, line);
-        if (!modelAllowed(key)) return label == null ? "补实物款式与批次标签" : "转人工核对来信缺项";
-        return CaseIntake.extract(store.mail(key), true, label != null).missing();
+        var intake = CaseIntake.extract(store.mail(key), true, label != null);
+        if (!intake.missing().isEmpty()) return intake.missing();
+        // A complete buyer report can still lack an authorized, approved answer.
+        var finding = advice.check(ledger, feed, row, line, label, intake);
+        return finding.publicText() == null ? finding.next() : "";
     }
 
     private static Attachment checked(Attachment attachment, CaseStore.Row row) {

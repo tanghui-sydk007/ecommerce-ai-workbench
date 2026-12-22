@@ -541,16 +541,17 @@ class CaseDeskIT {
         assertEquals("B", state.item().edition());
         assertEquals("核对桌板厚度及单位", state.intake().missing());
         var release = new Assignments.Change(UUID.randomUUID(), 1, Assignments.Reason.MISSING_PROOF);
-        desk.assign(feed, first, null, Assignments.Operation.RELEASE, release);
+        desk.assign(feed, first, ledger, null, Assignments.Operation.RELEASE, release);
         when(feed.ticket(first)).thenReturn(ticket("A", "buyer", "a", mail("3", "m", 2, "a", 30)));
         desk.sync(feed, merchant, shop);
-        desk.assign(feed, first, null, Assignments.Operation.RELEASE, release);
-        desk.assign(feed, first, null, Assignments.Operation.CLAIM,
+        desk.assign(feed, first, ledger, null, Assignments.Operation.RELEASE, release);
+        desk.assign(feed, first, ledger, null, Assignments.Operation.CLAIM,
                 new Assignments.Change(UUID.randomUUID(), 2, Assignments.Reason.REASSIGNED));
         var after = read(first);
         assertEquals("30 mm", after.intake().measurement());
         assertEquals("核对桌板厚度及单位", after.missingAtHandoff().get(2L));
-        assertEquals("核对原工单结果", after.missingAtHandoff().get(3L));
+        assertEquals(after.advice().next(), after.missingAtHandoff().get(3L));
+        assertTrue(after.advice().next().contains("获权"));
         assertEquals(3, after.handoffs().size());
     }
 
@@ -757,8 +758,244 @@ class CaseDeskIT {
         assertEquals(verified, read(second));
     }
 
+    private Ticket installation() {
+        return withLabel(ticket("A", "one", "a", mail("1", "m", 1, "a", 40)),
+                label("A", "a", "L-JP", "LOT-1", "A/proof"));
+    }
+
+    private Command useAnswer(CaseDesk.Detail state, Kind kind, CaseDesk.Detail source) {
+        return new Command(UUID.randomUUID(), state.version(), state.assignment(), kind,
+                source.advice().publicText(), source.advice().basis());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aFutureLabelCannotSupportAnAnswerOnFirstSyncOrSupplement(boolean supplement) {
+        approveRanges();
+        when(feed.inbox(merchant)).thenReturn(List.of(first));
+        var normal = installation();
+        var future = new Label("order-A", "a", "B", "L-JP", "LOT-1",
+                new Evidence("A", "A/proof", OffsetDateTime.parse("2135-06-08T00:00:00+09:00")));
+        if (supplement) {
+            when(feed.ticket(first)).thenReturn(withLabel(normal, null));
+            desk.sync(feed, merchant, shop);
+            when(feed.label(first)).thenReturn(future);
+            assertThrows(CaseDesk.Conflict.class, () -> write(first,
+                    new Command(UUID.randomUUID(), 1, 1, Kind.LABEL, null, null)));
+        }
+        when(feed.ticket(first)).thenReturn(withLabel(normal, future));
+        var queue = desk.sync(feed, merchant, shop);
+        var before = read(first);
+        assertEquals(queue, desk.sync(feed, merchant, shop));
+        assertEquals(before, read(first));
+        // A generic request for a label may be adopted, a range claim must never be.
+        if (!before.advice().citations().isEmpty()) write(first, useAnswer(before, Kind.ADOPT, before));
+        assertAll(() -> assertEquals(0, queue.counts().verifiedB()), () -> assertEquals(1, queue.counts().pending()),
+                () -> assertNull(before.label()), () -> assertTrue(before.advice().citations().isEmpty()),
+                () -> assertTrue(read(first).history().isEmpty()),
+                () -> assertFalse(String.valueOf(before.advice().publicText()).contains("範囲外")));
+        when(feed.ticket(first)).thenReturn(normal);
+        var verified = desk.sync(feed, merchant, shop);
+        assertEquals(1, verified.counts().verifiedB());
+        var after = read(first);
+        assertEquals(normal.initialLabel(), after.label());
+        assertTrue(after.advice().publicText().contains("範囲外"));
+        assertEquals(verified, desk.sync(feed, merchant, shop));
+        assertEquals(after, read(first));
+        when(feed.ticket(first)).thenReturn(withLabel(normal, future));
+        assertNull(read(first).label());
+        assertThrows(CaseDesk.Conflict.class, () -> write(first, useAnswer(after, Kind.ADOPT, after)));
+        when(feed.ticket(first)).thenReturn(normal);
+        var adopt = useAnswer(after, Kind.ADOPT, after);
+        var saved = write(first, adopt);
+        assertEquals(saved, write(first, adopt));
+        assertEquals(Kind.ADOPT, read(first).history().getLast().kind());
+    }
+
+    private Ticket withDeadline(Ticket t, Deadline deadline) {
+        return new Ticket(t.source(), t.ticket(), t.buyer(), t.order(), t.line(), t.market(), t.ordered(), t.applied(),
+                t.zone(), deadline, t.assignee(), t.mail(), t.initialLabel());
+    }
+
     @Test
-    void jpTicketCannotUseAnAuthorizedUSListingWithTheSameVariantAndLot() {
+    void aPreviouslyStoredFutureLabelIsStillUnverifiedOnRead() {
+        when(feed.inbox(merchant)).thenReturn(List.of(first));
+        var a = installation();
+        when(feed.ticket(first)).thenReturn(a);
+        assertEquals(1, desk.sync(feed, merchant, shop).counts().verifiedB());
+        var future = at.plusYears(100);
+        provision(admin -> admin.sql("""
+                update case_order_ref set label_observed_at=? where merchant_id=? and store_id=? and object_id=?
+                """).params(future, merchant, shop, first.objectId()).update());
+        when(feed.ticket(first)).thenReturn(withLabel(a, new Label("order-A", "a", "B", "L-JP", "LOT-1",
+                new Evidence("A", "A/proof", future))));
+        assertNull(read(first).label());
+        assertNull(read(first).advice().publicText());
+        assertEquals(0, desk.queue(feed, merchant, shop).counts().verifiedB());
+        assertEquals(0, desk.sync(feed, merchant, shop).counts().verifiedB());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"other", "future", "blank", "undated", "absent"})
+    void invalidInitialDeadlineCannotCreateAnAssignmentOrBlockAnotherTicket(String fault) {
+        var proof = switch (fault) {
+            case "other" -> new Evidence("B", "B/proof", at);
+            case "future" -> new Evidence("A", "A/proof", at.plusYears(100));
+            case "blank" -> new Evidence("A", "  ", at);
+            case "undated" -> new Evidence("A", "A/proof", null);
+            default -> null;
+        };
+        var a = installation();
+        var bad = withDeadline(a, new Deadline(proof, at.plusDays(8), "工单约定"));
+        when(feed.ticket(first)).thenReturn(bad);
+        when(feed.ticket(second)).thenReturn(ticket("B", "two", "b", mail("2", "n", 1, "b", 32)));
+        assertThrows(CaseDesk.SyncConflict.class, () -> desk.sync(feed, merchant, shop));
+        assertThrows(AccessDeniedException.class, () -> assignments.get(first));
+        assertEquals(List.of(second), assignments.visible().stream().map(Assignments.Task::target).toList());
+        var good = read(second);
+        assertEquals(at.plusDays(1).toInstant(), good.item().due());
+        assertEquals(good.item().due(), assignments.get(second).dueAt());
+        var futureDue = at.plusYears(100);
+        when(feed.ticket(first)).thenReturn(withDeadline(a, new Deadline(new Evidence("A", "A/proof", at),
+                futureDue, "工单约定")));
+        var queue = desk.sync(feed, merchant, shop);
+        assertEquals(2, queue.counts().messages());
+        assertEquals(futureDue.toInstant(), read(first).originalDue());
+        assertEquals(futureDue.toInstant(), assignments.get(first).dueAt());
+        assertEquals(queue, desk.sync(feed, merchant, shop));
+        assertEquals(good, read(second));
+    }
+
+    @Test
+    void handoffKeepsPendingPublicReviewAfterApprovalAndReplay() {
+        var reviewer = new Identity(merchant, staff);
+        provision(admin -> ProductFixture.provision(admin, reviewer, ledger));
+        when(feed.inbox(merchant)).thenReturn(List.of(first));
+        when(feed.ticket(first)).thenReturn(installation());
+        desk.sync(feed, merchant, shop);
+        var pending = read(first).advice();
+        assertTrue(pending.next().contains("审核"));
+        assertNull(pending.publicText());
+        var release = new Assignments.Change(UUID.randomUUID(), 1, Assignments.Reason.MISSING_PROOF);
+        desk.assign(feed, first, ledger, null, Assignments.Operation.RELEASE, release);
+        assertEquals(pending.next(), read(first).missingAtHandoff().get(2L));
+        approveRanges();
+        assertNotNull(read(first).advice().publicText());
+        desk.assign(feed, first, ledger, null, Assignments.Operation.RELEASE, release);
+        desk.assign(feed, first, ledger, null, Assignments.Operation.CLAIM,
+                new Assignments.Change(UUID.randomUUID(), 2, Assignments.Reason.REASSIGNED));
+        assertEquals(pending.next(), read(first).missingAtHandoff().get(2L));
+        assertFalse(read(first).missingAtHandoff().get(3L).contains("审核"));
+    }
+
+    @Test
+    void onlyAnInstallationQuestionNeedsALabelAtHandoff() {
+        var delivery = new Mail("1", "m", 1, "いつ発送されますか。", "a", at);
+        when(feed.ticket(first)).thenReturn(ticket("A", "one", "a", delivery));
+        when(feed.ticket(second)).thenReturn(ticket("B", "two", "b", mail("2", "n", 1, "b", 32)));
+        desk.sync(feed, merchant, shop);
+        for (var key : List.of(first, second)) {
+            desk.assign(feed, key, ledger, null, Assignments.Operation.RELEASE,
+                    new Assignments.Change(UUID.randomUUID(), 1, Assignments.Reason.MISSING_PROOF));
+        }
+        var shipping = read(first);
+        assertTrue(shipping.advice().next().contains("人工"));
+        assertEquals("补实物款式与批次标签", read(second).missingAtHandoff().get(2L));
+        assertEquals(shipping.advice().next(), shipping.missingAtHandoff().get(2L));
+        assertEquals(shipping.advice().next(), desk.extract(feed, first).missing());
+    }
+
+    @Test
+    void handoffMustNotGuessAProductOrInferAnIntentWithoutAccess() {
+        when(feed.ticket(first)).thenReturn(installation());
+        when(feed.ticket(second)).thenReturn(ticket("B", "two", "b", mail("2", "n", 1, "b", 32)));
+        provision(admin -> admin.sql("""
+                delete from object_access where merchant_id=? and store_id=? and object_id=? and subject_id=?
+                    and workspace='CASE' and operation='MODEL_INPUT'
+                """).params(merchant, shop, second.objectId(), staff).update());
+        desk.sync(feed, merchant, shop);
+        var release = new Assignments.Change(UUID.randomUUID(), 1, Assignments.Reason.MISSING_PROOF);
+        var foreign = new ObjectKey(UUID.randomUUID(), shop, Workspace.PRODUCT, ledger.objectId());
+        assertThrows(AccessDeniedException.class, () ->
+                desk.assign(feed, first, foreign, null, Assignments.Operation.RELEASE, release));
+        assertTrue(read(first).item().mine());
+        desk.assign(feed, first, ledger, null, Assignments.Operation.RELEASE, release);
+        assertTrue(read(first).missingAtHandoff().get(2L).contains("获权"));
+        desk.assign(feed, second, ledger, null, Assignments.Operation.RELEASE,
+                new Assignments.Change(UUID.randomUUID(), 1, Assignments.Reason.MISSING_PROOF));
+        var restricted = read(second);
+        assertNull(restricted.intake());
+        assertThrows(AccessDeniedException.class, () -> desk.extract(feed, second));
+        assertTrue(restricted.missingAtHandoff().get(2L).contains("人工"));
+        assertFalse(restricted.missingAtHandoff().get(2L).contains("标签"));
+        verify(feed, never()).currentPage(any());
+    }
+
+    @Test
+    void noAttachmentStillAllowsMailButNeverAnotherTicketsFile() {
+        when(feed.inbox(merchant)).thenReturn(List.of(first));
+        when(feed.ticket(first)).thenReturn(installation());
+        desk.sync(feed, merchant, shop);
+        provision(admin -> admin.sql("""
+                insert into object_access(merchant_id,subject_id,store_id,workspace,object_id,field_name,operation)
+                select ?,?,?,'CASE',?,'ATTACHMENT',op from (values ('READ'),('EXPORT')) actions(op)
+                """).params(merchant, staff, shop, first.objectId()).update());
+        var empty = read(first);
+        assertEquals(installation().mail().getFirst().excerpt(), empty.mail().getFirst().excerpt());
+        assertNull(empty.attachment());
+        assertFalse(empty.canDownload());
+        assertThrows(AccessDeniedException.class, () -> desk.download(feed, first));
+        when(feed.attachment(first)).thenReturn(new Attachment("B", "other", "other"));
+        assertThrows(AccessDeniedException.class, () -> read(first));
+        assertThrows(AccessDeniedException.class, () -> desk.download(feed, first));
+        var attachment = new Attachment("A", "mine", "synthetic");
+        when(feed.attachment(first)).thenReturn(attachment);
+        assertTrue(read(first).canDownload());
+        assertEquals(attachment, desk.download(feed, first));
+    }
+
+    @Test
+    void aMissingPolicyStartLeavesTheRestOfTheDetailAvailable() {
+        when(feed.inbox(merchant)).thenReturn(List.of(first));
+        when(feed.ticket(first)).thenReturn(installation());
+        var incomplete = new Policy.Rule("JP", "v1", Policy.Event.ORDER, null, null, "依据");
+        var complete = new Policy.Rule("JP", "v2", Policy.Event.APPLICATION, at, null, "申请依据");
+        when(feed.policies("JP")).thenReturn(List.of(new Provision("下单", List.of(incomplete)),
+                new Provision("申请", List.of(complete))));
+        desk.sync(feed, merchant, shop);
+        var state = read(first);
+        assertEquals(installation().mail().getFirst().excerpt(), state.mail().getFirst().excerpt());
+        assertNull(state.policies().getFirst().rule());
+        assertEquals(complete, state.policies().getLast().rule());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"先ほどの40mmは画像の数値です。自分の天板はこれから測ります。",
+            "取り付けできました。返品を希望します。", "取り付けできました。返品したいです。"})
+    void supersededAdviceCannotBeAdoptedEvenWithACurrentRevision(String newQuestion) {
+        approveRanges();
+        when(feed.inbox(merchant)).thenReturn(List.of(first));
+        var a = installation();
+        when(feed.ticket(first)).thenReturn(a);
+        desk.sync(feed, merchant, shop);
+        var before = read(first);
+        assertTrue(before.advice().publicText().contains("範囲外"));
+        var draft = write(first, useAnswer(before, Kind.DRAFT, before));
+        var adopt = useAnswer(draft, Kind.ADOPT, before);
+        write(first, adopt);
+        var next = new Mail("2", "n", 1, newQuestion, "a", at.plusHours(1));
+        when(feed.ticket(first)).thenReturn(withLabel(ticket("A", "one", "a", next), a.initialLabel()));
+        desk.sync(feed, merchant, shop);
+        var state = read(first);
+        assertAll(() -> assertNull(state.intake().measurement()), () -> assertNull(state.advice().publicText()),
+                () -> assertTrue(state.advice().next().contains("人工")),
+                () -> assertTrue(state.history().stream().allMatch(h -> h.stale() && h.draft() == null)),
+                () -> assertThrows(CaseDesk.Conflict.class, () -> write(first, useAnswer(state, Kind.ADOPT, before))));
+        assertEquals(state, write(first, adopt));
+        assertEquals(state, read(first));
+    }
+
+    private void approveRanges() {
         var editor = new Identity(merchant, UUID.randomUUID());
         var reviewer = new Identity(merchant, staff);
         provision(admin -> {
@@ -777,6 +1014,11 @@ class CaseDeskIT {
                     FactReviews.ActionType.APPROVE, FactReviews.Part.FULL, List.of(FactReviews.Purpose.ANSWER),
                     at.minusYears(3), null, "已核实说明书与批次", null));
         }
+    }
+
+    @Test
+    void jpTicketCannotUseAnAuthorizedUSListingWithTheSameVariantAndLot() {
+        approveRanges();
         when(feed.ticket(first)).thenReturn(withLabel(ticket("A", "one", "a", mail("1", "m", 1, "a", 40)),
                 label("A", "a", "L-US", "LOT-1", "A/proof")));
         when(feed.ticket(second)).thenReturn(withLabel(ticket("B", "two", "b", mail("2", "n", 1, "b", 40)),
@@ -848,7 +1090,7 @@ class CaseDeskIT {
         var drift = read(first);
         assertNull(drift.label());
         var queue = desk.queue(feed, merchant, shop);
-        desk.assign(feed, first, null, Assignments.Operation.RELEASE,
+        desk.assign(feed, first, ledger, null, Assignments.Operation.RELEASE,
                 new Assignments.Change(UUID.randomUUID(), 1, Assignments.Reason.MISSING_PROOF));
         assertAll(() -> assertNull(drift.item().edition()), () -> assertEquals(0, queue.counts().verifiedB()),
                 () -> assertEquals(1, queue.counts().pending()), () -> assertEquals(drift.item(), queue.items().getFirst()),
@@ -890,7 +1132,7 @@ class CaseDeskIT {
         when(feed.outcome(first)).thenReturn(new Evidence("A", "end", at.plusHours(1)));
         var closed = write(first, end(read(first)));
         assertTrue(closed.item().ended());
-        desk.assign(feed, first, null, Assignments.Operation.RELEASE,
+        desk.assign(feed, first, ledger, null, Assignments.Operation.RELEASE,
                 new Assignments.Change(UUID.randomUUID(), 1, Assignments.Reason.ABSENCE));
         var text = read(first).missingAtHandoff().get(2L);
         assertTrue(text.contains("沟通已结束") && text.contains("标签"), text);

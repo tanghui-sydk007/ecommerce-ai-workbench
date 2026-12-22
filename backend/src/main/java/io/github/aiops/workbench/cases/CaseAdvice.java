@@ -46,7 +46,7 @@ public class CaseAdvice {
             return pending(intake.missing());
         }
         if (intake == null || !"ja-JP".equals(intake.language()) || !"安装适配".equals(intake.intent())) {
-            return pending("未识别语言或意图，转人工核对");
+            return pending(CaseIntake.MANUAL);
         }
         if (label == null) {
             if (row.edition() != null) return pending("原标签依据不可用，请复核");

@@ -55,9 +55,13 @@ def main():
                 restart(port, users)
                 transfer = measurements(browser, port, users, project, tenant)
             with smoke.running(jar, toolchain.java(env), runtime) as port:
-                follow_up(browser, port, users["EASTCS"], transfer)
+                page = follow_up(browser, port, users["EASTCS"], transfer)
                 if args.load:
                     measure(port, users["EASTOP"], project, tenant)
+                change_request(page, port, users["EASTCS"], project, tenant)
+            with smoke.running(jar, toolchain.java(env), runtime) as port:
+                check_superseded(query(port, users["EASTCS"], J1))
+                print("转题后重启，旧稿正文仍不可见，历史操作和发送凭据保留。", flush=True)
 
 
 J1, J2 = str(UUID(int=0x101)), str(UUID(int=0x102))
@@ -194,8 +198,16 @@ def initial(browser, port, cs, op, west):
         open_inbox(page)
         button(page, "同步获准来信").click()
         open_row(page, ticket)
-    assert not query(port, cs, J1)["advice"]["publicText"]
+    waiting = query(port, cs, J1)["advice"]
+    assert not waiting["publicText"] and "审核" in waiting["next"]
+    first.get_by_label("交接原因").select_option("MISSING_PROOF")
+    click(first, "退回待认领")
+    expect(first.locator(".case-detail")).to_contain_text("当时进度 " + waiting["next"])
+    click(first, "认领原工单")
+    expect(first.locator(".case-detail")).to_contain_text("首次分派")
     approve(port, op)
+    assert query(port, cs, J1)["missingAtHandoff"]["2"] == waiting["next"]
+    print("对外依据待审时退回，重新认领并审批后，交接记录仍保留当时的待审核事项。", flush=True)
     with ThreadPoolExecutor(max_workers=4) as pool:
         result = list(pool.map(lambda u: query(port, u, "sync", {})["queue"]["counts"], (cs, op, op, cs)))
     assert all(c == dict(messages=4, orders=2, verifiedB=1, pending=1, unlinked=0,
@@ -229,7 +241,7 @@ def initial(browser, port, cs, op, west):
     assert d["item"]["due"] == query(port, cs)["queue"]["items"][0]["due"] != d["originalDue"]
     assert d["history"][1]["draft"].startswith("ご連絡") and not d["item"]["ended"]
     assert not any(e["kind"] == "RECEIPT" for e in d["history"])
-    query(port, cs, J1, change(d["version"], 1, "ADOPT", draft=d["advice"]["publicText"] + "明日返金します",
+    query(port, cs, J1, change(d["version"], d["assignment"], "ADOPT", draft=d["advice"]["publicText"] + "明日返金します",
                               basis=d["advice"]["basis"]), 400)
     query(port, op, J2, change(1, 1, "RECEIPT", sourceRef="JP-J1/发送记录/1"), 400)
     query(port, op, J2, change(1, 1, "RECEIPT"), 409)
@@ -348,8 +360,9 @@ def handoffs(browser, port, cs, op, project, tenant, first, second):
     open_row(delegated, "JP-J1")
     delegated.get_by_label("交接原因").select_option("ABSENCE")
     click(delegated, "退回待认领")
-    assert query(port, op, J1)["item"]["canClaim"]
-    claim = dict(requestKey=str(uuid4()), expectedRevision=4, reason="REASSIGNED")
+    released = query(port, op, J1)
+    assert released["item"]["canClaim"] and released["handoffs"][-1]["reason"] == "ABSENCE"
+    claim = dict(requestKey=str(uuid4()), expectedRevision=released["assignment"], reason="REASSIGNED")
 
     def compete(user):
         try:
@@ -363,9 +376,10 @@ def handoffs(browser, port, cs, op, project, tenant, first, second):
     with ThreadPoolExecutor(max_workers=2) as pool:
         assert sum(pool.map(compete, [cs, op])) == 1
     winner = query(port, cs, J1)
-    assert winner["assignment"] == 5 and winner["handoffs"][3]["reason"] == "ABSENCE"
+    assert winner["assignment"] == released["assignment"] + 1
     if winner["item"]["mine"]:
-        query(port, cs, J1 + "/assign/TRANSFER", dict(requestKey=str(uuid4()), expectedRevision=5, reason="HANDOFF"))
+        query(port, cs, J1 + "/assign/TRANSFER",
+              dict(requestKey=str(uuid4()), expectedRevision=winner["assignment"], reason="HANDOFF"))
     revoke(project, tenant, CS)
     print("显式转交、退回及两会话并发认领，只有一次认领生效。", flush=True)
     print("撤权与无人接手均回读零详情、原文、附件及统计。补权复用同一任务，改期、采纳和历史保留。", flush=True)
@@ -390,7 +404,8 @@ def restart(port, users):
     assert all(d["item"]["ended"] for d in details)
     assert details[0]["correctionReason"] and not details[0]["correctionAvailable"]
     assert [[e["kind"] for e in d["history"]].count("RECEIPT") for d in details] == [1, 0]
-    assert details[0]["item"]["mine"] and details[0]["assignment"] in (5, 6)
+    assert details[0]["item"]["mine"] and details[0]["assignment"] in (7, 8)
+    assert "审核" in details[0]["missingAtHandoff"]["2"]
     assert details[0]["item"]["due"] != details[0]["originalDue"]
     print("重启后两单结果与独立发送状态、期限、经办人回读一致。", flush=True)
 
@@ -439,7 +454,8 @@ def measurements(browser, port, users, project, tenant):
     expect(page.locator(".case-status")).to_contain_text("沟通中")
     expect(page.locator(".case-next")).to_contain_text("转人工")
     expect(button(page, "采纳拟答")).to_have_count(0)
-    for excerpt in ("先ほどの数字は誤記です。天板の厚さは未計測です。", "天板の厚さはまだ測定していません。"):
+    for excerpt in ("先ほどの数字は誤記です。天板の厚さは未計測です。", "天板の厚さはまだ測定していません。",
+                    "先ほどの40mmは画像の数値です。自分の天板はこれから測ります。"):
         lost = revision(excerpt, "C3")
         reject_old(lost, original)
         assert lost["intake"]["measurement"] is None and not lost["advice"]["publicText"]
@@ -447,6 +463,14 @@ def measurements(browser, port, users, project, tenant):
         expect(page.locator(".case-detail")).to_contain_text(excerpt)
         expect(page.locator(".case-next")).to_contain_text("转人工")
         expect(button(page, "采纳拟答")).to_have_count(0)
+        expect(page.locator(".case-reply")).not_to_contain_text("範囲外")
+    for excerpt in ("画像には40mmと書いてあります。", "返品したいわけではありません。取り付けの質問です。"):
+        kept = revision(excerpt, "C3")
+        assert kept["advice"] == original and kept["intake"]["intent"] == "安装适配"
+        page.reload()
+        expect(page.locator(".case-detail")).to_contain_text(excerpt)
+        expect(button(page, "采纳拟答")).to_be_enabled()
+    print("图中读数撤回后旧稿被拒。仅比较图片或明确否认退货时保留安装答复。", flush=True)
     revision("もう一度ご確認ください。", "C3")
     other = revision("トレー取付。天板は3.4cmです。")
     assert other["intake"]["measurement"] == "34 mm"
@@ -544,6 +568,49 @@ def follow_up(browser, port, cs, transfer):
     expect(page.locator(".case-detail")).to_contain_text("桌板 30 mm")
     expect(page.locator(".case-detail")).to_contain_text("当时进度 核对桌板厚度及单位")
     print("已核 B 款、厚度未知时转交，补证重启后当前为 30 mm，历史仍保留厚度及单位缺项。", flush=True)
+    return page
+
+
+def check_superseded(current):
+    assert current["intake"]["measurement"] is None and current["intake"]["intent"] != "安装适配"
+    assert current["advice"]["publicText"] is None and "人工" in current["advice"]["next"]
+    drafts = [entry for entry in current["history"] if entry["kind"] in ("DRAFT", "ADOPT")]
+    assert {entry["kind"] for entry in drafts} == {"DRAFT", "ADOPT"}
+    assert all(entry["stale"] and entry["draft"] is None for entry in drafts)
+    assert any(entry["kind"] == "RECEIPT" for entry in current["history"])
+
+
+def change_request(page, port, cs, project, tenant):
+    def append(number, text):
+        provision(project, tenant, CS, f"""
+            INSERT INTO case_message_owner(merchant_id,store_id,object_id,source,external_message)
+                SELECT merchant_id,store_id,object_id,source,'follow-{number}' FROM case_contact
+                WHERE store_id='{SHOP}' AND object_id='{J1}';
+            INSERT INTO case_message(merchant_id,store_id,object_id,source,external_message,source_rev,
+                                     excerpt,line_ref,digest,received_at)
+                SELECT merchant_id,store_id,object_id,source,'follow-{number}',1,'{text}',line_ref,'follow-{number}',
+                       timestamptz '2026-12-14 10:00:00+09' + {number} * interval '1 minute'
+                FROM case_message WHERE store_id='{SHOP}' AND object_id='{J1}'
+                    AND external_message='C1' AND source_rev=1;
+            UPDATE case_contact SET messages=messages+1,revision=revision+1 WHERE store_id='{SHOP}' AND object_id='{J1}';
+        """)
+        page.reload()
+        expect(page.locator(".case-detail")).to_contain_text(text)
+
+    append(1, "訂正します。天板は40mmです。")
+    assert "範囲外" in page.locator(".case-reply textarea").input_value()
+    draft = click(page, "保存拟答")
+    expect(page.locator(".case-status")).to_contain_text("已保存")
+    append(2, "取り付けできました。返品を希望します。")
+    expect(page.locator(".case-next")).to_contain_text("转人工")
+    expect(page.locator(".case-reply")).to_contain_text("待核实后再拟答")
+    expect(button(page, "采纳拟答")).to_have_count(0)
+    current = query(port, cs, J1)
+    check_superseded(current)
+    query(port, cs, J1, change(current["version"], current["assignment"], "ADOPT",
+                               draft=draft["draft"], basis=draft["basis"]), 409)
+    assert current == query(port, cs, J1)
+    print("追加安装已解决及新诉求后，旧稿按当前修订重提返回 409。", flush=True)
 
 
 def measure(port, op, project, tenant):
