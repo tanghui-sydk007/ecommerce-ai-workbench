@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 import unittest
 
 import contract
@@ -235,9 +236,28 @@ class ContractBehaviorTest(unittest.TestCase):
         for flat_tenant in ("merchantid", "MERCHANTID", "storeid", "tenantid"):
             errs = contract.validate_envelope(base_envelope("support.message", {**base_msg, flat_tenant: "m1"}), ingested_at=INGESTED_AT)
             self.assertIn("FORBIDDEN_TENANT_OVERRIDE", {e.code for e in errs}, flat_tenant)
-        for flat_pii in ("phonenumber", "addressline1", "customername", "creditcard"):
+        for flat_pii in (
+            "phonenumber", "mobilenumber", "customermobile", "addressline1",
+            "shippingaddress", "billingaddress", "customername", "creditcard", "accesskey",
+        ):
             errs = contract.validate_envelope(base_envelope("support.message", {**base_msg, flat_pii: "x"}), ingested_at=INGESTED_AT)
             self.assertIn("SENSITIVE_FIELD", {e.code for e in errs}, flat_pii)
+        # Normal controls must not be false-positived by compact substring checks
+        normal_attrs = {
+            "automobile": "sedan",
+            "automobileType": "compact",
+            "immobile": False,
+            "cardboard": "double-wall",
+            "headphone": "over-ear",
+            "productName": "Cable Tray",
+            "storeRef": "store-alias-1",
+            "restoreId": "snap-1",
+        }
+        normal = base_envelope(
+            "catalog.variant",
+            {"productRef": "C1", "variantRef": "B", "sku": "S1", "title": "T", "attributes": normal_attrs},
+        )
+        self.assertEqual(contract.validate_envelope(normal, ingested_at=INGESTED_AT), [])
 
     def test_batch_conflict_covers_locator_and_normalized_observed_at(self):
         obs = base_envelope(
@@ -263,13 +283,17 @@ class ContractBehaviorTest(unittest.TestCase):
         self.assertEqual(report.conflicted, 2)
         self.assertEqual(report.rejected, 0)
 
-    def test_cli_handles_binary_non_utf8_file_and_api_rejects_non_string_payload_keys(self):
-        proc = subprocess.run(
-            [sys.executable, "-I", "-B", "-X", "utf8", str(ROOT / "contract.py"), "/proc/self/exe"],
-            capture_output=True, text=True,
-        )
-        self.assertEqual(proc.returncode, 2)
-        self.assertNotIn("Traceback", proc.stderr)
+    def test_cli_handles_binary_non_utf8_file_and_api_rejects_non_string_or_tuple_nested_keys(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bad_path = Path(tmp) / "invalid_utf8.bin"
+            bad_path.write_bytes(b"\x80\x81\xff\xfe")
+            proc = subprocess.run(
+                [sys.executable, "-I", "-B", "-X", "utf8", str(ROOT / "contract.py"), str(bad_path)],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(proc.returncode, 2)
+            self.assertNotIn("Traceback", proc.stderr)
+            self.assertIn("utf-8", proc.stderr.lower())
 
         non_str_key = base_envelope(
             "catalog.variant",
@@ -279,6 +303,38 @@ class ContractBehaviorTest(unittest.TestCase):
         self.assertEqual(report.accepted, 0)
         self.assertEqual(report.rejected, 1)
         self.assertIn("INVALID_FIELD", {e.code for e in report.errors[0]})
+
+        tuple_forbidden = base_envelope(
+            "catalog.variant",
+            {
+                "productRef": "C1", "variantRef": "B", "sku": "S1", "title": "T",
+                "attributes": {"items": ({"merchantId": "evil", "email": "a@b.c"},)},
+            },
+        )
+        codes = {e.code for e in contract.validate_envelope(tuple_forbidden, ingested_at=INGESTED_AT)}
+        self.assertIn("FORBIDDEN_TENANT_OVERRIDE", codes)
+        self.assertIn("SENSITIVE_FIELD", codes)
+
+        tuple_non_str = base_envelope(
+            "catalog.variant",
+            {
+                "productRef": "C1", "variantRef": "B", "sku": "S1", "title": "T",
+                "attributes": {"items": ({1: "a", "b": "c"},)},
+            },
+        )
+        tuple_report = contract.validate_batch([tuple_non_str], ingested_at=INGESTED_AT)
+        self.assertEqual(tuple_report.accepted, 0)
+        self.assertEqual(tuple_report.rejected, 1)
+        self.assertIn("INVALID_FIELD", {e.code for e in tuple_report.errors[0]})
+
+        tuple_ok = base_envelope(
+            "catalog.variant",
+            {
+                "productRef": "C1", "variantRef": "B", "sku": "S1", "title": "T",
+                "attributes": {"items": ({"color": "black"},)},
+            },
+        )
+        self.assertEqual(contract.validate_envelope(tuple_ok, ingested_at=INGESTED_AT), [])
 
 
 if __name__ == "__main__":

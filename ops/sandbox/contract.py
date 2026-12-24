@@ -117,8 +117,9 @@ def _key_tokens(key: str) -> list[str]:
 FORBIDDEN_TENANT_COMPACT = frozenset({"merchantid", "storeid", "tenantid"})
 SENSITIVE_SUBSTRINGS = (
     "password", "passwd", "secret", "token", "cookie", "authorization",
-    "email", "iban", "apikey", "zipcode", "privatekey",
-    "phonenumber", "mobile", "addressline", "streetaddress", "postalcode",
+    "email", "iban", "apikey", "accesskey", "zipcode", "privatekey",
+    "phonenumber", "mobilenumber", "mobilephone", "customermobile", "buyermobile",
+    "addressline", "streetaddress", "shippingaddress", "billingaddress", "postalcode",
     "customername", "buyername", "recipientname", "fullname", "creditcard", "cardnumber",
 )
 
@@ -153,7 +154,7 @@ def _scan_keys(obj: Any, prefix: str, errors: list[ValidationError]) -> None:
                 elif code == "SENSITIVE_FIELD":
                     errors.append(ValidationError(code, path, f"Forbidden sensitive key: {k}"))
             _scan_keys(v, path, errors)
-    elif isinstance(obj, list):
+    elif isinstance(obj, (list, tuple)):
         for i, item in enumerate(obj):
             _scan_keys(item, f"{prefix}[{i}]", errors)
 
