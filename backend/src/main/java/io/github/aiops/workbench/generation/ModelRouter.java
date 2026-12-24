@@ -33,11 +33,14 @@ public class ModelRouter {
                     "Provider " + selected.name() + " unavailable; fallback to manual handling");
         }
         var valid = response.get();
-        if (valid.outputText() == null || valid.outputText().isBlank() || valid.unitsUsed() < 1
-                || valid.unitsUsed() > request.maxUnits()) {
+        if (valid.outputText() == null || valid.outputText().isBlank() || valid.outputText().indexOf('\u0000') >= 0
+                || valid.unitsUsed() < 1 || valid.unitsUsed() > request.maxUnits()) {
             return new RouteOutcome(selected.name(), Optional.empty(),
                     "Provider " + selected.name() + " returned invalid output or unit count");
         }
-        return new RouteOutcome(valid.providerName(), Optional.of(valid), null);
+        String resolvedName = valid.providerName() == null || valid.providerName().isBlank()
+                ? selected.name() : valid.providerName().trim();
+        if (resolvedName.length() > 64) resolvedName = resolvedName.substring(0, 64);
+        return new RouteOutcome(resolvedName, Optional.of(valid), null);
     }
 }

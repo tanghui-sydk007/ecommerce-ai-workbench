@@ -1,11 +1,16 @@
 package io.github.aiops.workbench.generation;
 
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.net.InetAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.TreeSet;
@@ -64,15 +69,21 @@ public interface ModelProvider {
 
     /**
      * OpenAI-compatible HTTP chat completions provider with per-tier model mapping.
-     * Fails closed to {@link Optional#empty()} when unconfigured, non-HTTPS, or unreachable.
+     * Fails closed to {@link Optional#empty()} when unconfigured, non-HTTPS, private/loopback host, or unreachable.
      */
     @Component
     final class OpenAiCompatibleProvider implements ModelProvider {
         private static final JsonMapper JSON = JsonMapper.builder().build();
+        private static final int MAX_RESPONSE_BYTES = 256 * 1024;
         private final Environment env;
+        private final HttpClient client;
 
         OpenAiCompatibleProvider(Environment env) {
             this.env = env;
+            this.client = HttpClient.newBuilder()
+                    .connectTimeout(Duration.ofSeconds(5))
+                    .followRedirects(HttpClient.Redirect.NEVER)
+                    .build();
         }
 
         @Override
@@ -100,25 +111,58 @@ public interface ModelProvider {
             };
         }
 
+        static Optional<URI> validateEndpoint(String baseUrl) {
+            if (baseUrl == null || baseUrl.isBlank()) return Optional.empty();
+            try {
+                URI parsed = URI.create(baseUrl.trim());
+                if (!"https".equalsIgnoreCase(parsed.getScheme())) return Optional.empty();
+                String host = parsed.getHost();
+                if (host == null || host.isBlank()) return Optional.empty();
+                if (parsed.getRawUserInfo() != null || parsed.getRawQuery() != null
+                        || parsed.getRawFragment() != null) {
+                    return Optional.empty();
+                }
+                if (isBlockedHost(host)) return Optional.empty();
+                String normalized = baseUrl.trim().endsWith("/") ? baseUrl.trim() : baseUrl.trim() + "/";
+                return Optional.of(URI.create(normalized + "chat/completions"));
+            } catch (IllegalArgumentException e) {
+                return Optional.empty();
+            }
+        }
+
+        private static boolean isBlockedHost(String host) {
+            String lower = host.toLowerCase(Locale.ROOT);
+            if (lower.equals("localhost") || lower.endsWith(".localhost") || lower.endsWith(".local")
+                    || lower.endsWith(".internal")) {
+                return true;
+            }
+            try {
+                InetAddress[] resolved = InetAddress.getAllByName(host);
+                if (resolved.length == 0) return true;
+                for (InetAddress addr : resolved) {
+                    if (addr.isAnyLocalAddress() || addr.isLoopbackAddress() || addr.isLinkLocalAddress()
+                            || addr.isSiteLocalAddress() || addr.isMulticastAddress()) {
+                        return true;
+                    }
+                    byte[] raw = addr.getAddress();
+                    // Reject IPv6 Unique Local Addresses (fc00::/7) and IPv4 CGNAT (100.64.0.0/10).
+                    if (raw.length == 16 && (raw[0] & 0xfe) == 0xfc) return true;
+                    if (raw.length == 4 && (raw[0] & 0xff) == 100 && (raw[1] & 0xc0) == 64) return true;
+                }
+                return false;
+            } catch (Exception e) {
+                return true;
+            }
+        }
+
         @Override
         public Optional<ModelResponse> invoke(ModelRequest request) {
             if (request == null || request.prunedPayload() == null) return Optional.empty();
             String apiKey = env.getProperty("workbench.ai.openai.api-key");
             String baseUrl = env.getProperty("workbench.ai.openai.base-url");
-            if (apiKey == null || apiKey.isBlank() || baseUrl == null || baseUrl.isBlank()) {
-                return Optional.empty();
-            }
-            URI endpoint;
-            try {
-                URI parsed = URI.create(baseUrl.trim());
-                if (!"https".equalsIgnoreCase(parsed.getScheme()) || parsed.getHost() == null) {
-                    return Optional.empty();
-                }
-                String normalized = baseUrl.trim().endsWith("/") ? baseUrl.trim() : baseUrl.trim() + "/";
-                endpoint = URI.create(normalized + "chat/completions");
-            } catch (IllegalArgumentException e) {
-                return Optional.empty();
-            }
+            if (apiKey == null || apiKey.isBlank()) return Optional.empty();
+            var endpoint = validateEndpoint(baseUrl);
+            if (endpoint.isEmpty()) return Optional.empty();
             try {
                 String model = resolveModel(request.tier());
                 var body = Map.of(
@@ -128,22 +172,24 @@ public interface ModelProvider {
                                 Map.of("role", "system", "content",
                                         "Deterministic e-commerce workbench assistant. Cite only supplied pruned facts."),
                                 Map.of("role", "user", "content", JSON.writeValueAsString(request.prunedPayload()))));
-                var httpRequest = HttpRequest.newBuilder(endpoint)
+                var httpRequest = HttpRequest.newBuilder(endpoint.get())
                         .timeout(Duration.ofSeconds(15))
                         .header("Authorization", "Bearer " + apiKey.trim())
                         .header("Content-Type", "application/json")
                         .POST(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(body)))
                         .build();
-                try (var client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build()) {
-                    var response = client.send(httpRequest, HttpResponse.BodyHandlers.ofString());
+                var response = client.send(httpRequest, HttpResponse.BodyHandlers.ofInputStream());
+                try (InputStream in = response.body()) {
                     if (response.statusCode() < 200 || response.statusCode() >= 300) {
                         return Optional.empty();
                     }
-                    var root = JSON.readTree(response.body());
+                    String rawBody = readBoundedUtf8(in, MAX_RESPONSE_BYTES);
+                    if (rawBody == null) return Optional.empty();
+                    var root = JSON.readTree(rawBody);
                     var choices = root.path("choices");
                     if (!choices.isArray() || choices.isEmpty()) return Optional.empty();
                     String content = choices.get(0).path("message").path("content").asString("");
-                    if (content.isBlank()) return Optional.empty();
+                    if (content.isBlank() || content.indexOf('\u0000') >= 0) return Optional.empty();
                     int units = Math.min(request.maxUnits(), switch (request.tier()) {
                         case FAST -> 1;
                         case STANDARD -> 2;
@@ -159,6 +205,19 @@ public interface ModelProvider {
             } catch (Exception e) {
                 return Optional.empty();
             }
+        }
+
+        private static String readBoundedUtf8(InputStream in, int maxBytes) throws Exception {
+            var out = new ByteArrayOutputStream();
+            byte[] buf = new byte[4096];
+            int total = 0;
+            int read;
+            while ((read = in.read(buf)) != -1) {
+                total += read;
+                if (total > maxBytes) return null;
+                out.write(buf, 0, read);
+            }
+            return out.toString(StandardCharsets.UTF_8);
         }
     }
 }

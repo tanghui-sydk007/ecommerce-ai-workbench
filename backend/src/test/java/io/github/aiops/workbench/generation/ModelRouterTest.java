@@ -40,7 +40,7 @@ class ModelRouterTest {
     }
 
     @Test
-    void openAiProviderFailsClosedWhenUnconfiguredOrNonHttps() {
+    void openAiProviderFailsClosedOnMissingConfigNonHttpsAndSsrfTargets() {
         var emptyEnv = new MockEnvironment();
         var openAi = new OpenAiCompatibleProvider(emptyEnv);
         var router = new ModelRouter(List.of(new FixedOfflineProvider(), openAi));
@@ -51,13 +51,19 @@ class ModelRouterTest {
         assertEquals("openai-compatible", missingConfig.resolvedProvider());
         assertNotNull(missingConfig.fallbackReason());
 
-        var insecureEnv = new MockEnvironment()
-                .withProperty("workbench.ai.openai.api-key", "sk-test-only")
-                .withProperty("workbench.ai.openai.base-url", "http://example.com/v1");
-        var insecureRouter = new ModelRouter(List.of(new OpenAiCompatibleProvider(insecureEnv)));
-        var nonHttps = insecureRouter.route(ProviderMode.OPENAI_COMPATIBLE, new ModelRequest(
-                "reply.draft", "v1", ModelTier.FAST, Map.of("summary", Map.of("q", "size")), DIGEST, 5));
-        assertTrue(nonHttps.response().isEmpty());
+        for (String badUrl : List.of(
+                "http://example.com/v1",
+                "https://127.0.0.1/v1",
+                "https://[::1]/v1",
+                "https://169.254.169.254/latest",
+                "https://10.0.0.5/v1",
+                "https://localhost/v1",
+                "https://user:pass@api.example.com/v1",
+                "https://api.example.com/v1?x=1",
+                "https://api.example.com/v1#frag")) {
+            assertTrue(OpenAiCompatibleProvider.validateEndpoint(badUrl).isEmpty(),
+                    "Should reject unsafe endpoint: " + badUrl);
+        }
 
         var customModelsEnv = new MockEnvironment()
                 .withProperty("workbench.ai.openai.model-fast", "qwen-turbo")
@@ -69,8 +75,8 @@ class ModelRouterTest {
     }
 
     @Test
-    void routerRejectsInvalidProviderOutputOrExcessiveUnitsAndMissingProvider() {
-        ModelProvider broken = new ModelProvider() {
+    void routerRejectsInvalidProviderOutputNulBytesExcessiveUnitsAndMissingProvider() {
+        ModelProvider excessiveUnits = new ModelProvider() {
             @Override
             public boolean supports(ProviderMode mode) {
                 return mode == ProviderMode.FIXED_OFFLINE;
@@ -87,12 +93,33 @@ class ModelRouterTest {
             }
         };
 
-        var router = new ModelRouter(List.of(broken));
+        var router = new ModelRouter(List.of(excessiveUnits));
         var invalidUnits = router.route(ProviderMode.FIXED_OFFLINE, new ModelRequest(
                 "spec.review", "v1", ModelTier.FAST, Map.of("summary", Map.of("k", "v")), DIGEST, 2));
         assertTrue(invalidUnits.response().isEmpty());
         assertEquals("broken-provider", invalidUnits.resolvedProvider());
         assertTrue(invalidUnits.fallbackReason().contains("invalid output or unit count"));
+
+        ModelProvider nulProvider = new ModelProvider() {
+            @Override
+            public boolean supports(ProviderMode mode) {
+                return mode == ProviderMode.FIXED_OFFLINE;
+            }
+
+            @Override
+            public String name() {
+                return "nul-provider";
+            }
+
+            @Override
+            public Optional<ModelResponse> invoke(ModelRequest request) {
+                return Optional.of(new ModelResponse("   " + "x".repeat(80), "bad\u0000text", 1));
+            }
+        };
+        var nulRouter = new ModelRouter(List.of(nulProvider));
+        var nulResult = nulRouter.route(ProviderMode.FIXED_OFFLINE, new ModelRequest(
+                "spec.review", "v1", ModelTier.FAST, Map.of("summary", Map.of("k", "v")), DIGEST, 2));
+        assertTrue(nulResult.response().isEmpty());
 
         var missingMode = router.route(ProviderMode.OPENAI_COMPATIBLE, new ModelRequest(
                 "spec.review", "v1", ModelTier.FAST, Map.of("summary", Map.of("k", "v")), DIGEST, 2));
