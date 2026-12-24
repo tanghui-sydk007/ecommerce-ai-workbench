@@ -178,13 +178,14 @@ public class CaseDesk {
         var row = store.read(key);
         var source = source(feed, key, row);
         boolean disputed = store.disputed(key, source, row);
+        boolean conflict = disputed || row.conflict();
         var mail = store.mail(key);
         var history = store.history(key);
         var lines = store.lineScope(key, row);
         var line = lines.confirmed();
         var label = store.confirmedLabel(feed, key, source, row, line);
         boolean model = modelAllowed(key);
-        var intake = model && !disputed ? extract(mail, lines, label) : null;
+        var intake = model && !conflict ? extract(mail, lines, label) : null;
         var finding = disputed ? CaseAdvice.pending("工单归属有冲突，请核实客户、订单、市场与订单行")
                 : lines.multiple() && !row.conflict() ? CaseAdvice.pending(CaseIntake.MULTIPLE_LINES)
                 : advice.check(key, ledger, feed, row, line, label, intake);
@@ -198,7 +199,6 @@ public class CaseDesk {
         boolean bound = store.bindsEvidence(key, source, row);
         var attachment = bound && authorized(key, Field.ATTACHMENT, Action.READ) ? feed.attachment(key) : null;
         if (attachment != null) checked(attachment, row);
-        boolean conflict = disputed || row.conflict();
         var receipt = conflict || !bound ? null : feed.receipt(key);
         boolean available = valid(receipt, row.ticket()) && events.stream()
                 .noneMatch(e -> e.kind() == Kind.RECEIPT && receipt.reference().equals(e.ref()));

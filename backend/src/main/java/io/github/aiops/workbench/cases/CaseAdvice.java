@@ -24,7 +24,7 @@ import org.springframework.stereotype.Component;
 public class CaseAdvice {
     public record Citation(UUID decision, long version, long evidenceRevision, String value, String unit) {}
     public record Finding(String next, String publicText, List<Citation> citations, String basis,
-                          CaseFeed.Observation page, boolean maximumOnly) {}
+                          CaseFeed.Observation page, boolean maximumOnly, boolean resolved) {}
 
     private final Catalog catalog;
     private final AnswerPreview answers;
@@ -39,7 +39,7 @@ public class CaseAdvice {
     }
 
     static Finding pending(String reason) {
-        return new Finding(reason, null, List.of(), null, null, false);
+        return new Finding(reason, null, List.of(), null, null, false, false);
     }
 
     Finding check(ObjectKey key, ObjectKey ledger, CaseFeed feed, CaseStore.Row row, String line, Label label,
@@ -55,7 +55,7 @@ public class CaseAdvice {
         if (label == null) {
             if (row.edition() != null) return pending("原标签依据不可用，请复核");
             return new Finding("仅追问实物标签上的款式和批次", "型番とロット番号が分かるラベルの写真をいただけますか。",
-                    List.of(), CaseStore.digest("label-request-v1", row.objectId(), row.lineRef()), null, false);
+                    List.of(), CaseStore.digest("label-request-v1", row.objectId(), row.lineRef()), null, false, false);
         }
         if (intake.needsReview()) return pending(intake.missing());
         if (!access.visible(Workspace.PRODUCT, Field.SUMMARY, Action.READ).contains(ledger)
@@ -75,7 +75,7 @@ public class CaseAdvice {
         if (page != null && (!label.mapping().equals(page.mapping()) || page.observed() == null
                 || page.observed().isAfter(now) || page.position() == null || page.position().isBlank())) page = null;
         if (!result.basis().pending().isEmpty() || result.basis().decisions().isEmpty()) {
-            return new Finding("等候可对外答复的审核依据，无需再次索取标签", null, List.of(), null, page, false);
+            return new Finding("等候可对外答复的审核依据，无需再次索取标签", null, List.of(), null, page, false, false);
         }
         var citations = result.basis().decisions().stream().map(d -> new Citation(d.id(), d.version(),
                 d.evidenceRevision(), d.value(), d.unit())).toList();
@@ -83,10 +83,11 @@ public class CaseAdvice {
         var text = String.join(" ", Stream.of(List.of(reply.text()), reply.excerpts(), reply.conditions(),
                 List.of(reply.followUp())).flatMap(List::stream).filter(s -> !s.isBlank()).toList());
         boolean maximumOnly = result.basis().decisions().stream().allMatch(d -> d.part() == Part.MAX);
+        boolean resolved = reply.followUp().isBlank();
         String next = intake.missing();
-        if (reply.followUp().isBlank()) next = "只说明已核厚度条件，当前展示待核，购买时页面与责任待查";
+        if (resolved) next = "只说明已核厚度条件，当前展示待核，购买时页面与责任待查";
         else if (next.isEmpty()) next = maximumOnly ? "仅核实厚度上限，完整范围和边界待补" : "核实完整范围和适用边界";
         return new Finding(next, text, citations,
-                CaseStore.digest(result.ruleVersion(), row.market(), label, proof.id(), citations, text), page, maximumOnly);
+                CaseStore.digest(result.ruleVersion(), row.market(), label, proof.id(), citations, text), page, maximumOnly, resolved);
     }
 }

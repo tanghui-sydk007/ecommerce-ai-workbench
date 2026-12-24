@@ -176,25 +176,38 @@ describe('日店工单', () => {
     expect(when('2026-12-09T15:00:00Z')).toContain('12/10 00:00')
   })
 
-  it('已结束工单缺项时保留待核建议，已核答复闭环时仅提示页面独立核实', () => {
+  it('已结束工单缺项或未闭环时保留待核建议，已核答复闭环时仅提示页面独立核实', () => {
     const due = '2026-12-12T05:00:00Z'
     const incomplete = {
       item: { ticket: 'JP-1', due, ended: true },
       lineCount: 1, conflict: false,
       mail: [], history: [], handoffs: [], policies: [],
       intake: { model: 'v', language: 'ja-JP', intent: '安装适配', product: '桌下理线架', measurement: '40 mm', needsReview: false },
-      advice: { next: '仅追问实物标签上的款式和批次', citations: [], page: null },
+      advice: { next: '仅追问实物标签上的款式和批次', citations: [], page: null, maximumOnly: false, resolved: false },
+    } as unknown as Detail
+    const maxOnlyUnresolved = {
+      ...incomplete,
+      intake: { model: 'v', language: 'ja-JP', intent: '安装适配', product: '桌下理线架', measurement: '30 mm', needsReview: false },
+      advice: {
+        next: '仅核实厚度上限，完整范围和边界待补',
+        citations: [{ decision: 'd1', version: 1, evidenceRevision: 1, value: '35', unit: 'mm' }],
+        page: null, maximumOnly: true, resolved: false,
+      },
     } as unknown as Detail
     const complete = {
       ...incomplete,
       advice: {
         next: '只说明已核厚度条件，当前展示待核，购买时页面与责任待查',
         citations: [{ decision: 'd1', version: 1, evidenceRevision: 1, value: '35', unit: 'mm' }],
-        page: null,
+        page: null, maximumOnly: true, resolved: true,
       },
     } as unknown as Detail
 
-    for (const [data, expectPreserved] of [[incomplete, true], [complete, false]] as const) {
+    for (const [data, expectedPending] of [
+      [incomplete, '仅追问实物标签上的款式和批次'],
+      [maxOnlyUnresolved, '仅核实厚度上限，完整范围和边界待补'],
+      [complete, null],
+    ] as const) {
       const root = document.createElement('div')
       const app = createApp(CaseDetail, { data, staff: {}, busy: false, back: '#' })
       app.mount(root)
@@ -202,8 +215,8 @@ describe('日店工单', () => {
         const text = root.querySelector('.case-next p')?.textContent ?? ''
         expect(text).toContain('原工单沟通已结束')
         expect(text).toContain('页面问题仍需独立核实')
-        if (expectPreserved) {
-          expect(text).toContain('仅追问实物标签上的款式和批次')
+        if (expectedPending) {
+          expect(text).toContain(expectedPending)
         } else {
           expect(text).toBe('原工单沟通已结束，页面问题仍需独立核实。')
         }

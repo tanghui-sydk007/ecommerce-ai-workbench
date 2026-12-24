@@ -61,6 +61,7 @@ export interface Detail {
     publicText: string | null
     basis: string | null
     maximumOnly: boolean
+    resolved?: boolean
     citations: { decision: string, version: number, evidenceRevision: number, value: string, unit: string }[]
     page: null | { mapping: string, position: string, image: string | null, body: string | null, observed: string }
   }

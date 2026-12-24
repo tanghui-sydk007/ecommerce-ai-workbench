@@ -340,8 +340,9 @@ class CaseDeskIT {
         assertEquals(initial.counts(), desk.sync(feed, merchant, shop).counts());
         assertTrue(read(first).conflict());
         assertTrue(read(second).conflict());
+        assertEquals(3, read(first).mail().size());
         assertEquals(1, read(second).mail().size());
-        assertEquals("32 mm", read(first).intake().measurement());
+        assertNull(read(first).intake());
         assertNull(read(first).advice().publicText());
     }
 
@@ -1673,8 +1674,11 @@ class CaseDeskIT {
         var pending = read(first);
         var snapshot = pending.missingAtHandoff().get(pending.assignment());
         assertAll(() -> assertTrue(within.advice().next().contains("上限")),
+                () -> assertFalse(within.advice().resolved()),
                 () -> assertTrue(snapshot.contains("完整范围") && snapshot.contains("边界"), snapshot));
-        assertTrue(receive(mail("2", "m", 2, "a", 40)).advice().publicText().contains("範囲外"));
+        var outside = receive(mail("2", "m", 2, "a", 40));
+        assertTrue(outside.advice().publicText().contains("範囲外"));
+        assertTrue(outside.advice().resolved());
         assertTrue(receive(new Mail("3", "m", 3, "トレー取り付けの相談です。", "a", at))
                 .advice().next().contains("厚度及单位"));
         assertEquals(pending.missingAtHandoff(), read(first).missingAtHandoff());
@@ -1951,19 +1955,26 @@ class CaseDeskIT {
         when(feed.ticket(first)).thenReturn(a);
         desk.sync(feed, merchant, shop);
         var productAlias = new ObjectKey(merchant, shop, Workspace.PRODUCT, first.objectId());
+        var foreignLedger = new ObjectKey(UUID.randomUUID(), shop, Workspace.PRODUCT, ledger.objectId());
         when(feed.ticket(productAlias)).thenReturn(a);
         when(feed.attachment(any())).thenReturn(new Attachment("A", "photo.txt", "raw"));
         provision(admin -> admin.sql("""
                 insert into object_access(merchant_id,subject_id,store_id,workspace,object_id,field_name,operation)
-                select ?,?,?,'PRODUCT',?,field,op from (values ('ORIGINAL'),('ATTACHMENT')) f(field)
+                select ?,?,?,'PRODUCT',?,field,op from (values ('SUMMARY'),('ORIGINAL'),('ATTACHMENT')) f(field)
                 cross join (values ('READ'),('EDIT'),('EXPORT'),('MODEL_INPUT')) actions(op)
                 """).params(merchant, staff, shop, first.objectId()).update());
+        var endCmd = new Command(UUID.randomUUID(), 1, 1, Kind.END, null, null);
+        var release = new Assignments.Change(UUID.randomUUID(), 1, Assignments.Reason.HANDOFF);
         assertAll(
+                () -> assertThrows(AccessDeniedException.class, () -> desk.detail(feed, productAlias, ledger, null)),
+                () -> assertThrows(AccessDeniedException.class, () -> desk.assign(feed, productAlias, ledger, null,
+                        Assignments.Operation.RELEASE, release)),
                 () -> assertThrows(AccessDeniedException.class, () -> desk.export(productAlias)),
                 () -> assertThrows(AccessDeniedException.class, () -> desk.download(feed, productAlias)),
                 () -> assertThrows(AccessDeniedException.class, () -> desk.extract(feed, productAlias)),
-                () -> assertThrows(AccessDeniedException.class, () -> desk.change(feed, productAlias, ledger, null,
-                        new Command(UUID.randomUUID(), 1, 1, Kind.END, null, null))),
+                () -> assertThrows(AccessDeniedException.class, () -> desk.change(feed, productAlias, ledger, null, endCmd)),
+                () -> assertThrows(AccessDeniedException.class, () -> desk.change(feed, first, first, null, endCmd)),
+                () -> assertThrows(AccessDeniedException.class, () -> desk.change(feed, first, foreignLedger, null, endCmd)),
                 () -> assertThrows(AccessDeniedException.class, () -> desk.export(first)));
         provision(admin -> admin.sql("""
                 insert into object_access(merchant_id,subject_id,store_id,workspace,object_id,field_name,operation)
@@ -1986,7 +1997,7 @@ class CaseDeskIT {
         desk.sync(feed, merchant, shop);
         var disputed = read(first);
         assertAll(() -> assertTrue(disputed.conflict()), () -> assertNull(disputed.label()),
-                () -> assertFalse(disputed.labelChanged()),
+                () -> assertFalse(disputed.labelChanged()), () -> assertNull(disputed.intake()),
                 () -> assertThrows(CaseDesk.Conflict.class, () -> desk.extract(feed, first)));
     }
 }

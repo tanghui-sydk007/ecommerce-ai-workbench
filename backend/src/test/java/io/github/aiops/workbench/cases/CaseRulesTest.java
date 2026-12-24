@@ -513,7 +513,15 @@ class CaseRulesTest {
         for (var text : List.of("45mmは画像の数値ですが天板は30mmです。",
                 "45mmは画像の数値ですが先ほどの40mmは間違いです。",
                 "45mmは画像の数値ですが別の机の厚さを確認したいです。",
-                "45mmは画像の数値、天板は30mmです。")) {
+                "45mmは画像の数値、天板は30mmです。",
+                "天板はまだ測っていませんが、45mmは画像の数値です。",
+                "天板の厚さは分かりませんが、45mmは画像の数値です。",
+                "まだ測っていませんが、45mmは画像の数値です。",
+                "天板は30mmで45mmは画像の数値です。",
+                "天板は30mm、45mmは画像の数値です。",
+                "先ほどの40mmは間違いで45mmは画像の数値です。",
+                "先ほどの40mmは間違いましたが、45mmは画像の数値です。",
+                "45mmは画像の数値、机は30mmです、画像と同じです。")) {
             var result = followUp(text);
             assertNull(result.measurement(), text);
             assertTrue(result.needsReview(), text);
@@ -533,7 +541,8 @@ class CaseRulesTest {
             assertTrue(result.needsReview(), text);
             assertEquals("转人工核对桌板厚度及单位", result.missing(), text);
         }
-        for (var controlText : List.of("まだ届いていません。", "まだ試していません。", "脚の幅はまだ測っていません。")) {
+        for (var controlText : List.of("まだ届いていません。", "まだ試していません。",
+                "脚の幅はまだ測っていません。", "脚の幅は、まだ測っていません。", "横幅は、まだ測っていません。")) {
             var control = followUp(controlText);
             assertEquals("40 mm", control.measurement(), controlText);
             assertFalse(control.needsReview(), controlText);
@@ -543,14 +552,17 @@ class CaseRulesTest {
     @Test
     void commonJapaneseCancellationPhrasesPauseInstallationAdvice() {
         for (var text : List.of("やっぱり取り付けはやめました。", "設置は中止します。", "取り付けは諦めました。",
-                "もう取り付けません。", "取り付けは結構です。", "設置はもういいです。",
-                "取り付けはしません。領収書をください。")) {
+                "取り付けは諦めます。", "取り付けはあきらめます。", "取り付けはやっぱりやめました。",
+                "設置はやはり中止します。", "取り付けはやめましたが、領収書をください。",
+                "取り付けは結構ですが、領収書をください。", "もう取り付けません。",
+                "取り付けは結構です。", "設置はもういいです。", "取り付けはしません。領収書をください。")) {
             var result = followUp(text);
             assertNotEquals("安装适配", result.intent(), text);
             assertTrue(result.needsReview(), text);
             assertNull(result.measurement(), text);
         }
         for (var controlText : List.of("取り付けたいです。", "取り付けはできますか？",
+                "まだ取り付けはしませんが、確認したいです。",
                 "取り付けはやめるつもりはありません。", "取り付けはやめましょうか？")) {
             var control = followUp(controlText);
             assertEquals("安装适配", control.intent(), controlText);

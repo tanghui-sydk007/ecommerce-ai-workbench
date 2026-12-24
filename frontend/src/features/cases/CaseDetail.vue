@@ -55,8 +55,8 @@ const different = computed(() => {
 const nextStep = computed(() => {
   const next = props.data.advice.next
   if (!props.data.item.ended || props.data.conflict || props.data.lineCount > 1) return next
-  if (props.data.advice.citations.length > 0 && !props.data.intake?.needsReview
-      && Boolean(props.data.intake?.measurement)) {
+  if (props.data.advice.resolved && props.data.advice.citations.length > 0
+      && !props.data.intake?.needsReview && Boolean(props.data.intake?.measurement)) {
     return '原工单沟通已结束，页面问题仍需独立核实。'
   }
   return next ? `原工单沟通已结束，仍需核实：${next}；页面问题仍需独立核实。` : '原工单沟通已结束，页面问题仍需独立核实。'

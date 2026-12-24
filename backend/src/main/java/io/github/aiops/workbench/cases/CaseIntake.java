@@ -45,7 +45,8 @@ public final class CaseIntake {
     // A quoted reading and the state of the actual board can be separate assertions
     // in one sentence. Keep soft wraps and commas before a negation with their subject.
     private static final Pattern CLAUSE = Pattern.compile("[。!]+|(?<=なく)[、,]|(?<=なくて)[、,]|(?<=ですが)[、,]?"
-            + "|(?<=でしたが)[、,]?|(?<=けど)[、,]?|(?<=けれど)[、,]?|(?<=けれども)[、,]?|(?<=であり)[、,]?"
+            + "|(?<=でしたが)[、,]?|(?<=ませんが)[、,]?|(?<=ますが)[、,]?|(?<=ましたが)[、,]?"
+            + "|(?<=けど)[、,]?|(?<=けれど)[、,]?|(?<=けれども)[、,]?|(?<=であり)[、,]?"
             + "|(?<=で)[、,]|(?<=で)(?=" + DESK + "|" + BOARD + "|" + MEASURE + "|実際|訂正|修正|別|他|先ほど|先程)");
     private static final String REFERENCE = "(?:(?:商品|説明|掲載)?(?:画像|写真|図面|図)"
             + "|カタログ|仕様書|説明書|商品ページ|商品説明|マニュアル)";
@@ -87,7 +88,7 @@ public final class CaseIntake {
             + "|(?:" + MEASURE + "|" + DESK + ")[^。!]*(?:未(?:計測|測定|実測)"
             + "|(?:測った|(?:測定|計測|実測)した)こと(?:が|は|も)?(?:ありません|ない|無い|なく)"
             + "|(?:測[っれ]|(?:測定|計測|実測)し)て(?:は)?(?:いな|いません|ません|おりません|おらず|ない))"
-            + "|(?:^|[、,])(?:(?:すみません|すいません|申し訳(?:あり|ござい)ません|実は)[、,]?)*まだ"
+            + "|^(?:(?:すみません|すいません|申し訳(?:あり|ござい)ません|実は)[、,]?)*まだ"
             + "(?:測[っれ]|(?:測定|計測|実測)し)て(?:は)?(?:いな|いません|ません|おりません|おらず|ない)");
     private static final Pattern UNITLESS = Pattern.compile(
             "(?:" + BOARD + "|(?:厚さ|厚み|実測値?|寸法)(?:は|が|:)?)"
@@ -189,10 +190,13 @@ public final class CaseIntake {
                 var indirect = INDIRECT_READING.matcher(clause);
                 var retracted = negative.matches() ? negative : indirect.find() ? indirect : null;
                 // Attributing a particular number to an image does not settle whether
-                // the buyer measured the board. Check the remaining statement independently.
-                String status = retracted == indirect ? clause.substring(indirect.end()) : clause;
-                boolean unmeasured = UNKNOWN.matcher(status).find() || NOT_YET_MEASURED.matcher(status).find();
-                if (unmeasured || UNITLESS.matcher(status).find()) {
+                // the buyer measured the board. Check both surrounding fragments independently.
+                var fragments = retracted == indirect
+                        ? List.of(clause.substring(0, indirect.start()).strip(), clause.substring(indirect.end()).strip())
+                        : List.of(clause);
+                boolean unmeasured = fragments.stream().anyMatch(
+                        s -> !s.isEmpty() && (UNKNOWN.matcher(s).find() || NOT_YET_MEASURED.matcher(s).find()));
+                if (unmeasured || fragments.stream().anyMatch(s -> !s.isEmpty() && UNITLESS.matcher(s).find())) {
                     assertions.clear();
                     missing = true;
                 }
@@ -207,13 +211,16 @@ public final class CaseIntake {
                         denied.add(value);
                         assertions.remove(value);
                     }
-                    if (retracted == indirect && !status.isEmpty()) {
-                        if (WITHDRAWAL.matcher(status).find() || OTHER_DESK.matcher(status).find()
-                                || NEW_TARGET.matcher(status).find() || NO_ACTUAL_VALUE.matcher(status).find()) {
-                            assertions.clear();
-                            withdrawal = true;
-                        } else if (LENGTH_MENTION.matcher(status).find() && !referenceOnly(status)) {
-                            uncertain = true;
+                    if (retracted == indirect) {
+                        for (String fragment : fragments) {
+                            if (fragment.isEmpty()) continue;
+                            if (WITHDRAWAL.matcher(fragment).find() || OTHER_DESK.matcher(fragment).find()
+                                    || NEW_TARGET.matcher(fragment).find() || NO_ACTUAL_VALUE.matcher(fragment).find()) {
+                                assertions.clear();
+                                withdrawal = true;
+                            } else if (LENGTH_MENTION.matcher(fragment).find() && !referenceOnly(fragment)) {
+                                uncertain = true;
+                            }
                         }
                     }
                     // A bare number can complete "not X, but Y". A quotation needs an actual measurement.
@@ -263,6 +270,7 @@ public final class CaseIntake {
 
     private static boolean referenceOnly(String clause) {
         return !clause.contains("天板") && !clause.contains("実測") && !clause.contains("厚")
+                && !clause.contains("机") && !clause.contains("デスク")
                 && (REFERENCE_MENTION.matcher(clause).find() || clause.contains("上限") || clause.contains("まで"));
     }
 

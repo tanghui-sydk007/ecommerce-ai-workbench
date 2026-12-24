@@ -153,6 +153,7 @@ class CaseStore {
     }
 
     private void ingestTicket(ObjectKey key, Ticket ticket) {
+        if (key.workspace() != Workspace.CASE) throw new AccessDeniedException("Unavailable");
         var actor = access.require(key, Field.ORIGINAL, Action.EDIT).subjectId();
         if (invalidKey(ticket.market()) || ticket.zone() == null) throw new CaseDesk.Conflict();
         var now = clock.instant();
