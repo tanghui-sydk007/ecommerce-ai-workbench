@@ -82,11 +82,12 @@ CREATE TABLE connector_action_key (
     status text NOT NULL DEFAULT 'RESERVED' CHECK (status IN ('RESERVED', 'SUCCEEDED', 'UNKNOWN', 'FAILED')),
     actor_id uuid NOT NULL,
     receipt_ref text,
-    error_detail text,
+    error_detail text CHECK (error_detail IS NULL OR length(error_detail) <= 512),
     created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     PRIMARY KEY (merchant_id, store_id, action_key),
-    CHECK ((status = 'SUCCEEDED') = (receipt_ref IS NOT NULL AND length(trim(receipt_ref)) > 0))
+    CHECK ((status = 'SUCCEEDED' AND receipt_ref IS NOT NULL AND length(trim(receipt_ref)) BETWEEN 1 AND 256)
+        OR (status <> 'SUCCEEDED' AND receipt_ref IS NULL))
 );
 
 ALTER TABLE connector_connection ENABLE ROW LEVEL SECURITY;
@@ -107,6 +108,15 @@ CREATE POLICY merchant_connector_envelope ON connector_envelope
     USING (merchant_id = nullif(current_setting('workbench.merchant', true), '')::uuid)
     WITH CHECK (merchant_id = nullif(current_setting('workbench.merchant', true), '')::uuid
             AND ingested_by = nullif(current_setting('workbench.subject', true), '')::uuid);
+CREATE POLICY active_connection_envelope ON connector_envelope AS RESTRICTIVE FOR INSERT
+    WITH CHECK (EXISTS (
+        SELECT 1 FROM connector_connection c
+         WHERE c.merchant_id = connector_envelope.merchant_id
+           AND c.store_id = connector_envelope.store_id
+           AND c.connection_id = connector_envelope.connection_id
+           AND c.source_system = connector_envelope.source_system
+           AND c.status = 'ACTIVE'
+    ));
 
 ALTER TABLE connector_conflict ENABLE ROW LEVEL SECURITY;
 ALTER TABLE connector_conflict FORCE ROW LEVEL SECURITY;
@@ -114,6 +124,15 @@ CREATE POLICY merchant_connector_conflict ON connector_conflict
     USING (merchant_id = nullif(current_setting('workbench.merchant', true), '')::uuid)
     WITH CHECK (merchant_id = nullif(current_setting('workbench.merchant', true), '')::uuid
             AND detected_by = nullif(current_setting('workbench.subject', true), '')::uuid);
+CREATE POLICY active_connection_conflict ON connector_conflict AS RESTRICTIVE FOR INSERT
+    WITH CHECK (EXISTS (
+        SELECT 1 FROM connector_connection c
+         WHERE c.merchant_id = connector_conflict.merchant_id
+           AND c.store_id = connector_conflict.store_id
+           AND c.connection_id = connector_conflict.connection_id
+           AND c.source_system = connector_conflict.source_system
+           AND c.status = 'ACTIVE'
+    ));
 
 ALTER TABLE connector_action_key ENABLE ROW LEVEL SECURITY;
 ALTER TABLE connector_action_key FORCE ROW LEVEL SECURITY;

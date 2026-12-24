@@ -34,8 +34,13 @@ public final class EnvelopeValidator {
     private static final Pattern ASCII_CURRENCY = Pattern.compile("^[A-Z]{3}$");
     private static final Pattern ASCII_DECIMAL = Pattern.compile("^\\d+(?:\\.\\d+)?$");
     private static final Pattern NON_LETTERS = Pattern.compile("[^a-z]");
+    private static final Pattern CAMEL_UPPER = Pattern.compile("([A-Z]+)([A-Z][a-z])");
+    private static final Pattern CAMEL_BOUNDARY = Pattern.compile("([a-z0-9])([A-Z])");
+    private static final Pattern NON_ALNUM = Pattern.compile("[^a-zA-Z0-9]+");
+    private static final Pattern TRAILING_DIGITS = Pattern.compile("\\d+$");
     private static final Set<String> TENANT_OVERRIDE_COMPACT = Set.of(
             "merchantid", "merchantids", "storeid", "storeids", "tenantid", "tenantids");
+    private static final Set<String> EXTRA_SENSITIVE_TOKENS = Set.of("street", "postal", "card");
     private static final Set<String> ALLOWED_TOP_KEYS = Set.of(
             "contractVersion", "recordType", "sourceSystem", "connectionId",
             "sourceEventId", "sourceRevision", "observedAt", "receivedAt",
@@ -66,6 +71,12 @@ public final class EnvelopeValidator {
         return SCHEMAS.keySet();
     }
 
+    /** Returns true if a key is forbidden as either a tenant override or sensitive PII/credential key. */
+    public static boolean isForbiddenPayloadKey(String key) {
+        if (key == null || key.isBlank() || key.indexOf('\u0000') >= 0) return true;
+        return isTenantOverrideKey(key) || isSensitiveKey(key);
+    }
+
     /** Validate a raw untrusted JSON object map (enforcing strict top-level key allowlist). */
     public static List<ValidationError> validateRawMap(Map<?, ?> raw, Instant ingestedAt) {
         var errors = new ArrayList<ValidationError>();
@@ -78,11 +89,15 @@ public final class EnvelopeValidator {
                 errors.add(new ValidationError("UNKNOWN_FIELD", String.valueOf(rawKey), "Top-level keys must be strings"));
                 continue;
             }
+            if (k.indexOf('\u0000') >= 0) {
+                errors.add(new ValidationError("INVALID_FIELD", k, "Top-level key must not contain NUL bytes"));
+                continue;
+            }
             if (!ALLOWED_TOP_KEYS.contains(k)) {
                 if (isTenantOverrideKey(k)) {
                     errors.add(new ValidationError("FORBIDDEN_TENANT_OVERRIDE", k,
                             "Server binds tenant/store; reject client field " + k));
-                } else if (FieldSetPruner.isForbiddenKey(k)) {
+                } else if (isSensitiveKey(k)) {
                     errors.add(new ValidationError("SENSITIVE_FIELD", k, "Forbidden sensitive top-level key: " + k));
                 } else {
                     errors.add(new ValidationError("UNKNOWN_FIELD", k, "Unsupported top-level key: " + k));
@@ -226,10 +241,12 @@ public final class EnvelopeValidator {
 
     public static String computeContentDigest(String recordType, String dataClass, String locator,
                                               Instant observedAtUtc, Object canonicalPayload) {
+        String iso = observedAtUtc.toString();
+        String utcIso = iso.endsWith("Z") ? iso.substring(0, iso.length() - 1) + "+00:00" : iso;
         var wrapper = new TreeMap<String, Object>();
         wrapper.put("dataClass", dataClass);
         wrapper.put("locator", locator);
-        wrapper.put("observedAtUtc", observedAtUtc.toString());
+        wrapper.put("observedAtUtc", utcIso);
         wrapper.put("payload", canonicalPayload);
         wrapper.put("recordType", recordType);
         return sha256Hex(JSON.writeValueAsString(wrapper));
@@ -267,6 +284,9 @@ public final class EnvelopeValidator {
                 if (!(entry.getKey() instanceof String k)) {
                     throw new IllegalArgumentException("Map keys must be strings");
                 }
+                if (k.indexOf('\u0000') >= 0) {
+                    throw new IllegalArgumentException("NUL byte not permitted in map key");
+                }
                 sorted.put(k, canonicalize(entry.getValue()));
             }
             return sorted;
@@ -302,10 +322,12 @@ public final class EnvelopeValidator {
                 String path = prefix + "." + rawKey;
                 if (!(rawKey instanceof String k)) {
                     errors.add(new ValidationError("INVALID_FIELD", path, "Payload object keys must be strings"));
+                } else if (k.indexOf('\u0000') >= 0) {
+                    errors.add(new ValidationError("INVALID_FIELD", path, "NUL byte not allowed in map key"));
                 } else if (isTenantOverrideKey(k)) {
                     errors.add(new ValidationError("FORBIDDEN_TENANT_OVERRIDE", path,
                             "Server binds tenant/store; reject client field " + k));
-                } else if (FieldSetPruner.isForbiddenKey(k)) {
+                } else if (isSensitiveKey(k)) {
                     errors.add(new ValidationError("SENSITIVE_FIELD", path, "Forbidden sensitive key: " + k));
                 }
                 scanValue(entry.getValue(), path, errors);
@@ -330,6 +352,29 @@ public final class EnvelopeValidator {
         return (lower.contains("merchant") || lower.contains("store") || lower.contains("tenant"))
                 && (lower.endsWith("_id") || lower.endsWith("_ids") || lower.endsWith("id") || lower.endsWith("ids"))
                 && FieldSetPruner.isForbiddenKey(key);
+    }
+
+    private static boolean isSensitiveKey(String key) {
+        if (FieldSetPruner.isForbiddenKey(key)) return true;
+        String compact = NON_LETTERS.matcher(key.toLowerCase(Locale.ROOT)).replaceAll("");
+        if (compact.contains("fullname")) return true;
+        var tokens = tokenizeKey(key);
+        for (String tok : tokens) {
+            if (EXTRA_SENSITIVE_TOKENS.contains(tok)) return true;
+        }
+        return tokens.contains("full") && tokens.contains("name");
+    }
+
+    private static Set<String> tokenizeKey(String key) {
+        String s = CAMEL_UPPER.matcher(key).replaceAll("$1_$2");
+        s = CAMEL_BOUNDARY.matcher(s).replaceAll("$1_$2");
+        String[] parts = NON_ALNUM.split(s.toLowerCase(Locale.ROOT));
+        var out = new java.util.LinkedHashSet<String>();
+        for (String part : parts) {
+            String clean = TRAILING_DIGITS.matcher(part).replaceAll("");
+            if (!clean.isEmpty()) out.add(clean);
+        }
+        return out;
     }
 
     private static Instant validateTypedField(String name, FieldKind kind, Object value, List<ValidationError> errors) {
@@ -419,7 +464,12 @@ public final class EnvelopeValidator {
                     field + " must be a non-empty ISO-8601 timestamp"));
             return null;
         }
-        String raw = ((String) value).trim();
+        String raw = (String) value;
+        if (!raw.equals(raw.trim())) {
+            errors.add(new ValidationError("INVALID_TIMESTAMP", field,
+                    field + " must not contain leading or trailing whitespace"));
+            return null;
+        }
         try {
             return OffsetDateTime.parse(raw).toInstant();
         } catch (DateTimeParseException e) {

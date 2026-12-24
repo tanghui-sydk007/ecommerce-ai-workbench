@@ -157,11 +157,37 @@ class ConnectorIngestIT {
         assertTrue(connector.listConnections(scopeMerchantB).isEmpty());
         assertThrows(AccessDeniedException.class, () -> connector.ingest(scopeMerchantB, variantV1));
 
-        // 4. Pausing or revoking connection immediately blocks subsequent ingestion; REVOKED is irreversible.
+        // 4. Pausing or revoking connection immediately blocks subsequent ingestion (even for invalid payloads); REVOKED is irreversible.
         loginAs(merchantA, actor);
         assertEquals(ConnectionStatus.PAUSED,
                 connector.updateConnectionStatus(scopeA, "conn-odoo-east-01", ConnectionStatus.PAUSED).status());
         assertThrows(AccessDeniedException.class, () -> connector.ingest(scopeA, variantV1));
+        assertThrows(AccessDeniedException.class, () -> connector.ingest(scopeA, invalidPii));
+
+        // Verify batch isolates NUL map keys and whitespace-padded timestamps without crashing sibling items.
+        connector.registerConnection(scopeA, "conn-odoo-batch-02", "odoo-sandbox", AdapterKind.ODOO_SANDBOX);
+        var nulKeyEnv = new ConnectorEnvelope(
+                "1.0", "catalog.variant", "odoo-sandbox", "conn-odoo-batch-02",
+                "product.product:201", "1", "2026-12-12T00:00:00Z", "2026-12-12T00:00:10Z",
+                "TEST", "odoo://product.product/201",
+                Map.of("productRef", "P1", "variantRef", "B", "sku", "S1", "title", "Nul",
+                        "attributes", Map.of("k\u0000bad", "v")));
+        var paddedTsEnv = new ConnectorEnvelope(
+                "1.0", "catalog.variant", "odoo-sandbox", "conn-odoo-batch-02",
+                "product.product:202", "1", " 2026-12-12T00:00:00Z ", "2026-12-12T00:00:10Z",
+                "TEST", "odoo://product.product/202",
+                Map.of("productRef", "P1", "variantRef", "B", "sku", "S1", "title", "Padded",
+                        "attributes", Map.of()));
+        var validSibling = new ConnectorEnvelope(
+                "1.0", "catalog.variant", "odoo-sandbox", "conn-odoo-batch-02",
+                "product.product:203", "1", "2026-12-12T00:00:00Z", "2026-12-12T00:00:10Z",
+                "TEST", "odoo://product.product/203",
+                Map.of("productRef", "P1", "variantRef", "B", "sku", "S1", "title", "Good Sibling",
+                        "attributes", Map.of()));
+        var isolatedReport = connector.ingestBatch(scopeA, List.of(nulKeyEnv, paddedTsEnv, validSibling));
+        assertEquals(3, isolatedReport.total());
+        assertEquals(1, isolatedReport.accepted());
+        assertEquals(2, isolatedReport.rejected());
 
         assertEquals(ConnectionStatus.REVOKED,
                 connector.updateConnectionStatus(scopeA, "conn-odoo-east-01", ConnectionStatus.REVOKED).status());
@@ -183,20 +209,27 @@ class ConnectorIngestIT {
         Map<String, Object> refundParams = Map.of(
                 "orderRef", "JP-ORD-204", "sku", "CABLE-01-B", "quantity", 1,
                 "amount", "3980", "currency", "JPY");
+        String independentDigest = ConnectorIngestService.computeActionRequestDigest("refund.simulate", refundParams);
 
-        // Reject PII / tenant overrides in action parameters.
+        // Reject PII (including street/postal/card), tenant overrides, and NUL map keys in action parameters.
         assertThrows(IllegalArgumentException.class, () -> connector.reserveAction(
                 case1, "act:pii:1", "refund.simulate", Map.of("merchantId", "evil", "orderRef", "O1")));
+        assertThrows(IllegalArgumentException.class, () -> connector.reserveAction(
+                case1, "act:pii:2", "refund.simulate", Map.of("billingStreet", "123 Main", "orderRef", "O1")));
+        assertThrows(IllegalArgumentException.class, () -> connector.reserveAction(
+                case1, "act:nul:1", "refund.simulate", Map.of("note\u0000x", "bad")));
 
         // 1. Pre-reserve action key -> RESERVED; concurrent re-reserve while RESERVED throws Conflict.
         var reserved = connector.reserveAction(case1, "act:refund:jp-204:1", "refund.simulate", refundParams);
         assertEquals(ActionStatus.RESERVED, reserved.status());
+        assertEquals(independentDigest, reserved.requestDigest());
         assertThrows(ConnectorIngestService.Conflict.class, () ->
                 connector.reserveAction(case1, "act:refund:jp-204:1", "refund.simulate", refundParams));
 
-        // Cross-object contention on same action key throws Conflict.
+        // Cross-object contention on same action key throws Conflict; cross-object get/settle throws AccessDeniedException.
         assertThrows(ConnectorIngestService.Conflict.class, () ->
                 connector.reserveAction(case2, "act:refund:jp-204:1", "refund.simulate", refundParams));
+        assertThrows(AccessDeniedException.class, () -> connector.getAction(case2, "act:refund:jp-204:1"));
 
         // 2. Lost receipt -> UNKNOWN blocks blind retry until explicitly reconciled.
         var unknown = connector.markActionUnknown(case1, "act:refund:jp-204:1", "Upstream timeout after POST");
@@ -205,13 +238,25 @@ class ConnectorIngestIT {
         assertThrows(ConnectorIngestService.Conflict.class, () ->
                 connector.reserveAction(case1, "act:refund:jp-204:1", "refund.simulate", refundParams));
 
-        // Reconciling with mismatched digest fails Conflict; matching digest settles UNKNOWN -> SUCCEEDED.
+        // Reject NUL/overlong detail even when upstreamSucceeded == true.
+        assertThrows(IllegalArgumentException.class, () -> connector.reconcileAction(
+                case1, "act:refund:jp-204:1", independentDigest, true, "RCPT-8801", "bad\u0000detail"));
+        assertThrows(IllegalArgumentException.class, () -> connector.reconcileAction(
+                case1, "act:refund:jp-204:1", independentDigest, true, "RCPT-8801", "x".repeat(513)));
+
+        // Reconciling with mismatched digest fails Conflict; independently computed matching digest settles UNKNOWN -> SUCCEEDED.
         assertThrows(ConnectorIngestService.Conflict.class, () -> connector.reconcileAction(
                 case1, "act:refund:jp-204:1", "0".repeat(64), true, "RCPT-8801", "Reconciled"));
         var reconciled = connector.reconcileAction(
-                case1, "act:refund:jp-204:1", reserved.requestDigest(), true, "RCPT-8801", "Confirmed upstream");
+                case1, "act:refund:jp-204:1", independentDigest, true, "RCPT-8801", "Confirmed upstream");
         assertEquals(ActionStatus.SUCCEEDED, reconciled.status());
         assertEquals("RCPT-8801", reconciled.receiptRef());
+
+        // Terminal SUCCEEDED action cannot be re-settled or re-reconciled.
+        assertThrows(ConnectorIngestService.Conflict.class, () -> connector.settleAction(
+                case1, "act:refund:jp-204:1", independentDigest, "RCPT-DUP"));
+        assertThrows(ConnectorIngestService.Conflict.class, () -> connector.reconcileAction(
+                case1, "act:refund:jp-204:1", independentDigest, false, null, "Cannot revert"));
 
         // Idempotent replay of SUCCEEDED action returns existing receipt without duplicate write; changed params throw Conflict.
         var replay = connector.reserveAction(case1, "act:refund:jp-204:1", "refund.simulate", refundParams);
@@ -223,7 +268,7 @@ class ConnectorIngestIT {
 
         // 3. Direct settlement path (RESERVED -> SUCCEEDED) and UNKNOWN -> FAILED path.
         var direct = connector.reserveAction(case1, "act:refund:jp-204:2", "refund.simulate", refundParams);
-        var settled = connector.settleAction(case1, "act:refund:jp-204:2", direct.requestDigest(), "RCPT-8802");
+        var settled = connector.settleAction(case1, "act:refund:jp-204:2", independentDigest, "RCPT-8802");
         assertEquals(ActionStatus.SUCCEEDED, settled.status());
         assertEquals("RCPT-8802", connector.getAction(case1, "act:refund:jp-204:2").receiptRef());
 

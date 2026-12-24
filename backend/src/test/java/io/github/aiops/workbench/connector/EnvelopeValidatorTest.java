@@ -41,11 +41,32 @@ class EnvelopeValidatorTest {
             var errors = EnvelopeValidator.validateRawMap(records.get(i), NOW);
             assertTrue(errors.isEmpty(), "Expected sample envelope " + i + " to pass, got: " + errors);
         }
+
+        // Cross-language SHA-256 digest parity with Python ops/sandbox/contract.py on sample_envelopes.json[0].
+        Map<String, Object> first = records.getFirst();
+        @SuppressWarnings("unchecked")
+        var firstEnv = new ConnectorEnvelope(
+                (String) first.get("contractVersion"), (String) first.get("recordType"),
+                (String) first.get("sourceSystem"), (String) first.get("connectionId"),
+                (String) first.get("sourceEventId"), (String) first.get("sourceRevision"),
+                (String) first.get("observedAt"), (String) first.get("receivedAt"),
+                (String) first.get("dataClass"), (String) first.get("locator"),
+                (Map<String, Object>) first.get("payload"));
+        assertEquals("8a9f6688fd7b181c955c5111e844650baa2f88159414991eecfd4857bb008573",
+                EnvelopeValidator.validateAndNormalize(firstEnv, NOW).contentDigest());
     }
 
     @Test
-    void rejectsTenantOverrideSensitiveKeysTimestampErrorsAndCurrencyScaleMismatches() {
-        // Tenant override & sensitive nested keys rejected
+    void rejectsTenantOverrideSensitiveKeysNulMapKeysWhitespaceTimestampsAndCurrencyScaleMismatches() {
+        // Tenant override & sensitive nested keys (including street, postal, card, contactFullName) rejected; safe controls allowed.
+        for (String sensitiveKey : List.of("street", "billingStreet", "postal", "shippingPostal",
+                "card", "paymentCard", "cardLast4", "contactFullName", "person_full_name", "customerEmail")) {
+            assertTrue(EnvelopeValidator.isForbiddenPayloadKey(sensitiveKey), "Should reject PII key: " + sensitiveKey);
+        }
+        for (String safeKey : List.of("cardboard", "automobile", "headphone", "restoreId", "color")) {
+            assertFalse(EnvelopeValidator.isForbiddenPayloadKey(safeKey), "Should allow safe key: " + safeKey);
+        }
+
         var withTenantAndPii = new ConnectorEnvelope(
                 "1.0", "catalog.variant", "odoo-sandbox", "conn-odoo-01",
                 "product:1", "1", "2026-12-12T09:00:00+09:00", "2026-12-12T09:00:10+09:00",
@@ -53,10 +74,20 @@ class EnvelopeValidatorTest {
                 Map.of(
                         "productRef", "CABLE-01", "variantRef", "B", "sku", "CABLE-01-B",
                         "title", "Cable Tray",
-                        "attributes", Map.of("merchantId", "evil", "customerEmail", "x@y.com")));
+                        "attributes", Map.of("merchantId", "evil", "billingStreet", "123 Main", "note\u0000x", "nul")));
         var errs = EnvelopeValidator.validate(withTenantAndPii, NOW);
         assertTrue(errs.stream().anyMatch(e -> "FORBIDDEN_TENANT_OVERRIDE".equals(e.code())));
         assertTrue(errs.stream().anyMatch(e -> "SENSITIVE_FIELD".equals(e.code())));
+        assertTrue(errs.stream().anyMatch(e -> "INVALID_FIELD".equals(e.code()) && e.message().contains("NUL")));
+
+        // Whitespace-padded timestamps rejected consistently by validate() (never crashing validateAndNormalize).
+        var paddedTs = new ConnectorEnvelope(
+                "1.0", "catalog.variant", "odoo-sandbox", "conn-odoo-01",
+                "product:1", "1", " 2026-12-12T09:00:00+09:00 ", "2026-12-12T09:00:10+09:00",
+                "TEST", "odoo://product.product/1",
+                Map.of("productRef", "P1", "variantRef", "V1", "sku", "S1", "title", "T", "attributes", Map.of()));
+        assertTrue(EnvelopeValidator.validate(paddedTs, NOW).stream()
+                .anyMatch(e -> "INVALID_TIMESTAMP".equals(e.code())));
 
         // Inverted timestamps and missing timezone offset rejected
         var badTime = new ConnectorEnvelope(
@@ -129,11 +160,12 @@ class EnvelopeValidatorTest {
     }
 
     @Test
-    void odooSandboxNormalizerTranslatesRecordsAndStripsNestedSensitiveAttributes() {
+    void odooSandboxNormalizerTranslatesRecordsPreservesNumericRevisionAndStripsNestedSensitiveAttributes() {
         var variant = OdooSandboxNormalizer.normalizeVariant(
                 "conn-odoo-east-01", "2026-12-12T09:00:00+09:00", "2026-12-12T09:00:05+09:00", DataClass.TEST,
                 Map.of(
                         "id", 101,
+                        "write_revision", 2,
                         "product_tmpl_code", "CABLE-01",
                         "variant_code", "B",
                         "default_code", "CABLE-01-B",
@@ -141,14 +173,18 @@ class EnvelopeValidatorTest {
                         "attributes", Map.of(
                                 "color", "matte-black",
                                 "customerEmail", "leak@example.com",
-                                "nested", Map.of("merchantId", "forged", "material", "steel"))));
+                                "billingStreet", "secret-st",
+                                "nested", Map.of("merchantId", "forged", "contactFullName", "Jane", "material", "steel"))));
+        assertEquals("2", variant.sourceRevision());
         assertTrue(EnvelopeValidator.validate(variant, NOW).isEmpty());
         @SuppressWarnings("unchecked")
         var attrs = (Map<String, Object>) variant.payload().get("attributes");
         assertFalse(attrs.containsKey("customerEmail"));
+        assertFalse(attrs.containsKey("billingStreet"));
         @SuppressWarnings("unchecked")
         var nested = (Map<String, Object>) attrs.get("nested");
         assertFalse(nested.containsKey("merchantId"));
+        assertFalse(nested.containsKey("contactFullName"));
         assertEquals("steel", nested.get("material"));
 
         var lot = OdooSandboxNormalizer.normalizeLot(
@@ -182,5 +218,11 @@ class EnvelopeValidatorTest {
                 Map.of("id", 7701, "order_name", "US-ORD-301", "event_kind", "PARTIAL_REFUND",
                         "amount_str", "12.50", "currency_code", "USD", "settlement_ref", "SET-1", "item_count", 1));
         assertTrue(EnvelopeValidator.validate(refund, NOW).isEmpty());
+
+        // Malformed item_count string is rejected instead of silently dropped.
+        assertThrows(IllegalArgumentException.class, () -> OdooSandboxNormalizer.normalizeReturnRefund(
+                "conn-odoo-east-01", "2026-12-12T09:20:00-05:00", "2026-12-12T09:20:10-05:00", DataClass.TEST,
+                Map.of("id", 7702, "order_name", "US-ORD-301", "event_kind", "PARTIAL_REFUND",
+                        "amount_str", "12.50", "currency_code", "USD", "item_count", "-3")));
     }
 }

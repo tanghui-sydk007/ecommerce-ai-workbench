@@ -1,16 +1,19 @@
 package io.github.aiops.workbench.connector;
 
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 import io.github.aiops.workbench.evidence.Revisions.DataClass;
-import io.github.aiops.workbench.security.FieldSetPruner;
 
 /**
  * Pure read-only thin adapter translating Odoo Community sandbox JSON-RPC record maps
  * into platform-agnostic {@link ConnectorEnvelope} v1.0 records.
- * Enforces contract invariants: strips PII/tenant keys, refuses blank lots (no default lot fallback),
- * refuses missing payment currency/amount, and never infers lot proof from order timestamps.
+ * Enforces contract invariants: recursively strips PII/tenant keys with full contract parity,
+ * preserves numeric or string write revisions, refuses blank lots, refuses missing payment
+ * currency/amount, and never infers lot proof from order timestamps.
  */
 public final class OdooSandboxNormalizer {
     public static final String SOURCE_SYSTEM = "odoo-sandbox";
@@ -22,7 +25,7 @@ public final class OdooSandboxNormalizer {
             Map<String, Object> odooProduct) {
         requireInputs(connectionId, observedAt, receivedAt, dataClass, odooProduct);
         String id = requireRef(odooProduct.get("id"), "id");
-        String revision = optionalString(odooProduct.get("write_revision"), "1");
+        String revision = optionalRevision(odooProduct.get("write_revision"));
         String sku = requireString(odooProduct.get("default_code"), "default_code");
         String title = requireString(odooProduct.get("name"), "name");
         String productRef = requireString(odooProduct.get("product_tmpl_code"), "product_tmpl_code");
@@ -31,18 +34,7 @@ public final class OdooSandboxNormalizer {
         Map<String, Object> safeAttrs = Map.of();
         Object rawAttrs = odooProduct.get("attributes");
         if (rawAttrs instanceof Map<?, ?> attrMap) {
-            var typed = new LinkedHashMap<String, Object>();
-            for (var entry : attrMap.entrySet()) {
-                if (entry.getKey() instanceof String k) {
-                    typed.put(k, entry.getValue());
-                }
-            }
-            var pruned = FieldSetPruner.prune(
-                    java.util.Set.of(io.github.aiops.workbench.security.AccessControl.Field.SUMMARY),
-                    Map.of(io.github.aiops.workbench.security.AccessControl.Field.SUMMARY, typed));
-            @SuppressWarnings("unchecked")
-            Map<String, Object> sanitized = (Map<String, Object>) pruned.payload().getOrDefault("summary", Map.of());
-            safeAttrs = sanitized;
+            safeAttrs = sanitizeMap(attrMap);
         }
         var payload = new LinkedHashMap<String, Object>();
         payload.put("productRef", productRef);
@@ -62,7 +54,7 @@ public final class OdooSandboxNormalizer {
             Map<String, Object> odooLot) {
         requireInputs(connectionId, observedAt, receivedAt, dataClass, odooLot);
         String id = requireRef(odooLot.get("id"), "id");
-        String revision = optionalString(odooLot.get("write_revision"), "1");
+        String revision = optionalRevision(odooLot.get("write_revision"));
         // Never coerce unknown/blank lot names into a generic fallback lot.
         String lotRef = requireString(odooLot.get("name"), "name");
         String variantRef = requireString(odooLot.get("variant_code"), "variant_code");
@@ -88,7 +80,7 @@ public final class OdooSandboxNormalizer {
             Map<String, Object> odooLine) {
         requireInputs(connectionId, observedAt, receivedAt, dataClass, odooLine);
         String id = requireRef(odooLine.get("id"), "id");
-        String revision = optionalString(odooLine.get("write_revision"), "1");
+        String revision = optionalRevision(odooLine.get("write_revision"));
         String orderRef = requireString(odooLine.get("order_name"), "order_name");
         String lineRef = requireString(odooLine.get("line_ref"), "line_ref");
         String storeRef = requireString(odooLine.get("store_ref"), "store_ref");
@@ -131,7 +123,7 @@ public final class OdooSandboxNormalizer {
             Map<String, Object> odooMove) {
         requireInputs(connectionId, observedAt, receivedAt, dataClass, odooMove);
         String id = requireRef(odooMove.get("id"), "id");
-        String revision = optionalString(odooMove.get("write_revision"), "1");
+        String revision = optionalRevision(odooMove.get("write_revision"));
         String orderRef = requireString(odooMove.get("order_name"), "order_name");
         String eventKind = requireString(odooMove.get("event_kind"), "event_kind");
         String amount = requireString(odooMove.get("amount_str"), "amount_str");
@@ -145,8 +137,10 @@ public final class OdooSandboxNormalizer {
         if (odooMove.get("settlement_ref") instanceof String s && !s.isBlank()) {
             payload.put("settlementRef", s.trim());
         }
-        if (odooMove.get("item_count") instanceof Number n) {
-            if (n.intValue() < 1 || n.doubleValue() != n.intValue()) {
+        Object itemCount = odooMove.get("item_count");
+        // Odoo uses boolean false for unset optional fields; reject any other non-positive-int type.
+        if (itemCount != null && !Boolean.FALSE.equals(itemCount)) {
+            if (!(itemCount instanceof Number n) || n.intValue() < 1 || n.doubleValue() != n.intValue()) {
                 throw new IllegalArgumentException("item_count must be a positive integer");
             }
             payload.put("itemCount", n.intValue());
@@ -156,6 +150,31 @@ public final class OdooSandboxNormalizer {
                 EnvelopeValidator.CONTRACT_VERSION, "fulfillment.return_refund", SOURCE_SYSTEM, connectionId,
                 "account.move:" + id, revision, observedAt, receivedAt, dataClass.name(),
                 "odoo://account.move/" + id, Map.copyOf(payload));
+    }
+
+    private static Map<String, Object> sanitizeMap(Map<?, ?> input) {
+        var out = new LinkedHashMap<String, Object>();
+        for (var entry : input.entrySet()) {
+            if (!(entry.getKey() instanceof String k) || EnvelopeValidator.isForbiddenPayloadKey(k)) {
+                continue;
+            }
+            out.put(k, sanitizeValue(entry.getValue()));
+        }
+        return Collections.unmodifiableMap(out);
+    }
+
+    private static Object sanitizeValue(Object value) {
+        if (value instanceof Map<?, ?> nested) {
+            return sanitizeMap(nested);
+        }
+        if (value instanceof List<?> list) {
+            var out = new ArrayList<>(list.size());
+            for (Object item : list) {
+                out.add(sanitizeValue(item));
+            }
+            return Collections.unmodifiableList(out);
+        }
+        return value;
     }
 
     private static void requireInputs(String connectionId, String observedAt, String receivedAt,
@@ -180,7 +199,14 @@ public final class OdooSandboxNormalizer {
         return s.trim();
     }
 
-    private static String optionalString(Object value, String fallback) {
-        return value instanceof String s && !s.isBlank() ? s.trim() : fallback;
+    private static String optionalRevision(Object value) {
+        if (value == null || Boolean.FALSE.equals(value)) return "1";
+        if (value instanceof Number n && n.longValue() >= 1 && n.doubleValue() == n.longValue()) {
+            return Long.toString(n.longValue());
+        }
+        if (value instanceof String s && !s.isBlank()) {
+            return s.trim();
+        }
+        throw new IllegalArgumentException("Invalid write_revision value: " + value);
     }
 }

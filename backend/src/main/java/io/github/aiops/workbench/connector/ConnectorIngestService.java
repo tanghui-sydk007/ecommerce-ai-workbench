@@ -146,8 +146,9 @@ public class ConnectorIngestService {
         Instant dbNow = jdbc.sql("select clock_timestamp()").query(OffsetDateTime.class).single().toInstant();
 
         // Fail closed immediately on missing/paused/revoked connections before exposing payload validation details.
+        // FOR SHARE serializes against concurrent PAUSED/REVOKED updates without hiding REVOKED rows under FOR UPDATE RLS.
         if (envelope.connectionId() != null && !envelope.connectionId().isBlank()) {
-            var conn = loadConnection(scopeTarget.merchantId(), scopeTarget.storeId(), envelope.connectionId());
+            var conn = loadConnectionForShare(scopeTarget.merchantId(), scopeTarget.storeId(), envelope.connectionId());
             if (conn.status() != ConnectionStatus.ACTIVE) {
                 throw new AccessDeniedException("Connector connection is not ACTIVE: " + conn.status());
             }
@@ -401,12 +402,16 @@ public class ConnectorIngestService {
                     || receiptRef.indexOf('\u0000') >= 0) {
                 throw new IllegalArgumentException("Reconciling to SUCCEEDED requires non-blank receiptRef");
             }
+            if (detail != null && (detail.length() > 512 || detail.indexOf('\u0000') >= 0)) {
+                throw new IllegalArgumentException("Reconciliation detail must be <= 512 chars without NUL bytes");
+            }
         } else {
             if (receiptRef != null || detail == null || detail.isBlank() || detail.length() > 512
                     || detail.indexOf('\u0000') >= 0) {
                 throw new IllegalArgumentException("Reconciling to FAILED requires null receiptRef and bounded detail");
             }
         }
+        String normalizedDetail = (detail == null || detail.isBlank()) ? null : detail.trim();
         access.require(scopeTarget, Field.SUMMARY, Action.EDIT);
         var current = loadAction(scopeTarget.merchantId(), scopeTarget.storeId(), actionKey);
         verifyActionOwnershipAndDigest(scopeTarget, current, expectedRequestDigest);
@@ -416,7 +421,15 @@ public class ConnectorIngestService {
         return updateActionRow(scopeTarget, actionKey, ActionStatus.UNKNOWN,
                 upstreamSucceeded ? ActionStatus.SUCCEEDED : ActionStatus.FAILED,
                 upstreamSucceeded ? receiptRef.trim() : null,
-                detail == null ? null : detail.trim());
+                normalizedDetail);
+    }
+
+    /** Compute the canonical SHA-256 request digest for action reservation and independent receipt verification. */
+    public static String computeActionRequestDigest(String actionKind, Map<String, Object> actionParams) {
+        if (actionKind == null || !actionKind.matches(ACTION_KIND_REGEX) || actionParams == null) {
+            throw new IllegalArgumentException("Valid actionKind and actionParams are required");
+        }
+        return hashActionParams(actionKind, actionParams);
     }
 
     @Transactional(readOnly = true)
@@ -443,6 +456,16 @@ public class ConnectorIngestService {
                 select store_id, connection_id, source_system, adapter_kind, status, created_by, created_at, updated_at
                 from connector_connection
                 where merchant_id = ? and store_id = ? and connection_id = ?
+                """).params(merchantId, storeId, connectionId).query((rs, n) -> mapConnection(rs)).optional()
+                .orElseThrow(() -> new AccessDeniedException("Connector connection unavailable"));
+    }
+
+    private Connection loadConnectionForShare(UUID merchantId, UUID storeId, String connectionId) {
+        return jdbc.sql("""
+                select store_id, connection_id, source_system, adapter_kind, status, created_by, created_at, updated_at
+                from connector_connection
+                where merchant_id = ? and store_id = ? and connection_id = ?
+                for share
                 """).params(merchantId, storeId, connectionId).query((rs, n) -> mapConnection(rs)).optional()
                 .orElseThrow(() -> new AccessDeniedException("Connector connection unavailable"));
     }
@@ -491,8 +514,8 @@ public class ConnectorIngestService {
     private static void rejectForbiddenKeys(Object value) {
         if (value instanceof Map<?, ?> map) {
             for (var entry : map.entrySet()) {
-                if (!(entry.getKey() instanceof String k) || FieldSetPruner.isForbiddenKey(k)) {
-                    throw new IllegalArgumentException("Forbidden tenant or sensitive key in action parameters: "
+                if (!(entry.getKey() instanceof String k) || EnvelopeValidator.isForbiddenPayloadKey(k)) {
+                    throw new IllegalArgumentException("Forbidden tenant, sensitive, or invalid key in action parameters: "
                             + entry.getKey());
                 }
                 rejectForbiddenKeys(entry.getValue());
