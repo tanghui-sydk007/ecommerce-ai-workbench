@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 项目总览与阶段路线图（Issue #2）
+    url: https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/2
+    about: 立项前先核对当前进度、前置依赖与已有分工，避免重复建单。
+  - name: 顶层蓝图与公共底座规约
+    url: https://github.com/tanghui-sydk007/ecommerce-ai-workbench/blob/main/docs/%E9%A1%B6%E5%B1%82%E8%93%9D%E5%9B%BE%E4%B8%8E%E5%85%AC%E5%85%B1%E5%BA%95%E5%BA%A7.md
+    about: 查看 6 大跨境业务域、模块依赖红线与四大公共底座边界。

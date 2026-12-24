@@ -213,7 +213,7 @@ python -I -B -X utf8 tools/dev.py dev
 | 顶层蓝图、公共底座与开源沙箱怎么定 | [顶层蓝图与公共底座](./docs/顶层蓝图与公共底座.md) · [外部接入契约与沙箱](./docs/外部接入契约与沙箱.md) |
 | 数据怎么存、模块怎么协作 | [数据关系与约束](./docs/数据模型.md#facts) · [技术架构](./docs/技术架构与选型.md#architecture) · [Redis 的职责](./docs/技术架构与选型.md#redis) |
 | 改了规则要重查什么 | [按风险选样例](./docs/核心业务模型.md#iteration) · [验收包](./AI运营工作台-验收样例.zip) · [AI 评测记录](./docs/技术架构与选型.md#ai) |
-| AI 怎样接手、何时复查 | [仓库工作约定](./AGENTS.md) |
+| AI 怎样接手、团队如何管 Git 与 PR | [仓库工作约定](./AGENTS.md) · [团队协作与 Git 工作流](./docs/团队协作与Git工作流.md) |
 | 从哪里改代码 | [后端](./backend/src/main/) · [前端](./frontend/src/) · [启动脚本](./tools/dev.py) · [持续集成](./.github/workflows/ci.yml) |
 
 <a id="handoff"></a>
