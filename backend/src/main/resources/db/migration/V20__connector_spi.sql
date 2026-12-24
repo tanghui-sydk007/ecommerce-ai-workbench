@@ -98,7 +98,8 @@ CREATE POLICY actor_create_connector_connection ON connector_connection AS RESTR
     WITH CHECK (created_by = nullif(current_setting('workbench.subject', true), '')::uuid
             AND status = 'ACTIVE');
 CREATE POLICY connector_connection_status_update ON connector_connection AS RESTRICTIVE FOR UPDATE
-    USING (status <> 'REVOKED');
+    USING (status <> 'REVOKED')
+    WITH CHECK (status IN ('ACTIVE', 'PAUSED', 'REVOKED'));
 
 ALTER TABLE connector_envelope ENABLE ROW LEVEL SECURITY;
 ALTER TABLE connector_envelope FORCE ROW LEVEL SECURITY;
