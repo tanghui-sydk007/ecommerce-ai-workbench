@@ -14,10 +14,10 @@ import {
   type ActionKind,
   type AuditEntry,
   type FieldKind,
-  type FormalSession,
   type GrantEntry,
   type WorkspaceKind,
 } from './accessApi'
+import { clearFormalSession, formalSession, sessionEpoch, setFormalSession } from './sessionStore'
 
 const MAX_REASON_LENGTH = 300
 
@@ -27,7 +27,7 @@ const error = ref('')
 const feedback = ref('')
 
 // Session stays strictly in memory; never written to sessionStorage or localStorage.
-const session = ref<FormalSession | null>(null)
+const session = formalSession
 
 const merchantId = ref('')
 const username = ref('')
@@ -100,7 +100,7 @@ function clearSessionState(clearLoginIdentity = false) {
   sessionSeq += 1
   querySeq += 1
   abortActiveRequest()
-  session.value = null
+  clearFormalSession()
   clearQueryResults()
   clearSecrets()
   resetAdminForm()
@@ -116,6 +116,17 @@ function switchMode(next: 'LOCAL' | 'OIDC') {
   clearSecrets()
   clearStatus()
 }
+
+watch(sessionEpoch, () => {
+  if (!session.value) {
+    sessionSeq += 1
+    querySeq += 1
+    abortActiveRequest()
+    clearQueryResults()
+    clearSecrets()
+    resetAdminForm()
+  }
+})
 
 watch(storeId, () => {
   querySeq += 1
@@ -174,7 +185,7 @@ async function handleSignIn() {
       ? await loginLocal(merchantId.value, username.value, password.value, { signal: controller.signal })
       : await loginOidc(oidcToken.value, { signal: controller.signal })
     if (mySessionSeq !== sessionSeq) return
-    session.value = nextSession
+    setFormalSession(nextSession)
     feedback.value = `已建立正式会话（${nextSession.authMethod}）：${nextSession.displayName}`
   } catch (err) {
     if (mySessionSeq === sessionSeq) {

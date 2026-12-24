@@ -74,10 +74,11 @@ function errorMessage(status: number): string {
   if (status === 400) return '参数格式有误，请检查 UUID、字段与原因说明。'
   if (status === 401) return '认证失败或会话已失效，请重新登录。'
   if (status === 403) return '拒绝访问：无管理授权或后端未启用正式认证模式（默认 fail-closed 403）。'
+  if (status === 409) return '状态冲突或资源已存在，请刷新最新状态后重试。'
   return `请求失败（HTTP ${status}）。`
 }
 
-async function requestJson<T>(
+export async function requestJson<T>(
   url: string,
   init: RequestInit,
   token?: string,
