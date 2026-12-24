@@ -23,14 +23,19 @@ class EnvelopeValidatorTest {
 
     @Test
     void validatesAllElevenSampleEnvelopesFromRepoFixtureWithFullParity() throws Exception {
-        Path fixture = Path.of("..", "ops", "sandbox", "seed", "sample_envelopes.json");
-        if (!Files.exists(fixture)) {
-            fixture = Path.of("ops", "sandbox", "seed", "sample_envelopes.json");
+        String content;
+        try (var in = EnvelopeValidatorTest.class.getResourceAsStream("/connector/sample_envelopes.json")) {
+            assertTrue(in != null, "Missing classpath /connector/sample_envelopes.json fixture");
+            content = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
         }
-        assertTrue(Files.exists(fixture), "Missing sample_envelopes.json fixture");
+        Path repoFixture = Path.of("..", "ops", "sandbox", "seed", "sample_envelopes.json");
+        if (Files.exists(repoFixture)) {
+            assertEquals(Files.readString(repoFixture), content,
+                    "Test resource sample_envelopes.json drifted from ops/sandbox/seed/sample_envelopes.json");
+        }
 
         @SuppressWarnings("unchecked")
-        List<Map<String, Object>> records = JSON.readValue(Files.readString(fixture), List.class);
+        List<Map<String, Object>> records = JSON.readValue(content, List.class);
         assertEquals(11, records.size());
         for (int i = 0; i < records.size(); i++) {
             var errors = EnvelopeValidator.validateRawMap(records.get(i), NOW);
