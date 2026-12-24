@@ -14,11 +14,20 @@ from typing import Any
 
 CONTRACT_VERSION = "1.0"
 BASE_DATA_CLASSES = frozenset({"DEMO", "TEST", "LIVE"})
-FORBIDDEN_TOP_KEYS = frozenset({"merchantId", "merchant_id", "storeId", "store_id", "tenantId", "tenant_id"})
-SENSITIVE_KEY_RE = re.compile(
-    r"(?:^|_|-)(?:email|phone|mobile|address|street|zipcode|postal|card|iban|password|secret|token|apikey|api_key|cookie|authorization|customer_name|buyer_name)$",
-    re.IGNORECASE,
-)
+ALLOWED_TOP_KEYS = frozenset({
+    "contractVersion", "recordType", "sourceSystem", "connectionId",
+    "sourceEventId", "sourceRevision", "observedAt", "receivedAt",
+    "dataClass", "locator", "payload",
+})
+FORBIDDEN_TENANT_CANONICAL = frozenset({"merchant_id", "store_id", "tenant_id"})
+SENSITIVE_SINGLE_TOKENS = frozenset({
+    "email", "phone", "mobile", "address", "street", "postal", "zipcode",
+    "iban", "password", "passwd", "secret", "token", "cookie", "authorization", "card",
+})
+SENSITIVE_TOKEN_PAIRS = frozenset({
+    ("zip", "code"), ("api", "key"), ("private", "key"), ("access", "key"),
+    ("customer", "name"), ("buyer", "name"), ("recipient", "name"), ("full", "name"),
+})
 ISO_CURRENCY_SCALE = {
     "JPY": 0, "KRW": 0, "VND": 0,
     "USD": 2, "EUR": 2, "GBP": 2, "CNY": 2, "CAD": 2, "AUD": 2, "SGD": 2, "HKD": 2,
@@ -26,18 +35,47 @@ ISO_CURRENCY_SCALE = {
 COVERAGE_VALUES = frozenset({"CLEAR", "PARTIAL", "UNREADABLE", "FAILED"})
 DIRECTION_VALUES = frozenset({"INBOUND", "OUTBOUND"})
 
-REQUIRED_PAYLOAD_FIELDS: dict[str, tuple[str, ...]] = {
-    "catalog.variant": ("productRef", "variantRef", "sku", "title", "attributes"),
-    "catalog.lot": ("variantRef", "lotRef", "specDigest", "effectiveFrom", "sourceDocumentRef"),
-    "catalog.supply_window": ("storeRef", "market", "externalListing", "activeLotRefs", "validFrom", "timezone"),
-    "fulfillment.order_line": ("orderRef", "lineRef", "storeRef", "market", "sku", "variantRef", "quantity", "orderedAt", "amount", "currency"),
-    "fulfillment.shipment": ("orderRef", "packageRef", "lineRefs", "status"),
-    "fulfillment.return_refund": ("orderRef", "eventKind", "amount", "currency"),
-    "channel.listing": ("channel", "storeRef", "market", "locale", "externalListing", "variantRef", "mappingRevision"),
-    "channel.submission_receipt": ("operationId", "externalListing", "location", "targetRevision", "status"),
-    "channel.page_observation": ("externalListing", "location", "observedValue", "coverage", "method"),
-    "support.thread": ("channel", "storeRef", "threadRef", "locale", "status"),
-    "support.message": ("threadRef", "messageRef", "direction", "redactedText", "attachments", "sentAt"),
+# Each entry maps field -> expected kind: "str", "dict", "list", "str_list", "int", "location", "iso_ts", "money"
+REQUIRED_PAYLOAD_SCHEMA: dict[str, dict[str, str]] = {
+    "catalog.variant": {
+        "productRef": "str", "variantRef": "str", "sku": "str", "title": "str", "attributes": "dict",
+    },
+    "catalog.lot": {
+        "variantRef": "str", "lotRef": "str", "specDigest": "str", "effectiveFrom": "iso_ts", "sourceDocumentRef": "str",
+    },
+    "catalog.supply_window": {
+        "storeRef": "str", "market": "str", "externalListing": "str", "activeLotRefs": "str_list",
+        "validFrom": "iso_ts", "timezone": "str",
+    },
+    "fulfillment.order_line": {
+        "orderRef": "str", "lineRef": "str", "storeRef": "str", "market": "str", "sku": "str",
+        "variantRef": "str", "quantity": "pos_int", "orderedAt": "iso_ts", "amount": "str", "currency": "str",
+    },
+    "fulfillment.shipment": {
+        "orderRef": "str", "packageRef": "str", "lineRefs": "str_list", "status": "str",
+    },
+    "fulfillment.return_refund": {
+        "orderRef": "str", "eventKind": "str", "amount": "str", "currency": "str",
+    },
+    "channel.listing": {
+        "channel": "str", "storeRef": "str", "market": "str", "locale": "str",
+        "externalListing": "str", "variantRef": "str", "mappingRevision": "str",
+    },
+    "channel.submission_receipt": {
+        "operationId": "str", "externalListing": "str", "location": "location",
+        "targetRevision": "str", "status": "str",
+    },
+    "channel.page_observation": {
+        "externalListing": "str", "location": "location", "observedValue": "str",
+        "coverage": "str", "method": "str",
+    },
+    "support.thread": {
+        "channel": "str", "storeRef": "str", "threadRef": "str", "locale": "str", "status": "str",
+    },
+    "support.message": {
+        "threadRef": "str", "messageRef": "str", "direction": "str",
+        "redactedText": "str", "attachments": "list", "sentAt": "iso_ts",
+    },
 }
 
 
@@ -65,6 +103,56 @@ def _non_empty_str(value: Any) -> bool:
     return isinstance(value, str) and bool(value.strip())
 
 
+def _is_pos_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 1
+
+
+def _key_tokens(key: str) -> list[str]:
+    s = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1_\2", key)
+    s = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", s)
+    raw_tokens = re.split(r"[^a-zA-Z0-9]+", s.lower())
+    return [re.sub(r"\d+$", "", tok) for tok in raw_tokens if re.sub(r"\d+$", "", tok)]
+
+
+SENSITIVE_SUBSTRINGS = (
+    "password", "passwd", "secret", "token", "cookie", "authorization",
+    "email", "iban", "apikey", "zipcode", "privatekey",
+)
+
+
+def _classify_forbidden_key(key: str) -> str | None:
+    tokens = _key_tokens(key)
+    canonical = "_".join(tokens)
+    if canonical in FORBIDDEN_TENANT_CANONICAL:
+        return "FORBIDDEN_TENANT_OVERRIDE"
+    token_set = set(tokens)
+    if token_set & SENSITIVE_SINGLE_TOKENS or "jwt" in token_set:
+        return "SENSITIVE_FIELD"
+    compact = re.sub(r"[^a-z]", "", key.lower())
+    if any(sub in compact for sub in SENSITIVE_SUBSTRINGS):
+        return "SENSITIVE_FIELD"
+    for left, right in SENSITIVE_TOKEN_PAIRS:
+        if left in token_set and right in token_set:
+            return "SENSITIVE_FIELD"
+    return None
+
+
+def _scan_keys(obj: Any, prefix: str, errors: list[ValidationError]) -> None:
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            path = f"{prefix}.{k}" if prefix else str(k)
+            if isinstance(k, str):
+                code = _classify_forbidden_key(k)
+                if code == "FORBIDDEN_TENANT_OVERRIDE":
+                    errors.append(ValidationError(code, path, f"Server binds tenant/store; reject client field {k}"))
+                elif code == "SENSITIVE_FIELD":
+                    errors.append(ValidationError(code, path, f"Forbidden sensitive key: {k}"))
+            _scan_keys(v, path, errors)
+    elif isinstance(obj, list):
+        for i, item in enumerate(obj):
+            _scan_keys(item, f"{prefix}[{i}]", errors)
+
+
 def _parse_iso_ts(value: Any, field: str, errors: list[ValidationError]) -> datetime | None:
     if not _non_empty_str(value):
         errors.append(ValidationError("MISSING_FIELD", field, f"{field} must be a non-empty ISO-8601 timestamp"))
@@ -81,28 +169,12 @@ def _parse_iso_ts(value: Any, field: str, errors: list[ValidationError]) -> date
     return dt
 
 
-def _normalize_key(key: str) -> str:
-    return re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", key).lower()
-
-
-def _scan_sensitive_keys(obj: Any, prefix: str, errors: list[ValidationError]) -> None:
-    if isinstance(obj, dict):
-        for k, v in obj.items():
-            path = f"{prefix}.{k}" if prefix else str(k)
-            if isinstance(k, str) and SENSITIVE_KEY_RE.search(_normalize_key(k)):
-                errors.append(ValidationError("SENSITIVE_FIELD", path, f"Forbidden sensitive key in payload: {k}"))
-            _scan_sensitive_keys(v, path, errors)
-    elif isinstance(obj, list):
-        for i, item in enumerate(obj):
-            _scan_sensitive_keys(item, f"{prefix}[{i}]", errors)
-
-
 def _check_money(amount: Any, currency: Any, errors: list[ValidationError]) -> None:
-    if not isinstance(currency, str) or not re.fullmatch(r"[A-Z]{3}", currency):
+    if not isinstance(currency, str) or not re.fullmatch(r"[A-Z]{3}", currency, re.ASCII):
         errors.append(ValidationError("INVALID_CURRENCY", "payload.currency", "currency must be 3 uppercase ISO 4217 letters"))
         return
-    if not isinstance(amount, str) or not re.fullmatch(r"\d+(?:\.\d+)?", amount):
-        errors.append(ValidationError("INVALID_AMOUNT", "payload.amount", "amount must be a non-negative decimal string"))
+    if not isinstance(amount, str) or not re.fullmatch(r"\d+(?:\.\d+)?", amount, re.ASCII):
+        errors.append(ValidationError("INVALID_AMOUNT", "payload.amount", "amount must be a non-negative ASCII decimal string"))
         return
     try:
         dec = Decimal(amount)
@@ -125,9 +197,42 @@ def _check_money(amount: Any, currency: Any, errors: list[ValidationError]) -> N
             )
 
 
-def _payload_digest(record_type: str, payload: dict[str, Any]) -> str:
-    canonical = json.dumps({"recordType": record_type, "payload": payload}, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+def _content_digest(record_type: str, data_class: str, payload: dict[str, Any]) -> str:
+    canonical = json.dumps(
+        {"recordType": record_type, "dataClass": data_class, "payload": payload},
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    )
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _validate_typed_field(name: str, expected: str, value: Any, errors: list[ValidationError]) -> Any:
+    path = f"payload.{name}"
+    if value is None:
+        errors.append(ValidationError("MISSING_FIELD", path, f"Missing required payload field: {name}"))
+        return None
+    if expected == "str":
+        if not _non_empty_str(value):
+            errors.append(ValidationError("INVALID_FIELD", path, f"{name} must be a non-empty string"))
+    elif expected == "dict":
+        if not isinstance(value, dict):
+            errors.append(ValidationError("INVALID_FIELD", path, f"{name} must be a JSON object"))
+    elif expected == "list":
+        if not isinstance(value, list):
+            errors.append(ValidationError("INVALID_FIELD", path, f"{name} must be a JSON array"))
+    elif expected == "str_list":
+        if not isinstance(value, list) or not value or not all(_non_empty_str(x) for x in value):
+            errors.append(ValidationError("INVALID_FIELD", path, f"{name} must be a non-empty list of non-empty strings"))
+    elif expected == "pos_int":
+        if not _is_pos_int(value):
+            errors.append(ValidationError("INVALID_QUANTITY", path, f"{name} must be a positive integer"))
+    elif expected == "iso_ts":
+        return _parse_iso_ts(value, path, errors)
+    elif expected == "location":
+        if not isinstance(value, dict) or not _non_empty_str(value.get("kind")) or not _non_empty_str(value.get("slot")):
+            errors.append(ValidationError("INVALID_FIELD", path, "location must be an object with non-empty kind and slot"))
+    return value
 
 
 def validate_envelope(
@@ -140,16 +245,26 @@ def validate_envelope(
     if not isinstance(doc, dict):
         return [ValidationError("INVALID_ENVELOPE", "$", "Envelope must be a JSON object")]
 
-    for key in FORBIDDEN_TOP_KEYS:
-        if key in doc:
-            errors.append(ValidationError("FORBIDDEN_TENANT_OVERRIDE", key, f"Server binds tenant/store; reject client field {key}"))
+    for k in doc:
+        if not isinstance(k, str):
+            errors.append(ValidationError("UNKNOWN_FIELD", str(k), "Top-level keys must be strings"))
+            continue
+        if k not in ALLOWED_TOP_KEYS:
+            forbidden = _classify_forbidden_key(k)
+            if forbidden == "FORBIDDEN_TENANT_OVERRIDE":
+                errors.append(ValidationError(forbidden, k, f"Server binds tenant/store; reject client field {k}"))
+            elif forbidden == "SENSITIVE_FIELD":
+                errors.append(ValidationError(forbidden, k, f"Forbidden sensitive top-level key: {k}"))
+            else:
+                errors.append(ValidationError("UNKNOWN_FIELD", k, f"Unsupported top-level key: {k}"))
 
     if doc.get("contractVersion") != CONTRACT_VERSION:
         errors.append(ValidationError("INVALID_VERSION", "contractVersion", f"Unsupported contractVersion, expected {CONTRACT_VERSION}"))
 
     record_type = doc.get("recordType")
-    if record_type not in REQUIRED_PAYLOAD_FIELDS:
-        errors.append(ValidationError("UNKNOWN_RECORD_TYPE", "recordType", f"Unsupported recordType: {record_type}"))
+    valid_record_type = isinstance(record_type, str) and record_type in REQUIRED_PAYLOAD_SCHEMA
+    if not valid_record_type:
+        errors.append(ValidationError("UNKNOWN_RECORD_TYPE", "recordType", f"Unsupported recordType: {record_type!r}"))
 
     for req in ("sourceSystem", "connectionId", "sourceEventId", "sourceRevision", "locator"):
         if not _non_empty_str(doc.get(req)):
@@ -157,7 +272,7 @@ def validate_envelope(
 
     allowed_classes = BASE_DATA_CLASSES | ({"SANDBOX"} if allow_sandbox_class else set())
     data_class = doc.get("dataClass")
-    if data_class not in allowed_classes:
+    if not isinstance(data_class, str) or data_class not in allowed_classes:
         errors.append(ValidationError("INVALID_DATA_CLASS", "dataClass", f"dataClass must be one of {sorted(allowed_classes)}"))
 
     now = ingested_at if ingested_at is not None else datetime.now(timezone.utc)
@@ -176,37 +291,34 @@ def validate_envelope(
         errors.append(ValidationError("INVALID_PAYLOAD", "payload", "payload must be a JSON object"))
         return errors
 
-    _scan_sensitive_keys(payload, "payload", errors)
+    _scan_keys(payload, "payload", errors)
 
-    if record_type in REQUIRED_PAYLOAD_FIELDS:
-        for field in REQUIRED_PAYLOAD_FIELDS[record_type]:
-            if field not in payload or payload[field] is None:
+    if valid_record_type:
+        parsed_fields: dict[str, Any] = {}
+        for field, kind in REQUIRED_PAYLOAD_SCHEMA[record_type].items():
+            if field not in payload:
                 errors.append(ValidationError("MISSING_FIELD", f"payload.{field}", f"Missing required payload field: {field}"))
-            elif isinstance(payload[field], str) and not payload[field].strip():
-                errors.append(ValidationError("MISSING_FIELD", f"payload.{field}", f"Empty required payload field: {field}"))
+            else:
+                parsed_fields[field] = _validate_typed_field(field, kind, payload[field], errors)
 
         if record_type in ("fulfillment.order_line", "fulfillment.return_refund") and "amount" in payload and "currency" in payload:
             _check_money(payload["amount"], payload["currency"], errors)
-        if record_type == "fulfillment.order_line":
-            qty = payload.get("quantity")
-            if not isinstance(qty, int) or isinstance(qty, bool) or qty < 1:
-                errors.append(ValidationError("INVALID_QUANTITY", "payload.quantity", "quantity must be a positive integer"))
-            if "orderedAt" in payload:
-                _parse_iso_ts(payload.get("orderedAt"), "payload.orderedAt", errors)
-        if record_type == "catalog.supply_window":
-            lots = payload.get("activeLotRefs")
-            if not isinstance(lots, list) or not lots or not all(_non_empty_str(x) for x in lots):
-                errors.append(ValidationError("INVALID_FIELD", "payload.activeLotRefs", "activeLotRefs must be a non-empty list of strings"))
-            if "validFrom" in payload:
-                _parse_iso_ts(payload.get("validFrom"), "payload.validFrom", errors)
+        if record_type == "fulfillment.return_refund" and "itemCount" in payload and payload["itemCount"] is not None:
+            if not _is_pos_int(payload["itemCount"]):
+                errors.append(ValidationError("INVALID_QUANTITY", "payload.itemCount", "itemCount must be a positive integer"))
+        if record_type == "catalog.supply_window" and "validTo" in payload and payload["validTo"] is not None:
+            valid_to = _parse_iso_ts(payload["validTo"], "payload.validTo", errors)
+            valid_from = parsed_fields.get("validFrom")
+            if isinstance(valid_from, datetime) and valid_to is not None and valid_from > valid_to:
+                errors.append(ValidationError("TIMESTAMP_ORDER", "payload.validTo", "validTo must not be earlier than validFrom"))
         if record_type == "channel.page_observation":
-            if payload.get("coverage") not in COVERAGE_VALUES:
+            cov = payload.get("coverage")
+            if not isinstance(cov, str) or cov not in COVERAGE_VALUES:
                 errors.append(ValidationError("INVALID_FIELD", "payload.coverage", f"coverage must be one of {sorted(COVERAGE_VALUES)}"))
         if record_type == "support.message":
-            if payload.get("direction") not in DIRECTION_VALUES:
+            direction = payload.get("direction")
+            if not isinstance(direction, str) or direction not in DIRECTION_VALUES:
                 errors.append(ValidationError("INVALID_FIELD", "payload.direction", f"direction must be one of {sorted(DIRECTION_VALUES)}"))
-            if "sentAt" in payload:
-                _parse_iso_ts(payload.get("sentAt"), "payload.sentAt", errors)
 
     return errors
 
@@ -222,7 +334,7 @@ def validate_batch(
     conflicted = 0
     rejected = 0
     errors_by_index: dict[int, tuple[ValidationError, ...]] = {}
-    seen: dict[tuple[str, str, str], str] = {}
+    seen: dict[tuple[str, str, str, str], str] = {}
 
     for idx, doc in enumerate(records):
         errs = validate_envelope(doc, ingested_at=ingested_at, allow_sandbox_class=allow_sandbox_class)
@@ -230,8 +342,8 @@ def validate_batch(
             rejected += 1
             errors_by_index[idx] = tuple(errs)
             continue
-        dedup_key = (doc["sourceSystem"], doc["sourceEventId"], doc["sourceRevision"])
-        digest = _payload_digest(doc["recordType"], doc["payload"])
+        dedup_key = (doc["connectionId"], doc["sourceSystem"], doc["sourceEventId"], doc["sourceRevision"])
+        digest = _content_digest(doc["recordType"], doc["dataClass"], doc["payload"])
         prev = seen.get(dedup_key)
         if prev is None:
             seen[dedup_key] = digest
@@ -241,7 +353,7 @@ def validate_batch(
         else:
             conflicted += 1
             errors_by_index[idx] = (
-                ValidationError("REVISION_CONFLICT", "sourceRevision", "Same source key and revision with different payload"),
+                ValidationError("REVISION_CONFLICT", "sourceRevision", "Same connection/source key and revision with different content or dataClass"),
             )
 
     return BatchReport(
@@ -258,7 +370,11 @@ def main(argv: list[str]) -> int:
         print("Usage: python3 -I -B -X utf8 ops/sandbox/contract.py <envelopes.json> [--allow-sandbox]", file=sys.stderr)
         return 2
     path = Path(argv[0])
-    records = json.loads(path.read_text(encoding="utf-8"))
+    try:
+        records = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        print(f"Failed to read JSON envelopes from {path}: {exc}", file=sys.stderr)
+        return 2
     if not isinstance(records, list):
         print("Expected a JSON array of envelopes", file=sys.stderr)
         return 2

@@ -21,8 +21,8 @@ python3 -I -B -X utf8 -m unittest discover -s ops/sandbox
 ODOO_DB_PASSWORD=<本地临时口令> docker compose -f ops/sandbox/compose.odoo.yaml up -d
 ```
 
-停止并回收沙箱容器与卷：
+停止并回收沙箱容器与卷（无需重新传入 `ODOO_DB_PASSWORD`）：
 
 ```sh
-docker compose -f ops/sandbox/compose.odoo.yaml down -v
+docker compose -p workbench-odoo-sandbox down -v
 ```

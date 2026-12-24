@@ -5,6 +5,8 @@ from datetime import datetime, timezone
 import json
 from pathlib import Path
 import re
+import subprocess
+import sys
 import unittest
 
 import contract
@@ -35,7 +37,7 @@ class ContractBehaviorTest(unittest.TestCase):
     def test_valid_seed_envelopes_all_accepted_and_totals_match(self):
         seed_path = ROOT / "seed/sample_envelopes.json"
         records = json.loads(seed_path.read_text(encoding="utf-8"))
-        self.assertGreaterEqual(len(records), 8)
+        self.assertGreaterEqual(len(records), 11)
         report = contract.validate_batch(records, ingested_at=INGESTED_AT)
         self.assertEqual(report.accepted, len(records))
         self.assertEqual(report.deduplicated, 0)
@@ -46,16 +48,34 @@ class ContractBehaviorTest(unittest.TestCase):
             len(records),
         )
 
-    def test_rejects_client_supplied_tenant_or_store_override(self):
-        for forbidden in ("merchantId", "merchant_id", "storeId", "store_id"):
-            env = base_envelope(
-                "catalog.lot",
-                {"variantRef": "B", "lotRef": "B2", "specDigest": "sha256:abc",
-                 "effectiveFrom": "2026-12-12T00:00:00+09:00", "sourceDocumentRef": "manual-b2"},
-                **{forbidden: "00000000-0000-0000-0000-000000000001"},
-            )
+    def test_rejects_client_supplied_tenant_or_store_override_at_any_depth_or_case(self):
+        lot_payload = {
+            "variantRef": "B", "lotRef": "B2", "specDigest": "sha256:abc",
+            "effectiveFrom": "2026-12-12T00:00:00+09:00", "sourceDocumentRef": "manual-b2",
+        }
+        for forbidden in ("merchantId", "merchant_id", "MERCHANT_ID", "merchant-id", "storeId", "store_id", "tenantId"):
+            env = base_envelope("catalog.lot", dict(lot_payload), **{forbidden: "evil-id"})
             errors = contract.validate_envelope(env, ingested_at=INGESTED_AT)
-            self.assertIn("FORBIDDEN_TENANT_OVERRIDE", {e.code for e in errors}, forbidden)
+            self.assertIn("FORBIDDEN_TENANT_OVERRIDE", {e.code for e in errors}, f"top-level {forbidden}")
+
+        for nested_payload in (
+            {**lot_payload, "merchantId": "evil-m"},
+            {**lot_payload, "store_id": "evil-s"},
+            {**lot_payload, "meta": {"tenant_id": "evil-t"}},
+        ):
+            env = base_envelope("catalog.lot", nested_payload)
+            errors = contract.validate_envelope(env, ingested_at=INGESTED_AT)
+            self.assertIn("FORBIDDEN_TENANT_OVERRIDE", {e.code for e in errors}, f"payload {nested_payload}")
+
+        # Normal control: storeRef inside supply_window / order_line remains valid
+        valid_sw = base_envelope(
+            "catalog.supply_window",
+            {
+                "storeRef": "US-MAIN", "market": "US", "externalListing": "L-US",
+                "activeLotRefs": ["B2"], "validFrom": "2026-12-12T00:00:00-05:00", "timezone": "America/New_York",
+            },
+        )
+        self.assertEqual(contract.validate_envelope(valid_sw, ingested_at=INGESTED_AT), [])
 
     def test_data_class_aligns_with_current_revisions_enum_until_sandbox_enabled(self):
         payload = {"productRef": "CABLE-01", "variantRef": "B", "sku": "CABLE-01-B", "title": "Tray", "attributes": {}}
@@ -78,34 +98,74 @@ class ContractBehaviorTest(unittest.TestCase):
         naive = base_envelope("catalog.variant", payload, observedAt="2026-12-12T10:00:00")
         self.assertIn("MISSING_TIMEZONE", {e.code for e in contract.validate_envelope(naive, ingested_at=INGESTED_AT)})
 
-    def test_order_line_enforces_iso4217_amount_precision_and_allows_zero_replacement(self):
+    def test_order_line_enforces_ascii_iso4217_amount_precision_and_allows_zero_replacement(self):
         base_line = {
             "orderRef": "ORD-1001", "lineRef": "L1", "storeRef": "JP-MAIN", "market": "JP",
             "sku": "CABLE-01-B", "variantRef": "B", "quantity": 1, "orderedAt": "2026-12-01T10:00:00+09:00",
         }
-        # Valid: JPY integer, USD 2 decimals, zero-amount replacement order
         for amount, currency in (("3980", "JPY"), ("29.99", "USD"), ("0", "JPY"), ("0.00", "USD")):
             env = base_envelope("fulfillment.order_line", {**base_line, "amount": amount, "currency": currency})
             self.assertEqual(contract.validate_envelope(env, ingested_at=INGESTED_AT), [], f"{amount} {currency}")
 
-        # Invalid: JPY decimal, USD wrong scale, negative amount, float instead of string, lowercase currency
-        for amount, currency in (("3980.50", "JPY"), ("29.9", "USD"), ("-10", "JPY"), (29.99, "USD"), ("29.99", "usd")):
+        for amount, currency in (
+            ("3980.50", "JPY"), ("29.9", "USD"), ("-10", "JPY"), (29.99, "USD"), ("29.99", "usd"),
+            ("３９８０", "JPY"),  # fullwidth non-ASCII digits must be rejected
+        ):
             env = base_envelope("fulfillment.order_line", {**base_line, "amount": amount, "currency": currency})
             codes = {e.code for e in contract.validate_envelope(env, ingested_at=INGESTED_AT)}
             self.assertTrue({"INVALID_AMOUNT", "INVALID_CURRENCY"} & codes, f"{amount} {currency} -> {codes}")
 
-    def test_rejects_sensitive_pii_or_credential_keys_in_payload(self):
-        bad_support = base_envelope(
-            "support.message",
-            {
-                "threadRef": "TH-1", "messageRef": "M-1", "direction": "INBOUND",
-                "redactedText": "Does it fit 35 mm?", "attachments": [],
-                "sentAt": "2026-12-12T09:50:00+09:00", "customerEmail": "buyer@example.com",
-            },
-        )
-        self.assertIn("SENSITIVE_FIELD", {e.code for e in contract.validate_envelope(bad_support, ingested_at=INGESTED_AT)})
+    def test_rejects_sensitive_pii_or_credential_keys_in_top_level_and_payload_variants(self):
+        base_msg = {
+            "threadRef": "TH-1", "messageRef": "M-1", "direction": "INBOUND",
+            "redactedText": "Does it fit 35 mm?", "attachments": [],
+            "sentAt": "2026-12-12T09:50:00+09:00",
+        }
+        # Top-level unknown/sensitive keys
+        top_bad = base_envelope("support.message", dict(base_msg), apiToken="sk-secret", extraUnknown="x")
+        top_codes = {e.code for e in contract.validate_envelope(top_bad, ingested_at=INGESTED_AT)}
+        self.assertIn("SENSITIVE_FIELD", top_codes)
+        self.assertIn("UNKNOWN_FIELD", top_codes)
 
-    def test_batch_deduplicates_identical_events_and_flags_conflicting_revisions(self):
+        # Payload common PII & credential naming variants
+        for bad_key in (
+            "customerEmail", "email1", "phoneNumber", "zipCode", "postalCode",
+            "addressLine1", "cardNumber", "recipientName", "fullName", "privateKey", "JWTtoken",
+        ):
+            bad_support = base_envelope("support.message", {**base_msg, bad_key: "redacted-test"})
+            codes = {e.code for e in contract.validate_envelope(bad_support, ingested_at=INGESTED_AT)}
+            self.assertIn("SENSITIVE_FIELD", codes, bad_key)
+
+    def test_unhashable_fields_rejected_without_crashing_batch_and_cli_handles_bad_input(self):
+        good = base_envelope(
+            "catalog.variant",
+            {"productRef": "CABLE-01", "variantRef": "B", "sku": "CABLE-01-B", "title": "Tray", "attributes": {}},
+        )
+        malformed = [
+            base_envelope([], {}),
+            base_envelope("catalog.variant", good["payload"], dataClass={}),
+            base_envelope("channel.page_observation", {
+                "externalListing": "L-JP", "location": {"kind": "IMAGE", "slot": "img-1"},
+                "observedValue": "35 mm", "coverage": [], "method": "FILE",
+            }),
+            base_envelope("support.message", {
+                "threadRef": "TH-1", "messageRef": "M-1", "direction": {},
+                "redactedText": "hi", "attachments": [], "sentAt": "2026-12-12T09:50:00+09:00",
+            }),
+        ]
+        report = contract.validate_batch([good, *malformed], ingested_at=INGESTED_AT)
+        self.assertEqual(report.accepted, 1)
+        self.assertEqual(report.rejected, len(malformed))
+        self.assertEqual(report.total, 1 + len(malformed))
+
+        missing_rc = subprocess.run(
+            [sys.executable, "-I", "-B", "-X", "utf8", str(ROOT / "contract.py"), str(ROOT / "nonexistent.json")],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(missing_rc.returncode, 2)
+        self.assertNotIn("Traceback", missing_rc.stderr)
+
+    def test_batch_dedup_isolates_connections_and_detects_data_class_or_payload_conflict(self):
         obs = base_envelope(
             "channel.page_observation",
             {
@@ -117,19 +177,43 @@ class ContractBehaviorTest(unittest.TestCase):
             },
         )
         same_copy = deepcopy(obs)
-        same_copy["receivedAt"] = "2026-12-12T10:02:00+09:00"  # identical source revision & payload
-        conflicting = deepcopy(obs)
-        conflicting["payload"]["observedValue"] = "45 mm"  # same key, different content
+        same_copy["receivedAt"] = "2026-12-12T10:02:00+09:00"
+        other_connection = deepcopy(obs)
+        other_connection["connectionId"] = "conn-odoo-west-02"
+        diff_data_class = deepcopy(obs)
+        diff_data_class["dataClass"] = "LIVE"
+        conflicting_payload = deepcopy(obs)
+        conflicting_payload["payload"]["observedValue"] = "45 mm"
         invalid = base_envelope("channel.page_observation", {"externalListing": "L-JP"})
 
-        report = contract.validate_batch([obs, same_copy, conflicting, invalid], ingested_at=INGESTED_AT)
-        self.assertEqual(report.accepted, 1)
-        self.assertEqual(report.deduplicated, 1)
-        self.assertEqual(report.conflicted, 1)
+        report = contract.validate_batch(
+            [obs, same_copy, other_connection, diff_data_class, conflicting_payload, invalid],
+            ingested_at=INGESTED_AT,
+        )
+        self.assertEqual(report.accepted, 2)  # east + west connections both accepted independently
+        self.assertEqual(report.deduplicated, 1)  # same_copy on east
+        self.assertEqual(report.conflicted, 2)  # diff_data_class + conflicting_payload on east
         self.assertEqual(report.rejected, 1)
-        self.assertEqual(report.total, 4)
+        self.assertEqual(report.total, 6)
 
-    def test_odoo_sandbox_compose_binds_loopback_only_and_isolates_from_main_stack(self):
+    def test_enforces_payload_field_types_structures_and_window_order(self):
+        cases = [
+            ("catalog.variant", {"productRef": 123, "variantRef": True, "sku": [], "title": {}, "attributes": "bad"}),
+            ("catalog.lot", {"variantRef": "B", "lotRef": "B2", "specDigest": "s", "effectiveFrom": "not-a-date", "sourceDocumentRef": "m"}),
+            ("catalog.supply_window", {
+                "storeRef": "US", "market": "US", "externalListing": "L-US", "activeLotRefs": ["B2"],
+                "validFrom": "2026-12-12T10:00:00Z", "validTo": "2026-12-12T09:00:00Z", "timezone": "UTC",
+            }),
+            ("fulfillment.shipment", {"orderRef": "O1", "packageRef": "P1", "lineRefs": [], "status": "SHIPPED"}),
+            ("fulfillment.return_refund", {"orderRef": "O1", "eventKind": "REFUND", "amount": "10.00", "currency": "USD", "itemCount": -3}),
+            ("channel.submission_receipt", {"operationId": "op1", "externalListing": "L1", "location": {}, "targetRevision": "V2", "status": "ACCEPTED"}),
+            ("support.message", {"threadRef": "T1", "messageRef": "M1", "direction": "INBOUND", "redactedText": "ok", "attachments": "not-a-list", "sentAt": "2026-12-12T09:00:00Z"}),
+        ]
+        for rtype, payload in cases:
+            errs = contract.validate_envelope(base_envelope(rtype, payload), ingested_at=INGESTED_AT)
+            self.assertTrue(errs, f"Expected validation error for {rtype}: {payload}")
+
+    def test_odoo_sandbox_compose_binds_loopback_only_and_readme_down_command_requires_no_secret(self):
         compose = (ROOT / "compose.odoo.yaml").read_text(encoding="utf-8")
         ports = re.findall(r'-\s*"([^"]+:\d+)"', compose)
         self.assertTrue(ports, "Expected explicit port mappings in compose.odoo.yaml")
@@ -138,6 +222,10 @@ class ContractBehaviorTest(unittest.TestCase):
         self.assertNotIn("ai-ops-workbench", compose)
         self.assertNotIn("15432:", compose)
         self.assertNotIn("18080:", compose)
+
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn("docker compose -p workbench-odoo-sandbox down -v", readme)
+        self.assertNotIn("docker compose -f ops/sandbox/compose.odoo.yaml down -v", readme)
 
 
 if __name__ == "__main__":
