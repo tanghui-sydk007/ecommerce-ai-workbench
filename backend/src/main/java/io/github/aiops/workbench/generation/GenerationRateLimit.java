@@ -42,6 +42,16 @@ class GenerationRateLimit {
         }
     }
 
+    boolean allowCapability(UUID merchant, String capabilityCode, int capacity) {
+        if (merchant == null || capabilityCode == null || capabilityCode.isBlank() || capacity < 1) return false;
+        try {
+            return consume("workbench:ai:" + merchant + ":" + capabilityCode, capacity)
+                    && consume("workbench:ai:shared:runtime-v1", 300);
+        } catch (DataAccessException | IllegalStateException failure) {
+            return false;
+        }
+    }
+
     private boolean consume(String key, int capacity) {
         return Long.valueOf(1).equals(redis.execute(CONSUME, List.of(key), Integer.toString(capacity)));
     }
