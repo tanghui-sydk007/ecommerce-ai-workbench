@@ -141,6 +141,11 @@ def _classify_forbidden_key(key: str) -> str | None:
     return None
 
 
+def is_forbidden_payload_key(key: str) -> bool:
+    """Return True if key is a forbidden tenant override, PII/credential key, or contains NUL."""
+    return "\x00" in key or _classify_forbidden_key(key) is not None
+
+
 def _scan_keys(obj: Any, prefix: str, errors: list[ValidationError]) -> None:
     if isinstance(obj, dict):
         for k, v in obj.items():
@@ -258,7 +263,7 @@ def validate_envelope(
     doc: Any,
     *,
     ingested_at: datetime | None = None,
-    allow_sandbox_class: bool = False,
+    allow_sandbox_class: bool = True,
 ) -> list[ValidationError]:
     errors: list[ValidationError] = []
     if not isinstance(doc, dict):
@@ -346,7 +351,7 @@ def validate_batch(
     records: list[Any],
     *,
     ingested_at: datetime | None = None,
-    allow_sandbox_class: bool = False,
+    allow_sandbox_class: bool = True,
 ) -> BatchReport:
     accepted = 0
     deduplicated = 0
@@ -385,8 +390,8 @@ def validate_batch(
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) not in (1, 2) or (len(argv) == 2 and argv[1] != "--allow-sandbox"):
-        print("Usage: python3 -I -B -X utf8 ops/sandbox/contract.py <envelopes.json> [--allow-sandbox]", file=sys.stderr)
+    if len(argv) not in (1, 2) or (len(argv) == 2 and argv[1] not in ("--allow-sandbox", "--disallow-sandbox")):
+        print("Usage: python3 -I -B -X utf8 ops/sandbox/contract.py <envelopes.json> [--allow-sandbox|--disallow-sandbox]", file=sys.stderr)
         return 2
     path = Path(argv[0])
     try:
@@ -397,7 +402,8 @@ def main(argv: list[str]) -> int:
     if not isinstance(records, list):
         print("Expected a JSON array of envelopes", file=sys.stderr)
         return 2
-    report = validate_batch(records, allow_sandbox_class=(len(argv) == 2))
+    allow_sandbox = not (len(argv) == 2 and argv[1] == "--disallow-sandbox")
+    report = validate_batch(records, allow_sandbox_class=allow_sandbox)
     print(
         f"total={report.total} accepted={report.accepted} deduplicated={report.deduplicated} "
         f"conflicted={report.conflicted} rejected={report.rejected}"

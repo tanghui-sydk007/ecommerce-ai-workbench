@@ -11,7 +11,17 @@ python3 -I -B -X utf8 ops/sandbox/contract.py ops/sandbox/seed/sample_envelopes.
 python3 -I -B -X utf8 -m unittest discover -s ops/sandbox
 ```
 
-现行默认允许的 `dataClass` 对齐 `Revisions.DataClass`（`DEMO`、`TEST`、`LIVE`）。待 Phase 2 后端迁移新增 `SANDBOX` 分级后，可加 `--allow-sandbox` 校验 `SANDBOX` 信封。
+现行允许的 `dataClass` 已通过 `V21__sandbox_data_class.sql` 对齐 `Revisions.DataClass`（`DEMO`、`TEST`、`LIVE`、`SANDBOX`）；如需严格屏蔽 `SANDBOX` 可传 `--disallow-sandbox`。
+
+## 通过只读 JSON-RPC 拉取 Odoo 沙箱信封
+
+`ops/sandbox/odoo_sync.py` 仅使用 Python 3.12 标准库，白名单限制 `common.authenticate` 与 `object.execute_kw(..., "search_read")`（仅读 `product.product`、`stock.lot`、`sale.order.line`、`account.move`），默认仅允许回环地址并自动脱敏输出 `SANDBOX` 契约信封：
+
+```sh
+ODOO_API_KEY=<本地只读口令> python3 -I -B -X utf8 ops/sandbox/odoo_sync.py \
+  --url http://127.0.0.1:18069 --db odoo_sandbox --user readonly_sync \
+  --connection-id conn-odoo-sandbox-01
+```
 
 ## 启动独立 Odoo Community 沙箱（可选）
 

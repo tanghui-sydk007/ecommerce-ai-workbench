@@ -78,13 +78,12 @@ class ContractBehaviorTest(unittest.TestCase):
         )
         self.assertEqual(contract.validate_envelope(valid_sw, ingested_at=INGESTED_AT), [])
 
-    def test_data_class_aligns_with_current_revisions_enum_until_sandbox_enabled(self):
+    def test_data_class_aligns_with_revisions_enum_including_sandbox(self):
         payload = {"productRef": "CABLE-01", "variantRef": "B", "sku": "CABLE-01-B", "title": "Tray", "attributes": {}}
-        for allowed in ("DEMO", "TEST", "LIVE"):
+        for allowed in ("DEMO", "TEST", "LIVE", "SANDBOX"):
             self.assertEqual(contract.validate_envelope(base_envelope("catalog.variant", payload, dataClass=allowed), ingested_at=INGESTED_AT), [])
         sandbox_env = base_envelope("catalog.variant", payload, dataClass="SANDBOX")
-        self.assertIn("INVALID_DATA_CLASS", {e.code for e in contract.validate_envelope(sandbox_env, ingested_at=INGESTED_AT)})
-        self.assertEqual(contract.validate_envelope(sandbox_env, ingested_at=INGESTED_AT, allow_sandbox_class=True), [])
+        self.assertIn("INVALID_DATA_CLASS", {e.code for e in contract.validate_envelope(sandbox_env, ingested_at=INGESTED_AT, allow_sandbox_class=False)})
         prod_env = base_envelope("catalog.variant", payload, dataClass="PRODUCTION")
         self.assertIn("INVALID_DATA_CLASS", {e.code for e in contract.validate_envelope(prod_env, ingested_at=INGESTED_AT, allow_sandbox_class=True)})
 

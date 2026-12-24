@@ -20,7 +20,6 @@ import io.github.aiops.workbench.security.AccessControl.Action;
 import io.github.aiops.workbench.security.AccessControl.Field;
 import io.github.aiops.workbench.security.AccessControl.ObjectKey;
 import io.github.aiops.workbench.security.AccessControl.Workspace;
-import io.github.aiops.workbench.security.FieldSetPruner;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.simple.JdbcClient;
