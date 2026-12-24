@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import http.client
 import ipaddress
 import json
 import math
@@ -17,6 +18,7 @@ import os
 from pathlib import Path
 import re
 import socket
+import ssl
 import sys
 from typing import Any, Callable
 import urllib.error
@@ -36,9 +38,10 @@ MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 MAX_LIMIT = 1000
 
 CONNECTION_ID_RE = re.compile(r"^[a-zA-Z0-9._-]{3,64}$")
-ODOO_NAIVE_UTC_RE = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$")
+ODOO_NAIVE_UTC_RE = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d{1,6})?$")
 
 ALLOWED_DATA_CLASSES = frozenset({"DEMO", "TEST", "LIVE", "SANDBOX"})
+SANDBOX_SYNC_DATA_CLASSES = frozenset({"SANDBOX", "TEST"})
 ALLOWED_MODELS = frozenset({"product.product", "stock.lot", "sale.order.line", "account.move"})
 ALLOWED_ORM_METHOD = "search_read"
 
@@ -66,7 +69,7 @@ JsonRpcTransport = Callable[[str, dict[str, Any], float], dict[str, Any]]
 
 
 class ReadOnlyViolationError(ValueError):
-    """Raised when any non-read-only RPC service, model, or method is attempted."""
+    """Raised when any non-read-only RPC service, model, field, or method is attempted."""
 
 
 class OdooTransportError(RuntimeError):
@@ -101,7 +104,8 @@ def _is_non_public_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
         ip = ip.ipv4_mapped
     return (
-        ip.is_private
+        not ip.is_global
+        or ip.is_private
         or ip.is_loopback
         or ip.is_link_local
         or ip.is_multicast
@@ -110,11 +114,27 @@ def _is_non_public_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool
     )
 
 
+def _looks_like_noncanonical_ip_literal(host: str) -> bool:
+    """Reject decimal/octal/hex obfuscated IPv4 literals (e.g. 2130706433, 0177.0.0.1, 0x7f000001)."""
+    if ":" in host:
+        return False
+    try:
+        ipaddress.ip_address(host)
+        return False
+    except ValueError:
+        pass
+    try:
+        socket.inet_aton(host)
+        return True
+    except OSError:
+        return False
+
+
 def validate_base_url(base_url: str, *, allow_remote_https: bool = False) -> str:
     """Validate Odoo sandbox base URL: loopback-only by default, HTTPS-only when remote."""
     if not isinstance(base_url, str) or not base_url.strip():
         raise ValueError("base_url must be a non-empty URL")
-    if any(ch in base_url for ch in ("\x00", "\r", "\n")):
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in base_url):
         raise ValueError("base_url contains forbidden control characters")
     parsed = urllib.parse.urlsplit(base_url.strip())
     scheme = parsed.scheme.lower()
@@ -131,6 +151,8 @@ def validate_base_url(base_url: str, *, allow_remote_https: bool = False) -> str
         _ = parsed.port
     except ValueError as exc:
         raise ValueError("base_url contains an invalid port") from exc
+    if _looks_like_noncanonical_ip_literal(host):
+        raise ValueError(f"Refusing non-canonical IP literal hostname: {host!r}")
 
     is_loopback = _is_loopback_host(host)
     if not is_loopback:
@@ -150,34 +172,79 @@ def validate_base_url(base_url: str, *, allow_remote_https: bool = False) -> str
     return base_url.strip().rstrip("/")
 
 
-def _verify_remote_dns_public(url: str) -> None:
-    parsed = urllib.parse.urlsplit(url)
-    host = parsed.hostname or ""
-    if _is_loopback_host(host):
-        return
-    port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
+def _resolve_verified_ip(host: str, port: int, *, require_public: bool) -> str:
+    """Resolve host once, verify every returned address, and return a pinned IP for socket connect."""
     try:
         infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except OSError as exc:
         raise OdooTransportError(f"DNS lookup failed for {host!r}") from exc
     if not infos:
         raise OdooTransportError(f"DNS lookup returned no addresses for {host!r}")
+    pinned: str | None = None
     for info in infos:
-        ip = ipaddress.ip_address(info[4][0])
-        if _is_non_public_ip(ip):
-            raise OdooTransportError(f"Blocked resolved non-public address for {host!r}")
+        addr = info[4][0]
+        ip = ipaddress.ip_address(addr)
+        if require_public:
+            if _is_non_public_ip(ip):
+                raise OdooTransportError(f"Blocked resolved non-public address for {host!r}")
+        else:
+            if not _is_loopback_host(addr):
+                raise OdooTransportError(f"Blocked non-loopback resolved address for {host!r}")
+        if pinned is None:
+            pinned = addr
+    assert pinned is not None
+    return pinned
+
+
+class _PinnedHTTPConnection(http.client.HTTPConnection):
+    def connect(self) -> None:
+        pinned = _resolve_verified_ip(self.host, self.port, require_public=not _is_loopback_host(self.host))
+        self.sock = socket.create_connection((pinned, self.port), self.timeout, self.source_address)
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    def connect(self) -> None:
+        pinned = _resolve_verified_ip(self.host, self.port, require_public=not _is_loopback_host(self.host))
+        raw_sock = socket.create_connection((pinned, self.port), self.timeout, self.source_address)
+        try:
+            self.sock = self._context.wrap_socket(raw_sock, server_hostname=self.host)
+        except Exception:
+            raw_sock.close()
+            raise
+
+
+class _PinnedHTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, req: urllib.request.Request):  # type: ignore[override]
+        return self.do_open(_PinnedHTTPConnection, req)
+
+
+class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+    def __init__(self) -> None:
+        super().__init__(context=ssl.create_default_context())
+
+    def https_open(self, req: urllib.request.Request):  # type: ignore[override]
+        return self.do_open(_PinnedHTTPSConnection, req, context=self._context)
+
+
+def _build_direct_opener() -> urllib.request.OpenerDirector:
+    """Build a proxy-free, redirect-blocking, DNS-pinned urllib opener."""
+    return urllib.request.build_opener(
+        urllib.request.ProxyHandler({}),
+        _PinnedHTTPHandler(),
+        _PinnedHTTPSHandler(),
+        _NoRedirectHandler(),
+    )
 
 
 def _default_urllib_transport(endpoint: str, payload: dict[str, Any], timeout: float) -> dict[str, Any]:
-    _verify_remote_dns_public(endpoint)
-    body = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    body = json.dumps(payload, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")
     req = urllib.request.Request(
         endpoint,
         data=body,
         method="POST",
         headers={"Content-Type": "application/json", "Accept": "application/json"},
     )
-    opener = urllib.request.build_opener(_NoRedirectHandler())
+    opener = _build_direct_opener()
     try:
         with opener.open(req, timeout=timeout) as resp:
             status = getattr(resp, "status", 200)
@@ -245,6 +312,8 @@ class OdooJsonRpcClient:
 
     def call_jsonrpc(self, service: str, method: str, args: list[Any]) -> Any:
         """Low-level RPC entry guarded by a strict read-only allowlist."""
+        if not isinstance(args, list):
+            raise ReadOnlyViolationError("JSON-RPC args must be a list")
         if service == "common":
             if method != "authenticate":
                 raise ReadOnlyViolationError(f"Blocked non-authenticate common method: {method!r}")
@@ -255,9 +324,9 @@ class OdooJsonRpcClient:
                 raise ReadOnlyViolationError("execute_kw requires at least 5 positional arguments")
             model = args[3]
             orm_method = args[4]
-            if model not in ALLOWED_MODELS:
+            if not isinstance(model, str) or model not in ALLOWED_MODELS:
                 raise ReadOnlyViolationError(f"Blocked non-whitelisted Odoo model: {model!r}")
-            if orm_method != ALLOWED_ORM_METHOD:
+            if not isinstance(orm_method, str) or orm_method != ALLOWED_ORM_METHOD:
                 raise ReadOnlyViolationError(f"Blocked non-read-only Odoo ORM method: {orm_method!r}")
         else:
             raise ReadOnlyViolationError(f"Blocked non-whitelisted Odoo JSON-RPC service: {service!r}")
@@ -304,12 +373,18 @@ class OdooJsonRpcClient:
         fields: tuple[str, ...] | None = None,
         limit: int = 200,
     ) -> list[dict[str, Any]]:
-        if model not in ALLOWED_MODELS:
+        if not isinstance(model, str) or model not in ALLOWED_MODELS:
             raise ReadOnlyViolationError(f"Blocked non-whitelisted Odoo model: {model!r}")
+        allowed_fields = set(MODEL_FIELDS[model])
+        if fields is None:
+            selected_fields = list(MODEL_FIELDS[model])
+        else:
+            selected_fields = list(fields)
+            if not selected_fields or any(not isinstance(f, str) or f not in allowed_fields for f in selected_fields):
+                raise ReadOnlyViolationError(f"Blocked non-whitelisted or empty field list for {model}: {selected_fields!r}")
         if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1 or limit > MAX_LIMIT:
             raise ValueError(f"limit must be an integer in [1, {MAX_LIMIT}]")
         uid = self.authenticate()
-        selected_fields = list(fields if fields is not None else MODEL_FIELDS[model])
         result = self.call_jsonrpc(
             "object",
             "execute_kw",
@@ -331,6 +406,8 @@ class OdooJsonRpcClient:
 def _require_str(value: Any, field: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"Missing or blank required Odoo field: {field}")
+    if "\x00" in value:
+        raise ValueError(f"Odoo field {field} must not contain NUL bytes")
     return value.strip()
 
 
@@ -349,7 +426,7 @@ def _optional_revision(value: Any) -> str:
         return str(value)
     if not isinstance(value, bool) and isinstance(value, float) and math.isfinite(value) and value >= 1 and value.is_integer():
         return str(int(value))
-    if isinstance(value, str) and value.strip():
+    if isinstance(value, str) and value.strip() and "\x00" not in value:
         return value.strip()
     raise ValueError(f"Invalid write_revision value: {value!r}")
 
@@ -364,34 +441,57 @@ def _require_pos_int(value: Any, field: str) -> int:
     raise ValueError(f"Odoo field {field} must be a positive integer")
 
 
+def _format_canonical_iso(dt: datetime) -> str:
+    """Format a timezone-aware datetime as strict Java OffsetDateTime-compatible ISO-8601."""
+    if dt.microsecond:
+        # Strip trailing microsecond zeros for deterministic cross-language formatting.
+        base = dt.replace(microsecond=0).isoformat()
+        frac = f"{dt.microsecond:06d}".rstrip("0")
+        offset_idx = base.rfind("+") if "+" in base[10:] else base.rfind("-")
+        iso = f"{base[:offset_idx]}.{frac}{base[offset_idx:]}"
+    else:
+        iso = dt.isoformat()
+    return iso[:-6] + "Z" if iso.endswith("+00:00") else iso
+
+
 def _normalize_timestamp(value: Any, field: str) -> str:
     raw = _require_str(value, field)
     if ODOO_NAIVE_UTC_RE.fullmatch(raw):
-        return raw.replace(" ", "T") + "Z"
-    probe = raw.replace("Z", "+00:00") if raw.endswith("Z") else raw
+        try:
+            dt = datetime.fromisoformat(raw.replace(" ", "T")).replace(tzinfo=timezone.utc)
+        except ValueError as exc:
+            raise ValueError(f"Invalid calendar timestamp for {field}: {raw!r}") from exc
+        return _format_canonical_iso(dt)
+    probe = raw[:-1] + "+00:00" if raw.endswith("Z") else raw
     try:
         dt = datetime.fromisoformat(probe)
     except ValueError as exc:
         raise ValueError(f"Invalid Odoo timestamp for {field}: {raw!r}") from exc
     if dt.tzinfo is None or dt.utcoffset() is None:
         raise ValueError(f"Odoo timestamp for {field} must include timezone offset or match Odoo UTC format")
-    return raw
+    return _format_canonical_iso(dt)
 
 
-def _sanitize_value(value: Any) -> Any:
+def _sanitize_value(value: Any, path: str) -> Any:
     if isinstance(value, dict):
-        return _sanitize_map(value)
+        return _sanitize_map(value, path)
     if isinstance(value, (list, tuple)):
-        return [_sanitize_value(item) for item in value]
+        return [_sanitize_value(item, f"{path}[{i}]") for i, item in enumerate(value)]
+    if isinstance(value, str):
+        if "\x00" in value:
+            raise ValueError(f"Odoo field {path} contains NUL byte")
+        return value
+    if isinstance(value, float) and not math.isfinite(value):
+        raise ValueError(f"Odoo field {path} contains non-finite float")
     return value
 
 
-def _sanitize_map(data: dict[Any, Any]) -> dict[str, Any]:
+def _sanitize_map(data: dict[Any, Any], path: str = "attributes") -> dict[str, Any]:
     out: dict[str, Any] = {}
     for k, v in data.items():
         if not isinstance(k, str) or contract.is_forbidden_payload_key(k):
             continue
-        out[k] = _sanitize_value(v)
+        out[k] = _sanitize_value(v, f"{path}.{k}")
     return out
 
 
@@ -505,6 +605,8 @@ def normalize_order_line(
     # Carry explicit shipment/lot proof only; never infer lot from orderedAt.
     lot_proof = record.get("lot_proof")
     if isinstance(lot_proof, str) and lot_proof.strip():
+        if "\x00" in lot_proof:
+            raise ValueError("Odoo field lot_proof must not contain NUL bytes")
         payload["lotProof"] = lot_proof.strip()
     return {
         "contractVersion": contract.CONTRACT_VERSION,
@@ -539,6 +641,8 @@ def normalize_return_refund(
     }
     settlement_ref = record.get("settlement_ref")
     if isinstance(settlement_ref, str) and settlement_ref.strip():
+        if "\x00" in settlement_ref:
+            raise ValueError("Odoo field settlement_ref must not contain NUL bytes")
         payload["settlementRef"] = settlement_ref.strip()
     item_count = record.get("item_count")
     if item_count is not None and item_count is not False:
@@ -575,19 +679,21 @@ def sync_readonly(
     ingested_at: datetime | None = None,
     limit: int = 200,
 ) -> SyncResult:
-    """Pull all 4 read-only Odoo models, translate into contract v1.0 envelopes, and validate."""
+    """Pull all 4 read-only Odoo models, translate into SANDBOX/TEST envelopes, and emit only valid envelopes."""
     if not isinstance(connection_id, str) or not CONNECTION_ID_RE.fullmatch(connection_id.strip()):
         raise ValueError(f"Invalid connection_id: {connection_id!r}")
-    if data_class not in ALLOWED_DATA_CLASSES:
-        raise ValueError(f"Unsupported data_class: {data_class!r}")
+    if data_class not in SANDBOX_SYNC_DATA_CLASSES:
+        raise ValueError(
+            f"Odoo sandbox sync only permits data_class in {sorted(SANDBOX_SYNC_DATA_CLASSES)}, got {data_class!r}"
+        )
 
-    rec_dt = received_at if received_at is not None else datetime.now(timezone.utc)
+    rec_dt = received_at if received_at is not None else datetime.now(timezone.utc).replace(microsecond=0)
     if rec_dt.tzinfo is None or rec_dt.utcoffset() is None:
         raise ValueError("received_at must be timezone-aware")
-    rec_ts = rec_dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+    rec_ts = _format_canonical_iso(rec_dt.astimezone(timezone.utc))
     ing_dt = ingested_at if ingested_at is not None else rec_dt
 
-    envelopes: list[dict[str, Any]] = []
+    candidates: list[dict[str, Any]] = []
     norm_errors: list[tuple[str, int, str]] = []
 
     for model, normalizer in _MODEL_NORMALIZERS:
@@ -595,13 +701,15 @@ def sync_readonly(
         for idx, row in enumerate(rows):
             try:
                 obs_ts = _resolve_observed_at(row, rec_ts)
-                envelopes.append(normalizer(connection_id.strip(), obs_ts, rec_ts, data_class, row))
+                candidates.append(normalizer(connection_id.strip(), obs_ts, rec_ts, data_class, row))
             except ValueError as exc:
                 norm_errors.append((model, idx, str(exc)))
 
-    report = contract.validate_batch(envelopes, ingested_at=ing_dt, allow_sandbox_class=True)
+    report = contract.validate_batch(candidates, ingested_at=ing_dt, allow_sandbox_class=True)
+    # Exclude contract-rejected and conflicted rows so downstream consumers never ingest invalid envelopes.
+    valid_envelopes = tuple(env for idx, env in enumerate(candidates) if idx not in report.errors)
     return SyncResult(
-        envelopes=tuple(envelopes),
+        envelopes=valid_envelopes,
         report=report,
         normalization_errors=tuple(norm_errors),
     )
@@ -613,7 +721,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--db", required=True, help="Odoo database name")
     parser.add_argument("--user", required=True, help="Odoo read-only username")
     parser.add_argument("--connection-id", required=True, help="Registered connector connectionId")
-    parser.add_argument("--data-class", default="SANDBOX", choices=sorted(ALLOWED_DATA_CLASSES))
+    parser.add_argument("--data-class", default="SANDBOX", choices=sorted(SANDBOX_SYNC_DATA_CLASSES))
     parser.add_argument("--limit", type=int, default=200, help="Max rows per model (1..1000)")
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_SECONDS, help="RPC timeout seconds")
     parser.add_argument("--allow-remote-https", action="store_true", help="Allow remote HTTPS Odoo endpoint")
@@ -644,7 +752,7 @@ def main(argv: list[str]) -> int:
         print(f"Sync failed: {exc}", file=sys.stderr)
         return 2
 
-    encoded = json.dumps(list(result.envelopes), indent=2, ensure_ascii=False)
+    encoded = json.dumps(list(result.envelopes), indent=2, ensure_ascii=False, allow_nan=False)
     if args.output:
         Path(args.output).write_text(encoded + "\n", encoding="utf-8")
     else:

@@ -335,6 +335,32 @@ class ContractBehaviorTest(unittest.TestCase):
         )
         self.assertEqual(contract.validate_envelope(tuple_ok, ingested_at=INGESTED_AT), [])
 
+    def test_java_parity_for_extended_pii_tenant_keys_nul_nan_and_strict_iso8601(self):
+        for forbidden_key in (
+            "merchantIds", "storeIds", "tenantIds", "primaryMerchantId", "target_store_id",
+            "ssn", "passport", "phones", "mobiles", "addresses", "bearer", "credential",
+            "credentials", "customerphone", "buyerphone", "customeraddress", "buyeraddress",
+            "sessionId", "authHeader", "userName", "1phone", "2card", "", "   ",
+        ):
+            self.assertTrue(contract.is_forbidden_payload_key(forbidden_key), forbidden_key)
+        for safe_key in ("cardboard", "automobile", "headphone", "restoreId", "storeRef", "color"):
+            self.assertFalse(contract.is_forbidden_payload_key(safe_key), safe_key)
+
+        nul_and_nan = base_envelope(
+            "catalog.variant",
+            {"productRef": "C1", "variantRef": "B", "sku": "S1", "title": "T", "attributes": {"note": "a\x00b", "w": float("nan")}},
+        )
+        codes = {e.code for e in contract.validate_envelope(nul_and_nan, ingested_at=INGESTED_AT)}
+        self.assertIn("INVALID_FIELD", codes)
+
+        for non_java_ts in ("2026-12-12 10:00:00+09:00", "2026-12-12T10:00:00+0900", " 2026-12-12T10:00:00+09:00 "):
+            bad_ts = base_envelope(
+                "catalog.variant",
+                {"productRef": "C1", "variantRef": "B", "sku": "S1", "title": "T", "attributes": {}},
+                observedAt=non_java_ts,
+            )
+            self.assertIn("INVALID_TIMESTAMP", {e.code for e in contract.validate_envelope(bad_ts, ingested_at=INGESTED_AT)}, non_java_ts)
+
 
 if __name__ == "__main__":
     unittest.main()

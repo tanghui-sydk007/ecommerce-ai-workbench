@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 import hashlib
 import json
+import math
 from pathlib import Path
 import re
 import sys
@@ -19,14 +20,20 @@ ALLOWED_TOP_KEYS = frozenset({
     "sourceEventId", "sourceRevision", "observedAt", "receivedAt",
     "dataClass", "locator", "payload",
 })
-FORBIDDEN_TENANT_CANONICAL = frozenset({"merchant_id", "store_id", "tenant_id"})
+TENANT_SCOPE_TOKENS = frozenset({"merchant", "store", "tenant"})
+ID_TOKENS = frozenset({"id", "ids"})
+FORBIDDEN_TENANT_CANONICAL = frozenset({"merchant_id", "merchant_ids", "store_id", "store_ids", "tenant_id", "tenant_ids"})
+FORBIDDEN_TENANT_COMPACT = frozenset({"merchantid", "merchantids", "storeid", "storeids", "tenantid", "tenantids"})
 SENSITIVE_SINGLE_TOKENS = frozenset({
-    "email", "phone", "mobile", "address", "street", "postal", "zipcode",
-    "iban", "password", "passwd", "secret", "token", "cookie", "authorization", "card",
+    "email", "phone", "phones", "mobile", "mobiles", "address", "addresses",
+    "street", "postal", "zipcode", "iban", "ssn", "passport",
+    "password", "passwd", "secret", "token", "cookie", "authorization",
+    "bearer", "credential", "credentials", "jwt", "card",
 })
 SENSITIVE_TOKEN_PAIRS = frozenset({
-    ("zip", "code"), ("api", "key"), ("private", "key"), ("access", "key"),
-    ("customer", "name"), ("buyer", "name"), ("recipient", "name"), ("full", "name"),
+    ("zip", "code"), ("postal", "code"), ("api", "key"), ("private", "key"), ("access", "key"),
+    ("session", "id"), ("auth", "header"), ("credit", "card"), ("card", "number"),
+    ("customer", "name"), ("buyer", "name"), ("recipient", "name"), ("user", "name"), ("full", "name"),
 })
 ISO_CURRENCY_SCALE = {
     "JPY": 0, "KRW": 0, "VND": 0,
@@ -34,6 +41,8 @@ ISO_CURRENCY_SCALE = {
 }
 COVERAGE_VALUES = frozenset({"CLEAR", "PARTIAL", "UNREADABLE", "FAILED"})
 DIRECTION_VALUES = frozenset({"INBOUND", "OUTBOUND"})
+STRICT_ISO_TS_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$")
+NAIVE_ISO_TS_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?$")
 
 # Each entry maps field -> expected kind: "str", "dict", "list", "str_list", "int", "location", "iso_ts", "money"
 REQUIRED_PAYLOAD_SCHEMA: dict[str, dict[str, str]] = {
@@ -100,7 +109,7 @@ class BatchReport:
 
 
 def _non_empty_str(value: Any) -> bool:
-    return isinstance(value, str) and bool(value.strip())
+    return isinstance(value, str) and bool(value.strip()) and "\x00" not in value
 
 
 def _is_pos_int(value: Any) -> bool:
@@ -111,27 +120,37 @@ def _key_tokens(key: str) -> list[str]:
     s = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1_\2", key)
     s = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", s)
     raw_tokens = re.split(r"[^a-zA-Z0-9]+", s.lower())
-    return [re.sub(r"\d+$", "", tok) for tok in raw_tokens if re.sub(r"\d+$", "", tok)]
+    cleaned = [re.sub(r"^\d+|\d+$", "", tok) for tok in raw_tokens]
+    return [tok for tok in cleaned if tok]
 
 
-FORBIDDEN_TENANT_COMPACT = frozenset({"merchantid", "storeid", "tenantid"})
 SENSITIVE_SUBSTRINGS = (
     "password", "passwd", "secret", "token", "cookie", "authorization",
-    "email", "iban", "apikey", "accesskey", "zipcode", "privatekey",
-    "phonenumber", "mobilenumber", "mobilephone", "customermobile", "buyermobile",
-    "addressline", "streetaddress", "shippingaddress", "billingaddress", "postalcode",
-    "customername", "buyername", "recipientname", "fullname", "creditcard", "cardnumber",
+    "email", "iban", "apikey", "accesskey", "privatekey", "zipcode",
+    "phonenumber", "customerphone", "buyerphone", "mobilenumber", "mobilephone",
+    "customermobile", "buyermobile", "addressline", "streetaddress",
+    "shippingaddress", "billingaddress", "customeraddress", "buyeraddress",
+    "postalcode", "customername", "buyername", "recipientname", "fullname",
+    "creditcard", "cardnumber",
 )
 
 
 def _classify_forbidden_key(key: str) -> str | None:
+    if not key or not key.strip():
+        return "INVALID_FIELD"
     tokens = _key_tokens(key)
     canonical = "_".join(tokens)
     compact = re.sub(r"[^a-z]", "", key.lower())
-    if canonical in FORBIDDEN_TENANT_CANONICAL or compact in FORBIDDEN_TENANT_COMPACT:
-        return "FORBIDDEN_TENANT_OVERRIDE"
+    if not tokens and not compact:
+        return "INVALID_FIELD"
     token_set = set(tokens)
-    if token_set & SENSITIVE_SINGLE_TOKENS or "jwt" in token_set:
+    if (
+        canonical in FORBIDDEN_TENANT_CANONICAL
+        or compact in FORBIDDEN_TENANT_COMPACT
+        or (bool(token_set & TENANT_SCOPE_TOKENS) and bool(token_set & ID_TOKENS))
+    ):
+        return "FORBIDDEN_TENANT_OVERRIDE"
+    if token_set & SENSITIVE_SINGLE_TOKENS:
         return "SENSITIVE_FIELD"
     if any(sub in compact for sub in SENSITIVE_SUBSTRINGS):
         return "SENSITIVE_FIELD"
@@ -142,8 +161,8 @@ def _classify_forbidden_key(key: str) -> str | None:
 
 
 def is_forbidden_payload_key(key: str) -> bool:
-    """Return True if key is a forbidden tenant override, PII/credential key, or contains NUL."""
-    return "\x00" in key or _classify_forbidden_key(key) is not None
+    """Return True if key is blank, contains NUL, or is a forbidden tenant override / PII / credential key."""
+    return not isinstance(key, str) or "\x00" in key or _classify_forbidden_key(key) is not None
 
 
 def _scan_keys(obj: Any, prefix: str, errors: list[ValidationError]) -> None:
@@ -152,27 +171,46 @@ def _scan_keys(obj: Any, prefix: str, errors: list[ValidationError]) -> None:
             path = f"{prefix}.{k}" if prefix else str(k)
             if not isinstance(k, str):
                 errors.append(ValidationError("INVALID_FIELD", path, "Payload object keys must be strings"))
+            elif "\x00" in k:
+                errors.append(ValidationError("INVALID_FIELD", path, "Payload object key must not contain NUL bytes"))
             else:
                 code = _classify_forbidden_key(k)
                 if code == "FORBIDDEN_TENANT_OVERRIDE":
                     errors.append(ValidationError(code, path, f"Server binds tenant/store; reject client field {k}"))
                 elif code == "SENSITIVE_FIELD":
                     errors.append(ValidationError(code, path, f"Forbidden sensitive key: {k}"))
+                elif code == "INVALID_FIELD":
+                    errors.append(ValidationError(code, path, f"Invalid blank/non-identifier payload key: {k!r}"))
             _scan_keys(v, path, errors)
     elif isinstance(obj, (list, tuple)):
         for i, item in enumerate(obj):
             _scan_keys(item, f"{prefix}[{i}]", errors)
+    elif isinstance(obj, str):
+        if "\x00" in obj:
+            errors.append(ValidationError("INVALID_FIELD", prefix, "Payload string value must not contain NUL bytes"))
+    elif isinstance(obj, float):
+        if not math.isfinite(obj):
+            errors.append(ValidationError("INVALID_FIELD", prefix, "Payload numeric value must be finite"))
 
 
 def _parse_iso_ts(value: Any, field: str, errors: list[ValidationError]) -> datetime | None:
     if not _non_empty_str(value):
         errors.append(ValidationError("MISSING_FIELD", field, f"{field} must be a non-empty ISO-8601 timestamp"))
         return None
-    raw = value.replace("Z", "+00:00") if value.endswith("Z") else value
+    if value != value.strip():
+        errors.append(ValidationError("INVALID_TIMESTAMP", field, f"{field} must not have surrounding whitespace"))
+        return None
+    if NAIVE_ISO_TS_RE.fullmatch(value):
+        errors.append(ValidationError("MISSING_TIMEZONE", field, f"{field} must include an explicit timezone offset"))
+        return None
+    if not STRICT_ISO_TS_RE.fullmatch(value):
+        errors.append(ValidationError("INVALID_TIMESTAMP", field, f"{field} is not strict ISO-8601 (YYYY-MM-DDTHH:MM:SSZ or ±HH:MM)"))
+        return None
+    raw = value[:-1] + "+00:00" if value.endswith("Z") else value
     try:
         dt = datetime.fromisoformat(raw)
     except ValueError:
-        errors.append(ValidationError("INVALID_TIMESTAMP", field, f"{field} is not valid ISO-8601"))
+        errors.append(ValidationError("INVALID_TIMESTAMP", field, f"{field} is not a valid calendar ISO-8601 timestamp"))
         return None
     if dt.tzinfo is None or dt.utcoffset() is None:
         errors.append(ValidationError("MISSING_TIMEZONE", field, f"{field} must include an explicit timezone offset"))
@@ -209,7 +247,7 @@ def _check_money(amount: Any, currency: Any, errors: list[ValidationError]) -> N
 
 
 def _normalize_utc(ts: str) -> str:
-    raw = ts.replace("Z", "+00:00") if ts.endswith("Z") else ts
+    raw = ts[:-1] + "+00:00" if ts.endswith("Z") else ts
     return datetime.fromisoformat(raw).astimezone(timezone.utc).isoformat()
 
 
@@ -227,6 +265,7 @@ def _content_digest(
         sort_keys=True,
         separators=(",", ":"),
         ensure_ascii=False,
+        allow_nan=False,
     )
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
