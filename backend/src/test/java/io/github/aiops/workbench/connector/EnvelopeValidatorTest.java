@@ -163,11 +163,12 @@ class EnvelopeValidatorTest {
 
         var orderLine = OdooSandboxNormalizer.normalizeOrderLine(
                 "conn-odoo-east-01", "2026-12-12T09:10:00+09:00", "2026-12-12T09:10:05+09:00", DataClass.TEST,
-                Map.of(
-                        "id", 8801, "order_name", "JP-ORD-204", "line_ref", "L1", "store_ref", "JP-MAIN",
-                        "market", "JP", "sku", "CABLE-01-B", "variant_code", "B", "product_uom_qty", 1,
-                        "date_order", "2026-12-01T10:00:00+09:00", "price_subtotal_str", "3980",
-                        "currency_code", "JPY"));
+                Map.ofEntries(
+                        Map.entry("id", 8801), Map.entry("order_name", "JP-ORD-204"), Map.entry("line_ref", "L1"),
+                        Map.entry("store_ref", "JP-MAIN"), Map.entry("market", "JP"), Map.entry("sku", "CABLE-01-B"),
+                        Map.entry("variant_code", "B"), Map.entry("product_uom_qty", 1),
+                        Map.entry("date_order", "2026-12-01T10:00:00+09:00"),
+                        Map.entry("price_subtotal_str", "3980"), Map.entry("currency_code", "JPY")));
         assertTrue(EnvelopeValidator.validate(orderLine, NOW).isEmpty());
         assertFalse(orderLine.payload().containsKey("lotProof")); // Never inferred from orderedAt.
 
