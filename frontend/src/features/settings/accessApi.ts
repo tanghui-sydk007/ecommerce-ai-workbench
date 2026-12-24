@@ -103,37 +103,45 @@ async function requestJson<T>(
     controller.abort()
   }, timeoutMs)
 
-  let response: Response
   try {
-    response = await fetch(url, {
-      ...init,
-      headers,
-      signal: controller.signal,
-      credentials: 'omit',
-      cache: 'no-store',
-      redirect: 'error',
-      mode: 'same-origin',
-    })
-  } catch {
-    if (externalSignal?.aborted) {
-      throw new ApiError(0, '请求已取消。', true)
+    let response: Response
+    try {
+      response = await fetch(url, {
+        ...init,
+        headers,
+        signal: controller.signal,
+        credentials: 'omit',
+        cache: 'no-store',
+        redirect: 'error',
+        mode: 'same-origin',
+      })
+    } catch {
+      if (externalSignal?.aborted) {
+        throw new ApiError(0, '请求已取消。', true)
+      }
+      if (timedOut) {
+        throw new ApiError(0, '请求超时，请检查后端服务状态。')
+      }
+      throw new ApiError(0, '无法连接后端服务，请检查服务是否启动。')
     }
-    if (timedOut) {
-      throw new ApiError(0, '请求超时，请检查后端服务状态。')
+
+    if (!response.ok) {
+      throw new ApiError(response.status, errorMessage(response.status))
     }
-    throw new ApiError(0, '无法连接后端服务，请检查服务是否启动。')
+    try {
+      return await response.json() as T
+    } catch {
+      if (externalSignal?.aborted) {
+        throw new ApiError(0, '请求已取消。', true)
+      }
+      if (timedOut) {
+        throw new ApiError(0, '请求超时，请检查后端服务状态。')
+      }
+      throw new ApiError(response.status, '后端响应格式异常（非有效 JSON）。')
+    }
   } finally {
     clearTimeout(timer)
     externalSignal?.removeEventListener('abort', onExternalAbort)
-  }
-
-  if (!response.ok) {
-    throw new ApiError(response.status, errorMessage(response.status))
-  }
-  try {
-    return await response.json() as T
-  } catch {
-    throw new ApiError(response.status, '后端响应格式异常（非有效 JSON）。')
   }
 }
 

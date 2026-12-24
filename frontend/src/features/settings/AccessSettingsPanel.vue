@@ -235,8 +235,8 @@ async function loadScopeLists(
   const stillActive = mySessionSeq === sessionSeq
     && myQuerySeq === querySeq
     && session.value?.accessToken === token
-    && storeId.value.trim() === targetStore
-    && targetSubjectId.value.trim() === targetUser
+    && storeId.value.trim().toLowerCase() === targetStore.toLowerCase()
+    && targetSubjectId.value.trim().toLowerCase() === targetUser.toLowerCase()
   if (!stillActive) {
     return { committed: false, grantRows, auditRows }
   }

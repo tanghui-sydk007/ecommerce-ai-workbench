@@ -395,3 +395,60 @@ it('请求超时后中止并抛出结构化超时 ApiError，不永久锁死面�
   })
   expect(new ApiError(0, 'x')).toBeInstanceOf(Error)
 })
+
+it('输入大写十六进制 UUID 时，撤权后与后端小写 UUID 规范化匹配并正确刷新列表', async () => {
+  const UPPER_STORE = '22222222-2222-2222-2222-22222222222A'
+  const UPPER_MEMBER = '44444444-4444-4444-4444-44444444444B'
+  const UPPER_OBJ = '55555555-5555-5555-5555-55555555555C'
+  let rows = [{
+    storeId: UPPER_STORE.toLowerCase(),
+    subjectId: UPPER_MEMBER.toLowerCase(),
+    workspace: 'PRODUCT',
+    objectId: UPPER_OBJ.toLowerCase(),
+    field: 'ORIGINAL',
+    action: 'READ',
+    createdAt: '2026-12-24T10:00:00Z',
+  }]
+
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    const method = init?.method ?? 'GET'
+    if (url === '/api/v1/auth/oidc') {
+      return Response.json({
+        sessionId: '99999999-9999-9999-9999-999999999999',
+        accessToken: 'wb_hex_token',
+        merchantId: MERCHANT,
+        subjectId: ADMIN,
+        displayName: 'Hex Admin',
+        authMethod: 'OIDC',
+        expiresAt: '2026-12-25T00:00:00Z',
+      })
+    }
+    if (url.startsWith('/api/v1/admin/access/grants?') && method === 'GET') {
+      return Response.json(rows)
+    }
+    if (url.startsWith('/api/v1/admin/access/audit?') && method === 'GET') {
+      return Response.json([])
+    }
+    if (url === '/api/v1/admin/access/grants' && method === 'DELETE') {
+      rows = []
+      return Response.json({ changed: true })
+    }
+    return new Response(null, { status: 404 })
+  })
+  vi.stubGlobal('fetch', fetchMock)
+
+  mountPanel()
+  await clickText('OIDC 令牌')
+  await fill('idToken', 'tok')
+  await clickText('OIDC 登录')
+
+  await fill('storeId', UPPER_STORE)
+  await fill('targetSubjectId', UPPER_MEMBER)
+  await clickText('查询授权与审计')
+  expect(document.querySelector('table[aria-label="当前字段授权列表"]')?.textContent).toContain(UPPER_OBJ.toLowerCase())
+
+  await clickText('立即撤权')
+  expect(document.querySelector('table[aria-label="当前字段授权列表"]')).toBeNull()
+  expect(document.querySelector('[role="status"]')?.textContent).toContain('已即时撤权')
+})
