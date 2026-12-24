@@ -17,7 +17,13 @@ import {
   type GrantEntry,
   type WorkspaceKind,
 } from './accessApi'
-import { clearFormalSession, formalSession, sessionEpoch, setFormalSession } from './sessionStore'
+import {
+  clearFormalSession,
+  formalSession,
+  sessionEpoch,
+  sessionNotice,
+  setFormalSession,
+} from './sessionStore'
 
 const MAX_REASON_LENGTH = 300
 
@@ -49,6 +55,7 @@ const audits = ref<AuditEntry[]>([])
 let activeController: AbortController | null = null
 let sessionSeq = 0
 let querySeq = 0
+let clearingLocally = false
 
 function abortActiveRequest() {
   if (activeController) {
@@ -100,7 +107,12 @@ function clearSessionState(clearLoginIdentity = false) {
   sessionSeq += 1
   querySeq += 1
   abortActiveRequest()
-  clearFormalSession()
+  clearingLocally = true
+  try {
+    clearFormalSession()
+  } finally {
+    clearingLocally = false
+  }
   clearQueryResults()
   clearSecrets()
   resetAdminForm()
@@ -118,15 +130,19 @@ function switchMode(next: 'LOCAL' | 'OIDC') {
 }
 
 watch(sessionEpoch, () => {
-  if (!session.value) {
+  if (!session.value && !clearingLocally) {
     sessionSeq += 1
     querySeq += 1
     abortActiveRequest()
     clearQueryResults()
     clearSecrets()
     resetAdminForm()
+    clearStatus()
+    if (sessionNotice.value) {
+      error.value = sessionNotice.value
+    }
   }
-})
+}, { flush: 'sync' })
 
 watch(storeId, () => {
   querySeq += 1
@@ -331,6 +347,11 @@ async function handleGrant() {
     return
   }
   try {
+    if (mySessionSeq !== sessionSeq || !session.value) {
+      finishController(controller)
+      busy.value = false
+      return
+    }
     const { committed } = await loadScopeLists(token, targetStore, targetUser, controller.signal)
     if (committed) {
       feedback.value = changed ? '字段授权已生效并写入审计日志。' : '该授权已存在，无需重复写入。'
@@ -380,6 +401,11 @@ async function handleRevoke(entry: GrantEntry) {
     return
   }
   try {
+    if (mySessionSeq !== sessionSeq || !session.value) {
+      finishController(controller)
+      busy.value = false
+      return
+    }
     const { committed } = await loadScopeLists(token, entry.storeId, entry.subjectId, controller.signal)
     if (committed) {
       feedback.value = '已即时撤权，目标成员下次读取/导出/重放将立即被拒。'

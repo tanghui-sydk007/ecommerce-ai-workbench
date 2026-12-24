@@ -1,5 +1,6 @@
-import { createApp, nextTick } from 'vue'
+import { createApp, defineComponent, h, nextTick } from 'vue'
 import { afterEach, expect, it, vi } from 'vitest'
+import AccessSettingsPanel from './AccessSettingsPanel.vue'
 import AiRuntimePanel from './AiRuntimePanel.vue'
 import { clearFormalSession, formalSession, setFormalSession } from './sessionStore'
 
@@ -225,4 +226,165 @@ it('支持登记草稿、试跑、激活、执行、查看审计与退场全流�
   forceStatus = 401
   await clickText('查询能力目录与审计')
   expect(formalSession.value).toBeNull()
+})
+
+it('跨面板联动：登录后解锁 AI 面板，AI 面板 401 清除原会话绿条并展示 401 告警，退出重置 AI 表单', async () => {
+  let aiStatus = 401
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    const method = init?.method ?? 'GET'
+    if (url === '/api/v1/auth/oidc' && method === 'POST') {
+      return Response.json({
+        sessionId: '88888888-8888-8888-8888-888888888888',
+        accessToken: 'wb_shared_cross_panel',
+        merchantId: MERCHANT,
+        subjectId: ADMIN,
+        displayName: 'Admin A',
+        authMethod: 'OIDC',
+        expiresAt: '2026-12-25T00:00:00Z',
+      })
+    }
+    if (url === '/api/v1/auth/logout' && method === 'POST') {
+      return Response.json({ revoked: true })
+    }
+    if (url.startsWith('/api/v1/ai/')) {
+      if (aiStatus !== 200) {
+        return new Response(JSON.stringify({ error: 'err' }), { status: aiStatus })
+      }
+      return Response.json([])
+    }
+    return new Response(null, { status: 404 })
+  })
+  vi.stubGlobal('fetch', fetchMock)
+
+  const Combined = defineComponent({
+    render: () => h('div', [h(AccessSettingsPanel), h(AiRuntimePanel)]),
+  })
+  app = createApp(Combined)
+  app.mount(document.body)
+
+  await clickText('OIDC 令牌')
+  await fillInput('idToken', 'jwt-token')
+  await clickText('OIDC 登录')
+  expect(document.body.textContent).toContain('已建立正式会话（OIDC）：Admin A')
+  expect(document.querySelector('[aria-label="AI 能力目录与受控运行底座"]')).not.toBeNull()
+
+  // 401 in AiRuntimePanel clears session, hides AI panel, wipes Admin A green banner, and surfaces 401 alert.
+  await fillInput('aiStoreId', STORE_A)
+  await fillInput('aiObjectId', OBJ)
+  await clickText('查询能力目录与审计')
+  expect(formalSession.value).toBeNull()
+  expect(document.querySelector('[aria-label="AI 能力目录与受控运行底座"]')).toBeNull()
+  expect(document.body.textContent).not.toContain('已建立正式会话（OIDC）：Admin A')
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('会话已失效')
+
+  // Sign in again, type into AI form, then sign out in AccessSettingsPanel -> AI form resets cleanly.
+  aiStatus = 200
+  await clickText('OIDC 令牌')
+  await fillInput('idToken', 'jwt-token-2')
+  await clickText('OIDC 登录')
+  await fillInput('aiStoreId', STORE_A)
+  await clickText('退出当前会话')
+  expect(formalSession.value).toBeNull()
+
+  await clickText('OIDC 令牌')
+  await fillInput('idToken', 'jwt-token-3')
+  await clickText('OIDC 登录')
+  expect(document.querySelector<HTMLInputElement>('input[name="aiStoreId"]')?.value).toBe('')
+})
+
+it('防重入双提交、409 冲突提示、FALLBACK_MANUAL 降级展示与部分失败提示', async () => {
+  let postCount = 0
+  let resolvePost!: (res: Response) => void
+  let phase: 'pending-register' | 'conflict-409' | 'fallback-manual' | 'refresh-500' = 'pending-register'
+
+  const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    const method = init?.method ?? 'GET'
+    if (url === '/api/v1/ai/capabilities' && method === 'POST') {
+      postCount += 1
+      if (phase === 'conflict-409') {
+        return Promise.resolve(new Response(JSON.stringify({ error: 'conflict' }), { status: 409 }))
+      }
+      return new Promise<Response>(resolve => { resolvePost = resolve })
+    }
+    if (url.endsWith('/execute') && method === 'POST') {
+      return Promise.resolve(Response.json({
+        auditId: '99999999-9999-9999-9999-999999999991',
+        operationMode: 'EXECUTE',
+        capabilityCode: 'spec.extract',
+        capabilityVersion: 'v1',
+        evidenceRevision: 2,
+        tier: 'FAST',
+        resolvedProvider: 'openai-compatible:fast',
+        prunedFields: [],
+        inputDigest: 'c'.repeat(64),
+        status: 'FALLBACK_MANUAL',
+        outputText: null,
+        fallbackReason: 'Provider timeout',
+        unitsCharged: 0,
+        createdAt: '2026-12-24T10:05:00Z',
+      }))
+    }
+    if (url.startsWith('/api/v1/ai/capabilities?') || url.startsWith('/api/v1/ai/audit?')) {
+      if (phase === 'refresh-500') {
+        return Promise.resolve(new Response('boom', { status: 500 }))
+      }
+      if (url.startsWith('/api/v1/ai/capabilities?')) {
+        return Promise.resolve(Response.json([{
+          storeId: STORE_A.toLowerCase(),
+          code: 'spec.extract',
+          version: 'v1',
+          workspace: 'PRODUCT',
+          purpose: 'SPEC_REVIEW',
+          allowedFields: ['SUMMARY'],
+          tier: 'FAST',
+          providerMode: 'OPENAI_COMPATIBLE',
+          maxUnits: 5,
+          status: 'ACTIVE',
+          createdBy: ADMIN,
+          trialedBy: ADMIN,
+          activatedBy: ADMIN,
+          trialObjectId: OBJ.toLowerCase(),
+          trialEvidenceRevision: 2,
+          createdAt: '2026-12-24T10:00:00Z',
+          updatedAt: '2026-12-24T10:00:00Z',
+        }]))
+      }
+      return Promise.resolve(Response.json([]))
+    }
+    return Promise.resolve(new Response(null, { status: 404 }))
+  })
+  vi.stubGlobal('fetch', fetchMock)
+
+  signInForTest()
+  mountPanel()
+  await nextTick()
+  await fillInput('aiStoreId', STORE_A)
+  await fillInput('aiObjectId', OBJ)
+
+  // Same-tick double click fires only 1 POST.
+  const regBtn = [...document.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === '登记能力草稿')!
+  regBtn.click()
+  regBtn.click()
+  expect(postCount).toBe(1)
+
+  // Complete POST while refresh fails with 500 -> partial-failure alert.
+  phase = 'refresh-500'
+  resolvePost(Response.json({ code: 'spec.extract', version: 'v1', status: 'DRAFT' }))
+  await nextTick()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  await nextTick()
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('能力草稿已登记，但刷新列表失败')
+
+  // 409 conflict surfaces conflict alert.
+  phase = 'conflict-409'
+  await clickText('登记能力草稿')
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('状态冲突')
+
+  // FALLBACK_MANUAL displays fallbackReason cleanly.
+  phase = 'fallback-manual'
+  await clickText('查询能力目录与审计')
+  await clickText('执行')
+  expect(document.querySelector('[aria-label="最近一次运行结果"]')?.textContent).toContain('Provider timeout')
 })

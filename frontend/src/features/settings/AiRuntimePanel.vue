@@ -102,13 +102,8 @@ function resetForm() {
 watch(sessionEpoch, () => {
   querySeq += 1
   abortActiveRequest()
-  if (!session.value) {
-    resetForm()
-  } else {
-    clearQueryResults()
-    clearStatus()
-  }
-})
+  resetForm()
+}, { flush: 'sync' })
 
 watch([storeId, workspace, objectId], () => {
   querySeq += 1
@@ -141,7 +136,7 @@ function reportError(err: unknown) {
     if (err.aborted) return
     error.value = err.message
     if (err.status === 401) {
-      clearFormalSession()
+      clearFormalSession(err.message)
     } else if (err.status === 403) {
       clearQueryResults()
     }
@@ -183,14 +178,17 @@ async function loadScopeData(
   targetWorkspace: WorkspaceKind,
   targetObject: string,
   signal: AbortSignal,
+  expectedEpoch: number,
 ) {
-  const myEpoch = sessionEpoch.value
+  if (expectedEpoch !== sessionEpoch.value || session.value?.accessToken !== token) {
+    return { committed: false, capRows: [] as CapabilityEntry[], auditRows: [] as ExecutionResultEntry[] }
+  }
   const myQuerySeq = ++querySeq
   const [capRows, auditRows] = await Promise.all([
     listCapabilities(token, targetStore, targetWorkspace, targetObject, { signal }),
     listAiAudit(token, targetStore, targetWorkspace, targetObject, { signal }),
   ])
-  const stillActive = myEpoch === sessionEpoch.value
+  const stillActive = expectedEpoch === sessionEpoch.value
     && myQuerySeq === querySeq
     && session.value?.accessToken === token
     && storeId.value.trim().toLowerCase() === targetStore.toLowerCase()
@@ -226,6 +224,7 @@ async function refreshAiScope() {
       targetWorkspace,
       targetObject,
       controller.signal,
+      myEpoch,
     )
     if (committed) {
       feedback.value = `已加载 ${capRows.length} 个能力版本与 ${auditRows.length} 条 AI 运行审计记录。`
@@ -293,7 +292,8 @@ async function handleRegisterDraft() {
     return
   }
   try {
-    const { committed } = await loadScopeData(token, targetStore, targetWorkspace, targetObject, controller.signal)
+    if (myEpoch !== sessionEpoch.value || !session.value) return
+    const { committed } = await loadScopeData(token, targetStore, targetWorkspace, targetObject, controller.signal, myEpoch)
     if (committed) {
       feedback.value = `已登记能力草稿 ${capCode}@${capVersion}（DRAFT），可发起受控试跑。`
     }
@@ -312,9 +312,9 @@ async function handleRegisterDraft() {
 async function handleRun(entry: CapabilityEntry, op: 'TRIAL' | 'EXECUTE') {
   if (busy.value || !session.value) return
   clearStatus()
-  const targetStore = storeId.value.trim()
+  const targetStore = entry.storeId
   const targetObject = objectId.value.trim()
-  const targetWorkspace = workspace.value
+  const targetWorkspace = entry.workspace
   if (!isUuid(targetStore) || !isUuid(targetObject)) {
     error.value = '执行需要合法的 storeId 和 objectId UUID。'
     return
@@ -353,7 +353,8 @@ async function handleRun(entry: CapabilityEntry, op: 'TRIAL' | 'EXECUTE') {
     return
   }
   try {
-    const { committed } = await loadScopeData(token, targetStore, targetWorkspace, targetObject, controller.signal)
+    if (myEpoch !== sessionEpoch.value || !session.value) return
+    const { committed } = await loadScopeData(token, targetStore, targetWorkspace, targetObject, controller.signal, myEpoch)
     if (committed) {
       lastExecution.value = runResult
       feedback.value = `${op === 'TRIAL' ? '试跑' : '执行'}完成：${runResult.status}（provider=${runResult.resolvedProvider}，扣减 ${runResult.unitsCharged} 单位）。`
@@ -373,9 +374,9 @@ async function handleRun(entry: CapabilityEntry, op: 'TRIAL' | 'EXECUTE') {
 async function handleTransition(entry: CapabilityEntry, transition: 'ACTIVATE' | 'RETIRE') {
   if (busy.value || !session.value) return
   clearStatus()
-  const targetStore = storeId.value.trim()
+  const targetStore = entry.storeId
   const targetObject = objectId.value.trim()
-  const targetWorkspace = workspace.value
+  const targetWorkspace = entry.workspace
   if (!isUuid(targetStore) || !isUuid(targetObject)) {
     error.value = '状态变更需要合法的 storeId 和 objectId UUID。'
     return
@@ -400,7 +401,8 @@ async function handleTransition(entry: CapabilityEntry, transition: 'ACTIVATE' |
     return
   }
   try {
-    const { committed } = await loadScopeData(token, targetStore, targetWorkspace, targetObject, controller.signal)
+    if (myEpoch !== sessionEpoch.value || !session.value) return
+    const { committed } = await loadScopeData(token, targetStore, targetWorkspace, targetObject, controller.signal, myEpoch)
     if (committed) {
       feedback.value = transition === 'ACTIVATE'
         ? `能力 ${entry.code}@${entry.version} 已复核权限与依据并激活（ACTIVE）。`
