@@ -37,14 +37,15 @@
 
 ## 3　Git 分支与提交规范
 
-### 3.1 分支策略（Trunk-Based 短期分支）
-- **`main` 永远保持绿灯可运行**：禁止直接在 `main` 提交或强推（`git push --force`）。
-- **一件事一个短期分支与一个 PR**：从最新 `origin/main` 切出，保证可独立验收与可单点回退。
+### 3.1 分支策略（`develop` 集成 + 里程碑发布至 `main`）
+- **`main` 仅承接完整里程碑发布**：禁止直接在 `main` 提交或强推（`git push --force`）；零散功能与日常开发不直接往 `main` 合入，阶段整体达成并通过集成验证后，由 `develop -> main` 发起发布 PR 并经负责人确认后合入。
+- **`develop` 作为日常集成分支**：每个独立功能或修复从最新 `origin/develop` 切出短期分支，提 PR 合入 `develop`（同样须通过 `Workbench CI` 与对应分级独立审查）。
 - **命名格式**：`<类型>/<议题号>-<简短主题>`（无对应 Issue 编号时可省略议题号），如：
-  - `feat/16-shared-correction`
+  - `feat/40-auth-rbac`
+  - `feat/39-ai-runtime`
+  - `feat/41-connector-spi`
   - `fix/15-multiline-intake`
   - `docs/foundation-blueprint`
-  - `chore/team-workflow-standards`
 - **续做原则**：同一任务或同一 PR 的返修沿用原分支和原 PR，不另开重复 PR。
 
 ### 3.2 提交信息规范（Conventional Commits）
@@ -58,14 +59,14 @@
 
 ```mermaid
 flowchart LR
-    I["1. 按模板建 Issue（定边界与风险档）"] --> B["2. 从最新 main 建短期分支"]
-    B --> T["3. 作者自测开 PR（标可验收、基准与候选 SHA、复跑入口）"]
-    T --> C["4. 统筹核实最新交付与适用 CI 绿灯"]
+    I["1. 按模板建 Issue（定边界与风险档）"] --> B["2. 从最新 develop 建短期分支"]
+    B --> T["3. 作者自测开 PR 至 develop（标可验收与完整 SHA）"]
+    T --> C["4. 核实适用 CI 绿灯"]
     C --> R["5. 按最高风险档派全新上下文独立审查"]
-    R -->|"发现可复现问题"| F["6. 统筹去重交回作者补反例修复并重标新候选 SHA"]
+    R -->|"发现可复现问题"| F["6. 去重返修补回归测试并重标新候选 SHA"]
     F --> C
-    R -->|"审查与验收全过"| M["7. 锁候选 SHA Squash 合入 main"]
-    M --> V["8. 回读 main 与 push CI 并清理分支"]
+    R -->|"审查与验收全过"| M["7. 锁候选 SHA Squash 合入 develop 并清理分支"]
+    M --> V["8. 里程碑全部收口后发 develop -> main 发布 PR 待确认合入"]
 ```
 
 ### 4.1 审查分级门禁（取整个 PR 的最高实际影响）

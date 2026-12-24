@@ -3,7 +3,7 @@ name: Workbench CI
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, develop]
   pull_request:
 
 permissions:
