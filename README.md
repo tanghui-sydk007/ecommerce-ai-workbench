@@ -34,9 +34,10 @@ python3 -m http.server 3000 --bind 127.0.0.1 --directory prototype
 | 已做 | 四个入口、健康检查、[服务端权限](#access)、[来源与修订](#revisions)、[待办交接和固定响应任务](#demo)、[资料导入与核对](./docs/商品与内容.md)。协作演示使用独立 PostgreSQL 和 Redis。[模块边界](./docs/技术架构与选型.md#modules)已加入构建检查。 |
 | 商品路径 | [按店铺审定与登记供货](./docs/商品与内容.md#review)，[英日稿件逐句核对、反查和交付](./docs/商品与内容.md#copies)，[员工试问](./docs/商品与内容.md#questions)。仅使用合成资料、本地固定句式与规则。 |
 | R1B · #14 | [页面与素材核验](#display)可按位置回读交付凭据、所见现状和改版结果。当前覆盖合成文件与人工证明，位置完成记录独立于问题结案。 |
-| 验收进度 | [R1A 本地软件验收](./docs/商品路径验收.md) 46 项全部通过，覆盖两商家、理线架和耗材、英日两站。已复查跨零点换批、同店混发、换人重启、撤权和文件回读。生产身份源、真实模型质量、渠道结果与商家效果未验证。 |
-| 下一步 | 进入 [R1B](./AI运营工作台-PRD.md#acceptance)。可按[分工与交接](#coordination)并行推进 [#14 区分提交回执和页面现状](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/14) 与 [#15 多次来信和客服交接](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/15)。两条路径都保留来源、版本和时间。 |
-| 后续核验 | R1B 复验 R1A。模型质量使用另外的留出样本。真实渠道和商家效果分别取证，数字人等扩展按阶段计划另行决定。 |
+| 里程碑 04 · 公共底座 | 已在 `develop` 完成三大公共底座并在 PostgreSQL/Redis 集成测试下 4/4 CI 通过：**[#40 正式双轨认证（Local/OIDC）与多店字段级 RBAC](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/40)**（`V18`、`FieldSetPruner`）、**[#39 AI 运行时底座](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/39)**（`V19`、能力目录、分层路由、预算与幂等审计）与 **[#41 外部接入 SPI 与开源沙箱契约](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/41)**（`V20`、Java/Python 契约对等、Odoo 归一化、动作键对账）。详见[顶层蓝图](./docs/顶层蓝图与公共底座.md)、[外部接入契约与沙箱](./docs/外部接入契约与沙箱.md)与[团队协作与 Git 工作流](./docs/团队协作与Git工作流.md)。 |
+| 验收进度 | [R1A 本地软件验收](./docs/商品路径验收.md) 46 项全部通过，覆盖两商家、理线架和耗材、英日两站。已复查跨零点换批、同店混发、换人重启、撤权和文件回读。生产身份源、真实模型质量、真实 Odoo 容器联调、渠道结果与商家效果未验证。 |
+| 下一步 | 审阅 `develop -> main` 里程碑 04 发布 PR，并完成 [#15 多次来信和客服交接](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/15)（PR #34 已通过 CI 与双独立复审，待隔离运行与浏览器验收）及后续业务域扩展。 |
+| 后续核验 | 里程碑发布前复验 `Workbench CI` 全套构建与隔离测试；真实模型质量、外部沙箱容器联调、真实渠道和商家效果分别取证。 |
 
 <a id="coordination"></a>
 
