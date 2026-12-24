@@ -1,0 +1,46 @@
+# Isolated local Odoo Community sandbox for Phase 2 upstream read-only integration testing.
+# Never included in default tools/dev.py dev, build, verify, or CI. Loopback ports only.
+name: workbench-odoo-sandbox
+
+services:
+  odoo-db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: postgres
+      POSTGRES_USER: ${ODOO_DB_USER:-odoo_sandbox}
+      POSTGRES_PASSWORD: ${ODOO_DB_PASSWORD:?Set ODOO_DB_PASSWORD in local shell before starting sandbox}
+    ports:
+      - "127.0.0.1:${ODOO_PG_PORT:-15433}:5432"
+    volumes:
+      - odoo-sandbox-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${ODOO_DB_USER:-odoo_sandbox} -d postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - sandbox-net
+
+  odoo:
+    image: odoo:18.0
+    depends_on:
+      odoo-db:
+        condition: service_healthy
+    environment:
+      HOST: odoo-db
+      USER: ${ODOO_DB_USER:-odoo_sandbox}
+      PASSWORD: ${ODOO_DB_PASSWORD:?Set ODOO_DB_PASSWORD in local shell before starting sandbox}
+    ports:
+      - "127.0.0.1:${ODOO_HTTP_PORT:-18069}:8069"
+    volumes:
+      - odoo-sandbox-web:/var/lib/odoo
+    networks:
+      - sandbox-net
+
+volumes:
+  odoo-sandbox-db:
+  odoo-sandbox-web:
+
+networks:
+  sandbox-net:
+    driver: bridge
