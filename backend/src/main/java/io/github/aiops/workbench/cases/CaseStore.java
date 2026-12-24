@@ -18,6 +18,7 @@ import io.github.aiops.workbench.security.AccessControl;
 import io.github.aiops.workbench.security.AccessControl.Action;
 import io.github.aiops.workbench.security.AccessControl.Field;
 import io.github.aiops.workbench.security.AccessControl.ObjectKey;
+import io.github.aiops.workbench.security.AccessControl.Workspace;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.access.AccessDeniedException;
@@ -498,6 +499,7 @@ class CaseStore {
     }
 
     private Row read(ObjectKey key, boolean lock) {
+        if (key.workspace() != Workspace.CASE) throw new AccessDeniedException("Unavailable");
         access.require(key, Field.ORIGINAL, Action.READ);
         return sql(key, ROWS + " where " + KEY + (lock ? " for update of c" : "")).query(Row.class).optional()
                 .orElseThrow(() -> new AccessDeniedException("Unavailable"));

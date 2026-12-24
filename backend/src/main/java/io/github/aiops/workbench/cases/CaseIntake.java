@@ -41,11 +41,12 @@ public final class CaseIntake {
     private static final Pattern REPLACEMENT = Pattern.compile("正しくは" + ASSERTION, Pattern.CASE_INSENSITIVE);
     private static final Pattern CORRECTION_NOTICE = Pattern.compile("(?:訂正|修正)(?:です|します|いたします)?");
     private static final String MEASURE = "(?:厚さ|厚み|寸法|数値|数字|実測|実寸|測定|計測)";
-    private static final String DESK = "(?:机|デスク|天板|実物(?=[はをがも])|(?:手元|自分|自宅|対象|手持ち)の板|この板)";
+    private static final String DESK = "(?:机|デスク|天板|実物(?=[はをがも、,])|(?:手元|自分|自宅|対象|手持ち)の板|この板)";
     // A quoted reading and the state of the actual board can be separate assertions
     // in one sentence. Keep soft wraps and commas before a negation with their subject.
-    private static final Pattern CLAUSE = Pattern.compile("[。!]+|(?<=なく)[、,]|(?<=なくて)[、,]|(?<=ですが)[、,]"
-            + "|(?<=で)[、,]|(?<=で)(?=" + DESK + "|" + BOARD + "|" + MEASURE + "|実際|訂正|修正)");
+    private static final Pattern CLAUSE = Pattern.compile("[。!]+|(?<=なく)[、,]|(?<=なくて)[、,]|(?<=ですが)[、,]?"
+            + "|(?<=でしたが)[、,]?|(?<=けど)[、,]?|(?<=けれど)[、,]?|(?<=けれども)[、,]?|(?<=であり)[、,]?"
+            + "|(?<=で)[、,]|(?<=で)(?=" + DESK + "|" + BOARD + "|" + MEASURE + "|実際|訂正|修正|別|他|先ほど|先程)");
     private static final String REFERENCE = "(?:(?:商品|説明|掲載)?(?:画像|写真|図面|図)"
             + "|カタログ|仕様書|説明書|商品ページ|商品説明|マニュアル)";
     private static final Pattern REFERENCE_MENTION = Pattern.compile(REFERENCE);
@@ -85,7 +86,9 @@ public final class CaseIntake {
             + "[^。!]*(?:不明|未確認|(?:分|わ)か(?:らな|りません))"
             + "|(?:" + MEASURE + "|" + DESK + ")[^。!]*(?:未(?:計測|測定|実測)"
             + "|(?:測った|(?:測定|計測|実測)した)こと(?:が|は|も)?(?:ありません|ない|無い|なく)"
-            + "|(?:測[っれ]|(?:測定|計測|実測)し)て(?:は)?(?:いな|いません|ません|おりません|おらず|ない))");
+            + "|(?:測[っれ]|(?:測定|計測|実測)し)て(?:は)?(?:いな|いません|ません|おりません|おらず|ない))"
+            + "|(?:^|[、,])(?:(?:すみません|すいません|申し訳(?:あり|ござい)ません|実は)[、,]?)*まだ"
+            + "(?:測[っれ]|(?:測定|計測|実測)し)て(?:は)?(?:いな|いません|ません|おりません|おらず|ない)");
     private static final Pattern UNITLESS = Pattern.compile(
             "(?:" + BOARD + "|(?:厚さ|厚み|実測値?|寸法)(?:は|が|:)?)"
                     + "(?:約|およそ)?[0-9]+(?:[.][0-9]+)?(?![0-9.]|mm|cm)", Pattern.CASE_INSENSITIVE);
@@ -203,6 +206,15 @@ public final class CaseIntake {
                         var value = millimeters(retracted);
                         denied.add(value);
                         assertions.remove(value);
+                    }
+                    if (retracted == indirect && !status.isEmpty()) {
+                        if (WITHDRAWAL.matcher(status).find() || OTHER_DESK.matcher(status).find()
+                                || NEW_TARGET.matcher(status).find() || NO_ACTUAL_VALUE.matcher(status).find()) {
+                            assertions.clear();
+                            withdrawal = true;
+                        } else if (LENGTH_MENTION.matcher(status).find() && !referenceOnly(status)) {
+                            uncertain = true;
+                        }
                     }
                     // A bare number can complete "not X, but Y". A quotation needs an actual measurement.
                     afterDenial = retracted == negative;

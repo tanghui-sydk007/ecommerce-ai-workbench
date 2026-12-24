@@ -52,6 +52,15 @@ const different = computed(() => {
   const body = millimeters(page.body)
   return image !== null && body !== null && Math.abs(image - body) > 1e-9
 })
+const nextStep = computed(() => {
+  const next = props.data.advice.next
+  if (!props.data.item.ended || props.data.conflict || props.data.lineCount > 1) return next
+  if (props.data.advice.citations.length > 0 && !props.data.intake?.needsReview
+      && Boolean(props.data.intake?.measurement)) {
+    return '原工单沟通已结束，页面问题仍需独立核实。'
+  }
+  return next ? `原工单沟通已结束，仍需核实：${next}；页面问题仍需独立核实。` : '原工单沟通已结束，页面问题仍需独立核实。'
+})
 </script>
 
 <template>
@@ -73,8 +82,7 @@ const different = computed(() => {
     </div>
     <section class="case-next">
       <h3>内部建议</h3>
-      <p>{{ data.item.ended && !data.conflict && data.lineCount <= 1
-        ? '原工单沟通已结束，页面问题仍需独立核实。' : data.advice.next }}</p>
+      <p>{{ nextStep }}</p>
       <p>截止 {{ when(data.item.due) }} · {{ data.item.ended ? '提醒已停止' : '当前提醒' }}
         <template v-if="data.correctionReason"> · 原提醒 {{ when(data.originalDue) }} 已撤销，{{ data.correctionReason }}</template>
       </p>

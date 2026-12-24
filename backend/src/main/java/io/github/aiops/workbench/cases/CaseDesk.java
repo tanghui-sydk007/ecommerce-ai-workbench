@@ -210,7 +210,7 @@ public class CaseDesk {
                 row.originalDue(), row.originalDeadlineRef(), row.correctionReason(),
                 bound && !conflict && task.mine() && newerDeadline(feed.correction(key), row), row.revision(), task.revision(),
                 assignments.canReceive(key, peer), assignments.history(key), store.missing(key),
-                mail, label, !lines.multiple() && row.edition() != null && label == null, policies, intake, finding, events,
+                mail, label, !conflict && !lines.multiple() && row.edition() != null && label == null, policies, intake, finding, events,
                 attachment == null ? null : attachment.filename(),
                 attachment != null && authorized(key, Field.ATTACHMENT, Action.EXPORT),
                 authorized(key, Field.ORIGINAL, Action.EXPORT), model, conflict, available, canEnd);
@@ -228,6 +228,7 @@ public class CaseDesk {
     }
 
     public Detail change(CaseFeed feed, ObjectKey key, ObjectKey ledger, UUID peer, Command change) {
+        requireLedger(key, ledger);
         assignments.requireOwner(key);
         var actor = access.require(key, Field.ORIGINAL, Action.READ).subjectId();
         var current = store.lock(key);
@@ -336,7 +337,7 @@ public class CaseDesk {
         var row = store.read(key);
         if (!modelAllowed(key)) throw denied();
         var source = source(feed, key, row);
-        if (store.disputed(key, source, row)) throw new Conflict();
+        if (row.conflict() || store.disputed(key, source, row)) throw new Conflict();
         var lines = store.lineScope(key, row);
         var label = store.confirmedLabel(feed, key, source, row, lines.confirmed());
         return extract(store.mail(key), lines, label);

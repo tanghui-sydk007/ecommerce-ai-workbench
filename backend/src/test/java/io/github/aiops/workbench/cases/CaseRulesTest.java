@@ -507,4 +507,55 @@ class CaseRulesTest {
             assertFalse(CaseRules.publishable(core + addition, core));
         }
     }
+
+    @Test
+    void indirectReadingCannotSwallowUnpunctuatedConflictOrWithdrawal() {
+        for (var text : List.of("45mmは画像の数値ですが天板は30mmです。",
+                "45mmは画像の数値ですが先ほどの40mmは間違いです。",
+                "45mmは画像の数値ですが別の机の厚さを確認したいです。",
+                "45mmは画像の数値、天板は30mmです。")) {
+            var result = followUp(text);
+            assertNull(result.measurement(), text);
+            assertTrue(result.needsReview(), text);
+        }
+        var control = followUp("45mmは画像の数値です。");
+        assertEquals("40 mm", control.measurement());
+        assertFalse(control.needsReview());
+    }
+
+    @Test
+    void subjectlessNotYetMeasuredStatementClearsPriorThickness() {
+        for (var text : List.of("すみません、まだ測っていません。", "実はまだ測っていません。",
+                "45mmは画像の数値です。まだ測っていません。", "実物、まだ測っていません。",
+                "45mmは画像の数値ですがまだ測っていません。")) {
+            var result = followUp(text);
+            assertNull(result.measurement(), text);
+            assertTrue(result.needsReview(), text);
+            assertEquals("转人工核对桌板厚度及单位", result.missing(), text);
+        }
+        for (var controlText : List.of("まだ届いていません。", "まだ試していません。", "脚の幅はまだ測っていません。")) {
+            var control = followUp(controlText);
+            assertEquals("40 mm", control.measurement(), controlText);
+            assertFalse(control.needsReview(), controlText);
+        }
+    }
+
+    @Test
+    void commonJapaneseCancellationPhrasesPauseInstallationAdvice() {
+        for (var text : List.of("やっぱり取り付けはやめました。", "設置は中止します。", "取り付けは諦めました。",
+                "もう取り付けません。", "取り付けは結構です。", "設置はもういいです。",
+                "取り付けはしません。領収書をください。")) {
+            var result = followUp(text);
+            assertNotEquals("安装适配", result.intent(), text);
+            assertTrue(result.needsReview(), text);
+            assertNull(result.measurement(), text);
+        }
+        for (var controlText : List.of("取り付けたいです。", "取り付けはできますか？",
+                "取り付けはやめるつもりはありません。", "取り付けはやめましょうか？")) {
+            var control = followUp(controlText);
+            assertEquals("安装适配", control.intent(), controlText);
+            assertEquals("40 mm", control.measurement(), controlText);
+            assertFalse(control.needsReview(), controlText);
+        }
+    }
 }

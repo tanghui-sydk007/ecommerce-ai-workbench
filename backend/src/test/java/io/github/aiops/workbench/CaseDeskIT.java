@@ -1943,4 +1943,50 @@ class CaseDeskIT {
         assertThrows(AccessDeniedException.class, () -> desk.download(feed, second));
         verify(feed, never()).attachment(any());
     }
+
+    @Test
+    void nonCaseWorkspaceGrantCannotBypassCaseAuthorization() {
+        when(feed.inbox(merchant)).thenReturn(List.of(first));
+        var a = ticket("A", "one", "a", mail("1", "m", 1, "a", 40));
+        when(feed.ticket(first)).thenReturn(a);
+        desk.sync(feed, merchant, shop);
+        var productAlias = new ObjectKey(merchant, shop, Workspace.PRODUCT, first.objectId());
+        when(feed.ticket(productAlias)).thenReturn(a);
+        when(feed.attachment(any())).thenReturn(new Attachment("A", "photo.txt", "raw"));
+        provision(admin -> admin.sql("""
+                insert into object_access(merchant_id,subject_id,store_id,workspace,object_id,field_name,operation)
+                select ?,?,?,'PRODUCT',?,field,op from (values ('ORIGINAL'),('ATTACHMENT')) f(field)
+                cross join (values ('READ'),('EDIT'),('EXPORT'),('MODEL_INPUT')) actions(op)
+                """).params(merchant, staff, shop, first.objectId()).update());
+        assertAll(
+                () -> assertThrows(AccessDeniedException.class, () -> desk.export(productAlias)),
+                () -> assertThrows(AccessDeniedException.class, () -> desk.download(feed, productAlias)),
+                () -> assertThrows(AccessDeniedException.class, () -> desk.extract(feed, productAlias)),
+                () -> assertThrows(AccessDeniedException.class, () -> desk.change(feed, productAlias, ledger, null,
+                        new Command(UUID.randomUUID(), 1, 1, Kind.END, null, null))),
+                () -> assertThrows(AccessDeniedException.class, () -> desk.export(first)));
+        provision(admin -> admin.sql("""
+                insert into object_access(merchant_id,subject_id,store_id,workspace,object_id,field_name,operation)
+                values (?,?,?,'CASE',?,'ORIGINAL','EXPORT')
+                """).params(merchant, staff, shop, first.objectId()).update());
+        assertTrue(desk.export(first).contains("A"));
+    }
+
+    @Test
+    void messageRevisionConflictBlocksExtractAndDoesNotMisreportLabelChanged() {
+        when(feed.inbox(merchant)).thenReturn(List.of(first));
+        var verified = label("A", "a", "L-JP", "LOT-1", "proof");
+        when(feed.ticket(first)).thenReturn(withLabel(ticket("A", "one", "a", mail("1", "m", 1, "a", 40)), verified));
+        desk.sync(feed, merchant, shop);
+        var clean = read(first);
+        assertAll(() -> assertFalse(clean.conflict()), () -> assertEquals(verified, clean.label()),
+                () -> assertFalse(clean.labelChanged()),
+                () -> assertEquals("40 mm", desk.extract(feed, first).measurement()));
+        when(feed.ticket(first)).thenReturn(withLabel(ticket("A", "one", "a", mail("1", "m", 1, "a", 35)), verified));
+        desk.sync(feed, merchant, shop);
+        var disputed = read(first);
+        assertAll(() -> assertTrue(disputed.conflict()), () -> assertNull(disputed.label()),
+                () -> assertFalse(disputed.labelChanged()),
+                () -> assertThrows(CaseDesk.Conflict.class, () -> desk.extract(feed, first)));
+    }
 }
