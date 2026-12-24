@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 import {
   ApiError,
   grantAccess,
@@ -18,6 +18,8 @@ import {
   type GrantEntry,
   type WorkspaceKind,
 } from './accessApi'
+
+const MAX_REASON_LENGTH = 300
 
 const mode = ref<'LOCAL' | 'OIDC'>('LOCAL')
 const busy = ref(false)
@@ -40,6 +42,7 @@ const field = ref<FieldKind>('SUMMARY')
 const action = ref<ActionKind>('READ')
 const reason = ref('')
 
+const queriedScope = ref<{ storeId: string, targetSubjectId: string } | null>(null)
 const grants = ref<GrantEntry[]>([])
 const audits = ref<AuditEntry[]>([])
 
@@ -48,18 +51,46 @@ function clearStatus() {
   feedback.value = ''
 }
 
-function clearSessionState() {
-  session.value = null
+function clearQueryResults() {
   grants.value = []
   audits.value = []
+  queriedScope.value = null
+}
+
+function clearSecrets() {
   password.value = ''
   oidcToken.value = ''
 }
 
+function clearSessionState() {
+  session.value = null
+  clearQueryResults()
+  clearSecrets()
+}
+
+function switchMode(next: 'LOCAL' | 'OIDC') {
+  mode.value = next
+  clearSecrets()
+  clearStatus()
+}
+
+watch(storeId, () => {
+  clearQueryResults()
+})
+
+watch(targetSubjectId, () => {
+  grants.value = []
+  queriedScope.value = null
+})
+
 function reportError(err: unknown) {
   if (err instanceof ApiError) {
     error.value = err.message
-    if (err.status === 401) clearSessionState()
+    if (err.status === 401) {
+      clearSessionState()
+    } else if (err.status === 403) {
+      clearQueryResults()
+    }
   } else {
     error.value = '操作失败，请重试。'
   }
@@ -86,12 +117,11 @@ async function handleSignIn() {
     session.value = mode.value === 'LOCAL'
       ? await loginLocal(merchantId.value, username.value, password.value)
       : await loginOidc(oidcToken.value)
-    password.value = ''
-    oidcToken.value = ''
     feedback.value = `已建立正式会话（${session.value.authMethod}）：${session.value.displayName}`
   } catch (err) {
     reportError(err)
   } finally {
+    clearSecrets()
     busy.value = false
   }
 }
@@ -112,29 +142,43 @@ async function handleSignOut(all: boolean) {
       feedback.value = '已退出当前正式会话。'
     }
   } catch (err) {
+    // Always clear local in-memory session fail-closed on sign-out or 403, while reporting server failure.
+    if (!all || (err instanceof ApiError && (err.status === 401 || err.status === 403))) {
+      clearSessionState()
+    }
     reportError(err)
   } finally {
     busy.value = false
   }
 }
 
+async function loadScopeLists(token: string, targetStore: string, targetUser: string) {
+  const [grantRows, auditRows] = await Promise.all([
+    listGrants(token, targetStore, targetUser),
+    listAudit(token, targetStore),
+  ])
+  grants.value = grantRows
+  audits.value = auditRows
+  queriedScope.value = { storeId: targetStore, targetSubjectId: targetUser }
+  return { grantRows, auditRows }
+}
+
 async function refreshStoreAccess() {
   if (!session.value) return
   clearStatus()
-  if (!isUuid(storeId.value) || !isUuid(targetSubjectId.value)) {
+  const targetStore = storeId.value.trim()
+  const targetUser = targetSubjectId.value.trim()
+  if (!isUuid(targetStore) || !isUuid(targetUser)) {
+    clearQueryResults()
     error.value = '查询授权需要合法的店铺 UUID（storeId）和成员 UUID（targetSubjectId）。'
     return
   }
   busy.value = true
   try {
-    const [grantRows, auditRows] = await Promise.all([
-      listGrants(session.value.accessToken, storeId.value, targetSubjectId.value),
-      listAudit(session.value.accessToken, storeId.value),
-    ])
-    grants.value = grantRows
-    audits.value = auditRows
+    const { grantRows, auditRows } = await loadScopeLists(session.value.accessToken, targetStore, targetUser)
     feedback.value = `已同步 ${grantRows.length} 条字段授权与 ${auditRows.length} 条审计记录。`
   } catch (err) {
+    clearQueryResults()
     reportError(err)
   } finally {
     busy.value = false
@@ -144,34 +188,44 @@ async function refreshStoreAccess() {
 async function handleGrant() {
   if (!session.value) return
   clearStatus()
-  if (!isUuid(storeId.value) || !isUuid(targetSubjectId.value) || !isUuid(objectId.value)) {
+  const targetStore = storeId.value.trim()
+  const targetUser = targetSubjectId.value.trim()
+  const targetObj = objectId.value.trim()
+  const grantReason = reason.value.trim()
+  if (!isUuid(targetStore) || !isUuid(targetUser) || !isUuid(targetObj)) {
     error.value = '授权需要合法的 storeId、targetSubjectId 和 objectId UUID。'
     return
   }
-  if (!reason.value.trim()) {
-    error.value = '请填写授权或撤权原因（审计必填）。'
+  if (!grantReason || grantReason.length > MAX_REASON_LENGTH) {
+    error.value = `请填写 1 至 ${MAX_REASON_LENGTH} 字以内的授权原因（审计必填）。`
     return
   }
   busy.value = true
+  const token = session.value.accessToken
+  let changed = false
   try {
-    const res = await grantAccess(session.value.accessToken, {
-      storeId: storeId.value,
-      targetSubjectId: targetSubjectId.value,
+    const res = await grantAccess(token, {
+      storeId: targetStore,
+      targetSubjectId: targetUser,
       workspace: workspace.value,
-      objectId: objectId.value,
+      objectId: targetObj,
       field: field.value,
       action: action.value,
-      reason: reason.value,
+      reason: grantReason,
     })
-    const [grantRows, auditRows] = await Promise.all([
-      listGrants(session.value.accessToken, storeId.value, targetSubjectId.value),
-      listAudit(session.value.accessToken, storeId.value),
-    ])
-    grants.value = grantRows
-    audits.value = auditRows
-    feedback.value = res.changed ? '字段授权已生效并写入审计日志。' : '该授权已存在，无需重复写入。'
+    changed = res.changed
   } catch (err) {
     reportError(err)
+    busy.value = false
+    return
+  }
+  try {
+    await loadScopeLists(token, targetStore, targetUser)
+    feedback.value = changed ? '字段授权已生效并写入审计日志。' : '该授权已存在，无需重复写入。'
+  } catch (err) {
+    clearQueryResults()
+    reportError(err)
+    error.value = `授权变更已提交，但刷新列表失败：${error.value}`
   } finally {
     busy.value = false
   }
@@ -181,9 +235,14 @@ async function handleRevoke(entry: GrantEntry) {
   if (!session.value) return
   clearStatus()
   const revokeReason = reason.value.trim() || '管理设置即时撤权'
+  if (revokeReason.length > MAX_REASON_LENGTH) {
+    error.value = `撤权原因不得超过 ${MAX_REASON_LENGTH} 字。`
+    return
+  }
   busy.value = true
+  const token = session.value.accessToken
   try {
-    await revokeAccess(session.value.accessToken, {
+    await revokeAccess(token, {
       storeId: entry.storeId,
       targetSubjectId: entry.subjectId,
       workspace: entry.workspace,
@@ -192,15 +251,18 @@ async function handleRevoke(entry: GrantEntry) {
       action: entry.action,
       reason: revokeReason,
     })
-    const [grantRows, auditRows] = await Promise.all([
-      listGrants(session.value.accessToken, entry.storeId, entry.subjectId),
-      listAudit(session.value.accessToken, entry.storeId),
-    ])
-    grants.value = grantRows
-    audits.value = auditRows
-    feedback.value = '已即时撤权，目标成员下次读取/导出/重放将立即被拒。'
   } catch (err) {
     reportError(err)
+    busy.value = false
+    return
+  }
+  try {
+    await loadScopeLists(token, entry.storeId, entry.subjectId)
+    feedback.value = '已即时撤权，目标成员下次读取/导出/重放将立即被拒。'
+  } catch (err) {
+    clearQueryResults()
+    reportError(err)
+    error.value = `撤权已提交，但刷新列表失败：${error.value}`
   } finally {
     busy.value = false
   }
@@ -220,22 +282,22 @@ async function handleRevoke(entry: GrantEntry) {
 
       <template v-if="!session">
         <div class="access-tabs" role="group" aria-label="认证轨道">
-          <button type="button" :aria-pressed="mode === 'LOCAL'" @click="mode = 'LOCAL'">本地受控账号</button>
-          <button type="button" :aria-pressed="mode === 'OIDC'" @click="mode = 'OIDC'">OIDC 令牌</button>
+          <button type="button" :aria-pressed="mode === 'LOCAL'" :disabled="busy" @click="switchMode('LOCAL')">本地受控账号</button>
+          <button type="button" :aria-pressed="mode === 'OIDC'" :disabled="busy" @click="switchMode('OIDC')">OIDC 令牌</button>
         </div>
 
         <form v-if="mode === 'LOCAL'" class="access-grid" @submit.prevent="handleSignIn">
           <label class="access-field">
             <span>商家 UUID</span>
-            <input v-model="merchantId" name="merchantId" placeholder="00000000-0000-0000-0000-000000000000" />
+            <input v-model="merchantId" name="merchantId" :disabled="busy" placeholder="00000000-0000-0000-0000-000000000000" />
           </label>
           <label class="access-field">
             <span>用户名</span>
-            <input v-model="username" name="username" autocomplete="username" placeholder="store-admin" />
+            <input v-model="username" name="username" :disabled="busy" autocomplete="username" placeholder="store-admin" />
           </label>
           <label class="access-field">
             <span>密码</span>
-            <input v-model="password" type="password" name="password" autocomplete="current-password" />
+            <input v-model="password" type="password" name="password" :disabled="busy" autocomplete="current-password" />
           </label>
           <div class="access-actions">
             <button type="submit" class="primary" :disabled="busy">{{ busy ? '提交中...' : '正式登录' }}</button>
@@ -245,7 +307,7 @@ async function handleRevoke(entry: GrantEntry) {
         <form v-else class="access-grid" @submit.prevent="handleSignIn">
           <label class="access-field">
             <span>OIDC ID Token</span>
-            <input v-model="oidcToken" type="password" name="idToken" placeholder="粘贴已签发的 OIDC JWT" />
+            <input v-model="oidcToken" type="password" name="idToken" :disabled="busy" placeholder="粘贴已签发的 OIDC JWT" />
           </label>
           <div class="access-actions">
             <button type="submit" class="primary" :disabled="busy">{{ busy ? '验证中...' : 'OIDC 登录' }}</button>
@@ -275,26 +337,26 @@ async function handleRevoke(entry: GrantEntry) {
       <div class="access-grid">
         <label class="access-field">
           <span>店铺 UUID（storeId）</span>
-          <input v-model="storeId" name="storeId" placeholder="店铺 UUID" />
+          <input v-model="storeId" name="storeId" :disabled="busy" placeholder="店铺 UUID" />
         </label>
         <label class="access-field">
           <span>目标成员 UUID（targetSubjectId）</span>
-          <input v-model="targetSubjectId" name="targetSubjectId" placeholder="成员 UUID" />
+          <input v-model="targetSubjectId" name="targetSubjectId" :disabled="busy" placeholder="成员 UUID" />
         </label>
         <label class="access-field">
           <span>业务域（workspace）</span>
-          <select v-model="workspace" aria-label="业务域">
+          <select v-model="workspace" aria-label="业务域" :disabled="busy">
             <option value="PRODUCT">PRODUCT（商品与内容）</option>
             <option value="CASE">CASE（客服与问题）</option>
           </select>
         </label>
         <label class="access-field">
           <span>对象 UUID（objectId）</span>
-          <input v-model="objectId" name="objectId" placeholder="业务对象 UUID" />
+          <input v-model="objectId" name="objectId" :disabled="busy" placeholder="业务对象 UUID" />
         </label>
         <label class="access-field">
           <span>字段级别（field）</span>
-          <select v-model="field" aria-label="字段级别">
+          <select v-model="field" aria-label="字段级别" :disabled="busy">
             <option value="SUMMARY">SUMMARY（摘要）</option>
             <option value="ORIGINAL">ORIGINAL（原文）</option>
             <option value="ATTACHMENT">ATTACHMENT（附件）</option>
@@ -302,15 +364,18 @@ async function handleRevoke(entry: GrantEntry) {
         </label>
         <label class="access-field">
           <span>操作权限（action）</span>
-          <select v-model="action" aria-label="操作权限">
+          <select v-model="action" aria-label="操作权限" :disabled="busy">
             <option value="READ">READ（只读）</option>
-            <option value="EDIT">EDIT（编辑）</option>
             <option value="MODEL_INPUT">MODEL_INPUT（入模）</option>
+            <option value="EXPORT">EXPORT（导出）</option>
+            <option value="EDIT">EDIT（编辑）</option>
+            <option value="REVIEW">REVIEW（审定）</option>
+            <option value="READ_PUBLIC">READ_PUBLIC（公开可读）</option>
           </select>
         </label>
         <label class="access-field">
-          <span>变更原因（审计留痕）</span>
-          <input v-model="reason" name="reason" placeholder="例如：运营交接授权" />
+          <span>变更原因（审计留痕，最多 300 字）</span>
+          <input v-model="reason" name="reason" :disabled="busy" maxlength="300" placeholder="例如：运营交接授权" />
         </label>
       </div>
 
@@ -318,6 +383,10 @@ async function handleRevoke(entry: GrantEntry) {
         <button type="button" :disabled="busy" @click="refreshStoreAccess">查询授权与审计</button>
         <button type="button" class="primary" :disabled="busy" @click="handleGrant">授予字段权限</button>
       </div>
+
+      <p v-if="queriedScope" class="access-hint">
+        当前结果范围：店铺 <code>{{ queriedScope.storeId }}</code> · 成员 <code>{{ queriedScope.targetSubjectId }}</code>
+      </p>
 
       <table v-if="grants.length" class="access-table" aria-label="当前字段授权列表">
         <thead>

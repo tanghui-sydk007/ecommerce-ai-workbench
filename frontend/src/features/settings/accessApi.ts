@@ -1,7 +1,7 @@
 export type AuthMethod = 'LOCAL' | 'OIDC'
 export type WorkspaceKind = 'PRODUCT' | 'CASE'
 export type FieldKind = 'SUMMARY' | 'ORIGINAL' | 'ATTACHMENT'
-export type ActionKind = 'READ' | 'EDIT' | 'MODEL_INPUT'
+export type ActionKind = 'READ' | 'MODEL_INPUT' | 'EXPORT' | 'EDIT' | 'REVIEW' | 'READ_PUBLIC'
 
 export interface FormalSession {
   sessionId: string
@@ -74,7 +74,14 @@ async function requestJson<T>(url: string, init: RequestInit, token?: string): P
   if (token) headers.Authorization = `Bearer ${token}`
   let response: Response
   try {
-    response = await fetch(url, { ...init, headers, credentials: 'same-origin' })
+    response = await fetch(url, {
+      ...init,
+      headers,
+      credentials: 'omit',
+      cache: 'no-store',
+      redirect: 'error',
+      mode: 'same-origin',
+    })
   } catch {
     throw new ApiError(0, '无法连接后端服务，请检查服务是否启动。')
   }

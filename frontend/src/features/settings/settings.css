@@ -82,6 +82,7 @@
 }
 
 .access-actions button.primary {
+  margin-top: 0;
   background: #1d4ed8;
   color: #fff;
   border-color: #1d4ed8;
