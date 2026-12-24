@@ -225,4 +225,24 @@ class EnvelopeValidatorTest {
                 Map.of("id", 7702, "order_name", "US-ORD-301", "event_kind", "PARTIAL_REFUND",
                         "amount_str", "12.50", "currency_code", "USD", "item_count", "-3")));
     }
+
+    @Test
+    void acceptsSandboxDataClassAndRejectsUnsupportedDataClass() {
+        var sandboxLot = OdooSandboxNormalizer.normalizeLot(
+                "conn-odoo-east-01", "2026-12-12T09:01:00+09:00", "2026-12-12T09:01:05+09:00", DataClass.SANDBOX,
+                Map.of(
+                        "id", 4099, "name", "B2", "variant_code", "B",
+                        "x_spec_digest", "sha256:b2", "x_effective_from", "2026-12-12T00:00:00-05:00",
+                        "x_source_document_ref", "manual-b2#page-2"));
+        assertTrue(EnvelopeValidator.validate(sandboxLot, NOW).isEmpty());
+        assertEquals(DataClass.SANDBOX, EnvelopeValidator.validateAndNormalize(sandboxLot, NOW).dataClass());
+
+        var badClass = new ConnectorEnvelope(
+                "1.0", "catalog.variant", "odoo-sandbox", "conn-odoo-east-01",
+                "product.product:99", "1", "2026-12-12T09:00:00+09:00", "2026-12-12T09:00:05+09:00",
+                "PRODUCTION", "odoo://product.product/99",
+                Map.of("productRef", "P1", "variantRef", "B", "sku", "S1", "title", "T", "attributes", Map.of()));
+        assertTrue(EnvelopeValidator.validate(badClass, NOW).stream()
+                .anyMatch(e -> "INVALID_DATA_CLASS".equals(e.code())));
+    }
 }

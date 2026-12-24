@@ -280,4 +280,46 @@ class ConnectorIngestIT {
         assertThrows(ConnectorIngestService.Conflict.class, () ->
                 connector.reserveAction(case1, "act:refund:jp-204:3", "refund.simulate", refundParams));
     }
+
+    @Test
+    void sandboxDataClassPersistsUnderRlsAndDetectsCrossDataClassConflict() {
+        UUID merchantId = UUID.randomUUID();
+        UUID storeA = UUID.randomUUID();
+        UUID storeB = UUID.randomUUID();
+        var scopeA = new ObjectKey(merchantId, storeA, Workspace.PRODUCT, UUID.randomUUID());
+        var scopeB = new ObjectKey(merchantId, storeB, Workspace.PRODUCT, UUID.randomUUID());
+        UUID userB = UUID.randomUUID();
+        grantManage(scopeA, actor);
+        grantManage(scopeB, userB);
+
+        loginAs(merchantId, actor);
+        connector.registerConnection(scopeA, "conn-odoo-sandbox-01", "odoo-sandbox", AdapterKind.ODOO_SANDBOX);
+
+        var sandboxLot = OdooSandboxNormalizer.normalizeLot(
+                "conn-odoo-sandbox-01", "2026-12-12T09:01:00+09:00", "2026-12-12T09:01:05+09:00", DataClass.SANDBOX,
+                Map.of("id", 5001, "name", "B2", "variant_code", "B",
+                        "x_spec_digest", "sha256:b2", "x_effective_from", "2026-12-12T00:00:00-05:00",
+                        "x_source_document_ref", "manual-b2#page-2"));
+        var accepted = connector.ingest(scopeA, sandboxLot);
+        assertEquals(IngestStatus.ACCEPTED, accepted.status());
+
+        var stored = connector.listEnvelopes(scopeA, "conn-odoo-sandbox-01");
+        assertEquals(1, stored.size());
+        assertEquals("SANDBOX", stored.getFirst().dataClass());
+
+        // Same source key/revision claiming LIVE instead of SANDBOX must conflict (never silently mix data classes).
+        var disguisedAsLive = OdooSandboxNormalizer.normalizeLot(
+                "conn-odoo-sandbox-01", "2026-12-12T09:01:00+09:00", "2026-12-12T09:01:05+09:00", DataClass.LIVE,
+                Map.of("id", 5001, "name", "B2", "variant_code", "B",
+                        "x_spec_digest", "sha256:b2", "x_effective_from", "2026-12-12T00:00:00-05:00",
+                        "x_source_document_ref", "manual-b2#page-2"));
+        var conflicted = connector.ingest(scopeA, disguisedAsLive);
+        assertEquals(IngestStatus.CONFLICTED, conflicted.status());
+        assertNotNull(conflicted.conflictId());
+        assertEquals("SANDBOX", connector.listEnvelopes(scopeA, "conn-odoo-sandbox-01").getFirst().dataClass());
+
+        // Store B cannot read Store A's SANDBOX envelopes.
+        loginAs(merchantId, userB);
+        assertTrue(connector.listEnvelopes(scopeB, "conn-odoo-sandbox-01").isEmpty());
+    }
 }

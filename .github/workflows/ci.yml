@@ -69,6 +69,8 @@ jobs:
           python-version: '3.12'
       - name: Test launcher and isolation rules
         run: python -I -B -X utf8 -m unittest discover -s tools
+      - name: Test sandbox contract and read-only adapter
+        run: python -I -B -X utf8 -m unittest discover -s ops/sandbox
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
