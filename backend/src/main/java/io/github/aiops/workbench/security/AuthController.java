@@ -8,12 +8,14 @@ import java.util.UUID;
 import io.github.aiops.workbench.security.AccessControl.Action;
 import io.github.aiops.workbench.security.AccessControl.Field;
 import io.github.aiops.workbench.security.AccessControl.Workspace;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.context.annotation.Conditional;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.core.Authentication;
+import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -24,11 +26,12 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 
 @Lazy
 @RestController
 @RequestMapping("/api/v1")
-@ConditionalOnProperty(name = "workbench.auth.mode")
+@Conditional(AuthMode.EnabledCondition.class)
 class AuthController {
     record LocalLoginRequest(UUID merchantId, String username, String password) {}
     record OidcLoginRequest(String idToken) {}
@@ -49,7 +52,6 @@ class AuthController {
 
     @PostMapping("/auth/login")
     LoginResponse loginLocal(@RequestBody LocalLoginRequest request) {
-        if (request == null) throw new IllegalArgumentException("Request body required");
         var issued = auth.loginLocal(request.merchantId(), request.username(), request.password());
         return new LoginResponse(issued.sessionId(), issued.token(), issued.identity().merchantId(),
                 issued.identity().subjectId(), issued.displayName(), issued.authMethod(), issued.expiresAt());
@@ -57,7 +59,6 @@ class AuthController {
 
     @PostMapping("/auth/oidc")
     LoginResponse loginOidc(@RequestBody OidcLoginRequest request) {
-        if (request == null) throw new IllegalArgumentException("Request body required");
         var issued = auth.loginOidc(request.idToken());
         return new LoginResponse(issued.sessionId(), issued.token(), issued.identity().merchantId(),
                 issued.identity().subjectId(), issued.displayName(), issued.authMethod(), issued.expiresAt());
@@ -89,7 +90,6 @@ class AuthController {
 
     @PostMapping("/admin/access/grants")
     Map<String, Object> grant(@RequestBody GrantMutationRequest request) {
-        if (request == null) throw new IllegalArgumentException("Request body required");
         boolean changed = admin.grant(request.storeId(), request.targetSubjectId(), request.workspace(),
                 request.objectId(), request.field(), request.action(), request.reason());
         return Map.of("changed", changed);
@@ -97,7 +97,6 @@ class AuthController {
 
     @DeleteMapping("/admin/access/grants")
     Map<String, Object> revoke(@RequestBody GrantMutationRequest request) {
-        if (request == null) throw new IllegalArgumentException("Request body required");
         boolean changed = admin.revoke(request.storeId(), request.targetSubjectId(), request.workspace(),
                 request.objectId(), request.field(), request.action(), request.reason());
         return Map.of("changed", changed);
@@ -109,9 +108,14 @@ class AuthController {
         return admin.auditLog(storeId, limit);
     }
 
-    @ExceptionHandler(IllegalArgumentException.class)
+    @ExceptionHandler({
+            IllegalArgumentException.class,
+            HttpMessageNotReadableException.class,
+            MethodArgumentTypeMismatchException.class,
+            MissingServletRequestParameterException.class
+    })
     @ResponseStatus(HttpStatus.BAD_REQUEST)
-    Map<String, String> badRequest(IllegalArgumentException e) {
+    Map<String, String> badRequest(Exception e) {
         return Map.of("error", "bad_request");
     }
 

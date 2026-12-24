@@ -64,7 +64,7 @@ public interface OidcVerifier {
             } catch (RuntimeException e) {
                 throw invalid();
             }
-            if (!"HS256".equals(header.get("alg"))) {
+            if (header == null || claims == null || !"HS256".equals(header.get("alg"))) {
                 throw invalid();
             }
             byte[] expectedSig = sign(parts[0] + "." + parts[1]);
@@ -116,7 +116,13 @@ public interface OidcVerifier {
 
         private static Instant epochClaim(Map<String, Object> claims, String name) {
             Object raw = claims.get(name);
-            if (raw instanceof Number n) return Instant.ofEpochSecond(n.longValue());
+            if (raw instanceof Integer || raw instanceof Long) {
+                try {
+                    return Instant.ofEpochSecond(((Number) raw).longValue());
+                } catch (java.time.DateTimeException e) {
+                    return null;
+                }
+            }
             return null;
         }
 

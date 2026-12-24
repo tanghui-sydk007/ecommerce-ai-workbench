@@ -4,7 +4,7 @@
 CREATE TABLE auth_account (
     merchant_id uuid NOT NULL,
     subject_id uuid NOT NULL,
-    username text NOT NULL CHECK (length(trim(username)) BETWEEN 2 AND 120),
+    username text NOT NULL CHECK (length(trim(username)) BETWEEN 2 AND 120 AND username = trim(username)),
     display_name text NOT NULL CHECK (length(trim(display_name)) BETWEEN 1 AND 120),
     password_hash text,
     oidc_issuer text,
@@ -14,10 +14,12 @@ CREATE TABLE auth_account (
     created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     PRIMARY KEY (merchant_id, subject_id),
-    UNIQUE (merchant_id, username),
     CHECK ((oidc_issuer IS NULL) = (oidc_subject IS NULL)),
     CHECK (password_hash IS NOT NULL OR (oidc_issuer IS NOT NULL AND oidc_subject IS NOT NULL))
 );
+
+CREATE UNIQUE INDEX auth_account_username_unique
+    ON auth_account (merchant_id, lower(username));
 
 CREATE UNIQUE INDEX auth_account_oidc_unique
     ON auth_account (oidc_issuer, oidc_subject)
@@ -274,6 +276,9 @@ BEGIN
     ) THEN
         RAISE EXCEPTION 'Access denied';
     END IF;
+    IF p_action = 'GRANT' AND p_target_subject = caller_subject THEN
+        RAISE EXCEPTION 'Self-grant forbidden';
+    END IF;
     IF p_action = 'GRANT' AND NOT EXISTS (
         SELECT 1 FROM public.auth_account t
          WHERE t.merchant_id = caller_merchant
@@ -284,24 +289,29 @@ BEGIN
     END IF;
 
     -- object_access enforces FORCE RLS on workbench.subject; switch transaction-locally and restore.
-    PERFORM set_config('workbench.subject', p_target_subject::text, true);
-    IF p_action = 'GRANT' THEN
-        INSERT INTO public.object_access (merchant_id, subject_id, store_id, workspace, object_id, field_name, operation)
-        VALUES (caller_merchant, p_target_subject, p_store, p_workspace, p_object, p_field, p_operation)
-        ON CONFLICT DO NOTHING;
-        GET DIAGNOSTICS changed = ROW_COUNT;
-    ELSE
-        DELETE FROM public.object_access
-         WHERE merchant_id = caller_merchant
-           AND subject_id = p_target_subject
-           AND store_id = p_store
-           AND workspace = p_workspace
-           AND object_id = p_object
-           AND field_name = p_field
-           AND operation = p_operation;
-        GET DIAGNOSTICS changed = ROW_COUNT;
-    END IF;
-    PERFORM set_config('workbench.subject', caller_subject::text, true);
+    BEGIN
+        PERFORM set_config('workbench.subject', p_target_subject::text, true);
+        IF p_action = 'GRANT' THEN
+            INSERT INTO public.object_access (merchant_id, subject_id, store_id, workspace, object_id, field_name, operation)
+            VALUES (caller_merchant, p_target_subject, p_store, p_workspace, p_object, p_field, p_operation)
+            ON CONFLICT DO NOTHING;
+            GET DIAGNOSTICS changed = ROW_COUNT;
+        ELSE
+            DELETE FROM public.object_access
+             WHERE merchant_id = caller_merchant
+               AND subject_id = p_target_subject
+               AND store_id = p_store
+               AND workspace = p_workspace
+               AND object_id = p_object
+               AND field_name = p_field
+               AND operation = p_operation;
+            GET DIAGNOSTICS changed = ROW_COUNT;
+        END IF;
+        PERFORM set_config('workbench.subject', caller_subject::text, true);
+    EXCEPTION WHEN OTHERS THEN
+        PERFORM set_config('workbench.subject', caller_subject::text, true);
+        RAISE;
+    END;
 
     INSERT INTO public.access_audit (
         merchant_id, store_id, actor_id, target_subject_id,
@@ -342,15 +352,20 @@ BEGIN
     ) THEN
         RAISE EXCEPTION 'Access denied';
     END IF;
-    PERFORM set_config('workbench.subject', p_target_subject::text, true);
-    RETURN QUERY
-        SELECT g.store_id, g.subject_id, g.workspace, g.object_id, g.field_name, g.operation, g.created_at
-          FROM public.object_access g
-         WHERE g.merchant_id = caller_merchant
-           AND g.subject_id = p_target_subject
-           AND g.store_id = p_store
-         ORDER BY g.workspace, g.object_id, g.field_name, g.operation;
-    PERFORM set_config('workbench.subject', caller_subject::text, true);
+    BEGIN
+        PERFORM set_config('workbench.subject', p_target_subject::text, true);
+        RETURN QUERY
+            SELECT g.store_id, g.subject_id, g.workspace, g.object_id, g.field_name, g.operation, g.created_at
+              FROM public.object_access g
+             WHERE g.merchant_id = caller_merchant
+               AND g.subject_id = p_target_subject
+               AND g.store_id = p_store
+             ORDER BY g.workspace, g.object_id, g.field_name, g.operation;
+        PERFORM set_config('workbench.subject', caller_subject::text, true);
+    EXCEPTION WHEN OTHERS THEN
+        PERFORM set_config('workbench.subject', caller_subject::text, true);
+        RAISE;
+    END;
 END;
 $$;
 

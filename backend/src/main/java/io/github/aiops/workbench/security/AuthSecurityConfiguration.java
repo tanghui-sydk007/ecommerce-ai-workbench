@@ -11,7 +11,9 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Conditional;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.core.annotation.Order;
 import org.springframework.core.env.Environment;
 import org.springframework.http.HttpMethod;
@@ -25,11 +27,12 @@ import org.springframework.security.web.authentication.AnonymousAuthenticationFi
 import org.springframework.web.filter.OncePerRequestFilter;
 
 /**
- * Opt-in formal API security filter chain enabled only when {@code workbench.auth.mode} is configured.
+ * Opt-in formal API security filter chain enabled only when {@code workbench.auth.mode} is set
+ * to an allowlisted value ({@code local}, {@code oidc}, or {@code dual}).
  * Leaves the default application completely fail-closed ({@code anyRequest().denyAll()}).
  */
 @Configuration(proxyBeanMethods = false)
-@ConditionalOnProperty(name = "workbench.auth.mode")
+@Conditional(AuthMode.EnabledCondition.class)
 class AuthSecurityConfiguration {
     @Bean
     @ConditionalOnProperty(name = "workbench.auth.oidc.hmac-secret")
@@ -42,11 +45,11 @@ class AuthSecurityConfiguration {
 
     @Bean
     @Order(2)
-    SecurityFilterChain apiV1(HttpSecurity http, AuthService authService) throws Exception {
+    SecurityFilterChain apiV1(HttpSecurity http, @Lazy AuthService authService) throws Exception {
         var bearerFilter = new OncePerRequestFilter() {
             @Override
             protected boolean shouldNotFilter(HttpServletRequest request) {
-                String path = request.getRequestURI();
+                String path = request.getServletPath();
                 return HttpMethod.POST.matches(request.getMethod())
                         && ("/api/v1/auth/login".equals(path) || "/api/v1/auth/oidc".equals(path));
             }
@@ -57,6 +60,9 @@ class AuthSecurityConfiguration {
                 var session = authService.authenticateBearer(request.getHeader("Authorization"));
                 if (session.isEmpty()) {
                     response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
+                    response.setHeader("WWW-Authenticate", "Bearer");
+                    response.setContentType("application/json");
+                    response.getWriter().write("{\"error\":\"unauthorized\"}");
                     return;
                 }
                 var context = SecurityContextHolder.createEmptyContext();

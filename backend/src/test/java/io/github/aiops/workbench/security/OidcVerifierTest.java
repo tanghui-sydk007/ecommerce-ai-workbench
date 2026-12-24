@@ -30,35 +30,52 @@ class OidcVerifierTest {
     }
 
     @Test
-    void verifiesValidHs256TokenAndRejectsTamperedExpiredOrWrongIssuerTokens() throws Exception {
+    void verifiesValidHs256TokenIncludingArrayAudAndNbf() throws Exception {
         long exp = NOW.plusSeconds(600).getEpochSecond();
+        long nbf = NOW.minusSeconds(10).getEpochSecond();
         String valid = signHs256("{\"alg\":\"HS256\",\"typ\":\"JWT\"}",
-                "{\"iss\":\"https://idp.example.test\",\"aud\":\"workbench-api\",\"sub\":\"user-1\",\"exp\":" + exp + "}",
+                "{\"iss\":\"https://idp.example.test\",\"aud\":[\"other\",\"workbench-api\"],\"sub\":\"user-1\",\"nbf\":"
+                        + nbf + ",\"exp\":" + exp + "}",
                 SECRET);
         var claims = verifier.verify(valid);
         assertEquals("https://idp.example.test", claims.issuer());
         assertEquals("user-1", claims.subject());
         assertEquals(Instant.ofEpochSecond(exp), claims.expiresAt());
+    }
 
-        String expired = signHs256("{\"alg\":\"HS256\"}",
-                "{\"iss\":\"https://idp.example.test\",\"aud\":\"workbench-api\",\"sub\":\"user-1\",\"exp\":"
-                        + NOW.minusSeconds(1).getEpochSecond() + "}",
-                SECRET);
-        assertThrows(AccessDeniedException.class, () -> verifier.verify(expired));
+    @Test
+    void rejectsNullJsonOutOfRangeEpochBadClaimsMalformedTokensAndShortSecret() throws Exception {
+        long exp = NOW.plusSeconds(600).getEpochSecond();
+        assertThrows(IllegalArgumentException.class, () -> new OidcVerifier.HmacJwtVerifier(
+                "https://idp.example.test", "workbench-api", "short".getBytes(StandardCharsets.UTF_8),
+                Clock.fixed(NOW, ZoneOffset.UTC)));
 
-        String wrongIssuer = signHs256("{\"alg\":\"HS256\"}",
-                "{\"iss\":\"https://evil.example.test\",\"aud\":\"workbench-api\",\"sub\":\"user-1\",\"exp\":" + exp + "}",
-                SECRET);
-        assertThrows(AccessDeniedException.class, () -> verifier.verify(wrongIssuer));
-
-        String wrongAlg = signHs256("{\"alg\":\"none\"}",
-                "{\"iss\":\"https://idp.example.test\",\"aud\":\"workbench-api\",\"sub\":\"user-1\",\"exp\":" + exp + "}",
-                SECRET);
-        assertThrows(AccessDeniedException.class, () -> verifier.verify(wrongAlg));
-
-        String wrongSecret = signHs256("{\"alg\":\"HS256\"}",
-                "{\"iss\":\"https://idp.example.test\",\"aud\":\"workbench-api\",\"sub\":\"user-1\",\"exp\":" + exp + "}",
-                "different-32-byte-secret-value-for-testing!".getBytes(StandardCharsets.UTF_8));
-        assertThrows(AccessDeniedException.class, () -> verifier.verify(wrongSecret));
+        for (String bad : new String[]{
+                null, "", "only.two", "bnVsbA.e30.e30", "!!!.e30.e30",
+                signHs256("null", "{\"iss\":\"https://idp.example.test\"}", SECRET),
+                signHs256("{\"alg\":\"HS256\"}", "null", SECRET),
+                signHs256("{\"alg\":\"none\"}",
+                        "{\"iss\":\"https://idp.example.test\",\"aud\":\"workbench-api\",\"sub\":\"u\",\"exp\":" + exp + "}", SECRET),
+                signHs256("{\"alg\":\"HS256\"}",
+                        "{\"iss\":\"https://idp.example.test\",\"aud\":\"workbench-api\",\"sub\":\"u\",\"exp\":"
+                                + NOW.getEpochSecond() + "}", SECRET),
+                signHs256("{\"alg\":\"HS256\"}",
+                        "{\"iss\":\"https://idp.example.test\",\"aud\":\"workbench-api\",\"sub\":\"u\",\"exp\":999999999999999999}",
+                        SECRET),
+                signHs256("{\"alg\":\"HS256\"}",
+                        "{\"iss\":\"https://idp.example.test\",\"aud\":\"workbench-api\",\"sub\":\"u\",\"nbf\":"
+                                + NOW.plusSeconds(30).getEpochSecond() + ",\"exp\":" + exp + "}", SECRET),
+                signHs256("{\"alg\":\"HS256\"}",
+                        "{\"iss\":\"https://evil.example.test\",\"aud\":\"workbench-api\",\"sub\":\"u\",\"exp\":" + exp + "}", SECRET),
+                signHs256("{\"alg\":\"HS256\"}",
+                        "{\"iss\":\"https://idp.example.test\",\"aud\":\"wrong-aud\",\"sub\":\"u\",\"exp\":" + exp + "}", SECRET),
+                signHs256("{\"alg\":\"HS256\"}",
+                        "{\"iss\":\"https://idp.example.test\",\"aud\":\"workbench-api\",\"sub\":\"   \",\"exp\":" + exp + "}", SECRET),
+                signHs256("{\"alg\":\"HS256\"}",
+                        "{\"iss\":\"https://idp.example.test\",\"aud\":\"workbench-api\",\"sub\":\"u\",\"exp\":" + exp + "}",
+                        "different-32-byte-secret-value-for-testing!".getBytes(StandardCharsets.UTF_8))
+        }) {
+            assertThrows(AccessDeniedException.class, () -> verifier.verify(bad), "Expected rejection for: " + bad);
+        }
     }
 }

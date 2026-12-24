@@ -55,18 +55,22 @@ public class AccessAdminService {
         if (storeId == null || targetSubjectId == null) throw new IllegalArgumentException("Store and target subject required");
         var actor = access.bindCurrentIdentity();
         requireStoreAdmin(actor, storeId);
-        return jdbc.sql("""
-                select store_id, subject_id, workspace, object_id, field_name, operation, created_at
-                from admin_list_store_grants(?, ?)
-                """).params(storeId, targetSubjectId).query((rs, n) -> new GrantEntry(
-                rs.getObject("store_id", UUID.class),
-                rs.getObject("subject_id", UUID.class),
-                Workspace.valueOf(rs.getString("workspace")),
-                rs.getObject("object_id", UUID.class),
-                Field.valueOf(rs.getString("field_name")),
-                Action.valueOf(rs.getString("operation")),
-                rs.getObject("created_at", OffsetDateTime.class).toInstant()
-        )).list();
+        try {
+            return jdbc.sql("""
+                    select store_id, subject_id, workspace, object_id, field_name, operation, created_at
+                    from admin_list_store_grants(?, ?)
+                    """).params(storeId, targetSubjectId).query((rs, n) -> new GrantEntry(
+                    rs.getObject("store_id", UUID.class),
+                    rs.getObject("subject_id", UUID.class),
+                    Workspace.valueOf(rs.getString("workspace")),
+                    rs.getObject("object_id", UUID.class),
+                    Field.valueOf(rs.getString("field_name")),
+                    Action.valueOf(rs.getString("operation")),
+                    rs.getObject("created_at", OffsetDateTime.class).toInstant()
+            )).list();
+        } catch (DataAccessException e) {
+            throw new AccessDeniedException("Access denied");
+        }
     }
 
     @Transactional(readOnly = true)

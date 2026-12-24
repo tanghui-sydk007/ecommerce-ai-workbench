@@ -73,19 +73,21 @@ public class AuthService {
     }
 
     public static String hashPassword(String rawPassword) {
-        if (rawPassword == null || rawPassword.length() < 8 || rawPassword.length() > 128) {
-            throw new IllegalArgumentException("Password length must be between 8 and 128 characters");
+        if (rawPassword == null || rawPassword.length() < 8
+                || rawPassword.getBytes(StandardCharsets.UTF_8).length > 72) {
+            throw new IllegalArgumentException("Password must be at least 8 chars and at most 72 UTF-8 bytes");
         }
         return ENCODER.encode(rawPassword);
     }
 
     @Transactional
     public SessionToken loginLocal(UUID merchantId, String username, String rawPassword) {
-        if ("oidc".equalsIgnoreCase(env.getProperty("workbench.auth.mode"))) {
+        if (!AuthMode.resolve(env).allowsLocal()) {
             throw new AccessDeniedException("Local login disabled");
         }
         if (merchantId == null || username == null || username.isBlank()
-                || rawPassword == null || rawPassword.isEmpty() || rawPassword.length() > 128) {
+                || rawPassword == null || rawPassword.isEmpty()
+                || rawPassword.getBytes(StandardCharsets.UTF_8).length > 72) {
             throw unauthorized();
         }
         var row = jdbc.sql("""
@@ -105,7 +107,7 @@ public class AuthService {
 
     @Transactional
     public SessionToken loginOidc(String idToken) {
-        if ("local".equalsIgnoreCase(env.getProperty("workbench.auth.mode"))) {
+        if (!AuthMode.resolve(env).allowsOidc()) {
             throw new AccessDeniedException("OIDC login disabled");
         }
         var verifier = oidcVerifier.getIfAvailable();

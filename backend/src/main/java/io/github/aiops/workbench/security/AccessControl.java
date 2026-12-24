@@ -31,6 +31,9 @@ public class AccessControl {
     }
 
     Identity bindCurrentIdentity() {
+        if (!org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()) {
+            throw new IllegalStateException("Active transaction required before binding RLS identity");
+        }
         var auth = SecurityContextHolder.getContext().getAuthentication();
         if (!trust.isAuthenticated(auth) || !(auth.getPrincipal() instanceof Identity user)
                 || user.merchantId() == null || user.subjectId() == null) {
