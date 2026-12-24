@@ -210,6 +210,7 @@ python -I -B -X utf8 tools/dev.py dev
 | --- | --- |
 | 为什么做、哪些功能要做 | [产品需求](./AI运营工作台-PRD.md#decision) · [商品与内容](./AI运营工作台-PRD.md#goods) |
 | 为什么同款商品会有不同答复 | [换批时序图](./docs/核心业务模型.md#timeline) · [业务规则与反例](./docs/核心业务模型.md#review) |
+| 顶层蓝图、公共底座与开源沙箱怎么定 | [顶层蓝图与公共底座](./docs/顶层蓝图与公共底座.md) · [外部接入契约与沙箱](./docs/外部接入契约与沙箱.md) |
 | 数据怎么存、模块怎么协作 | [数据关系与约束](./docs/数据模型.md#facts) · [技术架构](./docs/技术架构与选型.md#architecture) · [Redis 的职责](./docs/技术架构与选型.md#redis) |
 | 改了规则要重查什么 | [按风险选样例](./docs/核心业务模型.md#iteration) · [验收包](./AI运营工作台-验收样例.zip) · [AI 评测记录](./docs/技术架构与选型.md#ai) |
 | AI 怎样接手、何时复查 | [仓库工作约定](./AGENTS.md) |
