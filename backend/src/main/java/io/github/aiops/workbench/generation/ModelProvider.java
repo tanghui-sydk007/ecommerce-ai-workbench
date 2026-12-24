@@ -132,12 +132,15 @@ public interface ModelProvider {
 
         private static boolean isBlockedHost(String host) {
             String lower = host.toLowerCase(Locale.ROOT);
-            if (lower.equals("localhost") || lower.endsWith(".localhost") || lower.endsWith(".local")
-                    || lower.endsWith(".internal")) {
+            while (lower.endsWith(".")) {
+                lower = lower.substring(0, lower.length() - 1);
+            }
+            if (lower.isEmpty() || lower.equals("localhost") || lower.endsWith(".localhost")
+                    || lower.endsWith(".local") || lower.endsWith(".internal")) {
                 return true;
             }
             try {
-                InetAddress[] resolved = InetAddress.getAllByName(host);
+                InetAddress[] resolved = InetAddress.getAllByName(lower);
                 if (resolved.length == 0) return true;
                 for (InetAddress addr : resolved) {
                     if (addr.isAnyLocalAddress() || addr.isLoopbackAddress() || addr.isLinkLocalAddress()
@@ -145,9 +148,13 @@ public interface ModelProvider {
                         return true;
                     }
                     byte[] raw = addr.getAddress();
-                    // Reject IPv6 Unique Local Addresses (fc00::/7) and IPv4 CGNAT (100.64.0.0/10).
+                    // Reject IPv6 Unique Local Addresses (fc00::/7), IPv4 0.0.0.0/8, CGNAT (100.64.0.0/10), and 240.0.0.0/4.
                     if (raw.length == 16 && (raw[0] & 0xfe) == 0xfc) return true;
-                    if (raw.length == 4 && (raw[0] & 0xff) == 100 && (raw[1] & 0xc0) == 64) return true;
+                    if (raw.length == 4) {
+                        int first = raw[0] & 0xff;
+                        if (first == 0 || (first & 0xf0) == 240) return true;
+                        if (first == 100 && (raw[1] & 0xc0) == 64) return true;
+                    }
                 }
                 return false;
             } catch (Exception e) {

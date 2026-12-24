@@ -416,4 +416,57 @@ class AiRuntimeIT {
         assertBudget(zeroBudgetCase, 0, 0);
         assertEquals(LifecycleStatus.DRAFT, catalog.get(zeroBudgetCase, "case.reply", "v2").status());
     }
+
+    @Test
+    void crossObjectCitationAuditEnforcesSourceOwnerRbacRedactsWithdrawalAndHandlesInterrupt() {
+        // Cross-object citation: CASE inquiry cites a source owned by PRODUCT manual.
+        var merchantId = UUID.randomUUID();
+        var product = new ObjectKey(merchantId, store, Workspace.PRODUCT, UUID.randomUUID());
+        var inquiry = new ObjectKey(merchantId, store, Workspace.CASE, UUID.randomUUID());
+        grantFields(product, actor, "SUMMARY", "ORIGINAL");
+        grantFields(inquiry, actor, "SUMMARY");
+        login(inquiry);
+
+        var manualSource = FixedCapability.forWorkspace(Workspace.PRODUCT).source(product);
+        revisions.register(manualSource, new Change(UUID.randomUUID(), 0, Reason.RECEIVED));
+        long citedRev = revisions.cite(inquiry, manualSource, FixedCapability.forWorkspace(Workspace.CASE).location(),
+                new Change(UUID.randomUUID(), 0, Reason.REVIEW));
+
+        catalog.registerDraft(inquiry, "case.cross", "v1", Purpose.CUSTOMER_REPLY,
+                Set.of(Field.SUMMARY), ModelTier.FAST, ProviderMode.FIXED_OFFLINE, 3);
+        runtime.trial(inquiry, UUID.randomUUID(), "case.cross", "v1", citedRev,
+                Map.of(Field.SUMMARY, Map.of("q", "Cross-object spec check")));
+        catalog.activate(inquiry, "case.cross", "v1");
+
+        // Verify settlement succeeds cleanly even if thread interrupt flag is raised during provider execution.
+        try {
+            var settled = AiRuntimeTestHooks.executeWithHook(
+                    runtime, inquiry, UUID.randomUUID(), "case.cross", "v1", citedRev,
+                    Map.of(Field.SUMMARY, Map.of("q", "Interrupt resilience")),
+                    () -> Thread.currentThread().interrupt());
+            assertEquals(ExecutionStatus.SUCCEEDED, settled.status());
+            assertNotNull(settled.outputText());
+            assertTrue(Thread.interrupted()); // Interrupt status was preserved after clean Phase 2 settlement.
+        } finally {
+            Thread.interrupted(); // Clear flag before subsequent DB operations.
+        }
+        assertBudget(inquiry, 0, 2);
+
+        // Legitimate reader holding inquiry:SUMMARY:READ + product:ORIGINAL:READ (without inquiry:ORIGINAL:READ) can read history.
+        assertEquals(2, runtime.auditHistory(inquiry).size());
+        assertTrue(runtime.auditHistory(inquiry).stream().allMatch(row -> row.outputText() != null));
+
+        // Reader holding inquiry:SUMMARY:READ + inquiry:ORIGINAL:READ but NO product:ORIGINAL:READ is denied.
+        UUID inquiryOnlyUser = UUID.randomUUID();
+        grantFields(inquiry, inquiryOnlyUser, "SUMMARY", "ORIGINAL");
+        loginAs(merchantId, inquiryOnlyUser);
+        assertThrows(AccessDeniedException.class, () -> runtime.auditHistory(inquiry));
+
+        // Withdrawing the PRODUCT source redacts outputText on CASE auditHistory even though inquiry's revision stayed 1.
+        login(inquiry);
+        revisions.withdraw(manualSource, new Change(UUID.randomUUID(), 1, Reason.RETRACTED));
+        var afterWithdraw = runtime.auditHistory(inquiry);
+        assertEquals(2, afterWithdraw.size());
+        assertTrue(afterWithdraw.stream().allMatch(row -> row.outputText() == null));
+    }
 }

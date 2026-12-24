@@ -115,7 +115,12 @@ public class AiRuntimeService {
     public List<ExecutionResult> auditHistory(ObjectKey target) {
         if (target == null) throw new IllegalArgumentException("Target required");
         long currentRevision = revisions.lockForRead(target);
-        access.require(target, Field.ORIGINAL, Action.READ);
+        var visibleCitations = new java.util.HashMap<Long, Boolean>();
+        for (var entry : revisions.history(target)) {
+            if (entry.operation() == Revisions.Operation.CITE) {
+                visibleCitations.put(entry.revision(), !entry.withdrawn());
+            }
+        }
         var rows = jdbc.sql("""
                 select a.id, a.operation_mode, a.capability_code, a.capability_version, a.evidence_revision,
                        a.requested_tier, a.resolved_provider, a.pruned_fields, a.input_digest, a.status,
@@ -130,7 +135,7 @@ public class AiRuntimeService {
                   and a.status <> 'IN_FLIGHT'
                 order by a.created_at desc
                 """).params(target.merchantId(), target.storeId(), target.workspace().name(), target.objectId())
-                .query((rs, n) -> mapAuditWithFields(rs, currentRevision)).list();
+                .query((rs, n) -> mapAuditWithFields(rs)).list();
         var checked = new LinkedHashSet<Field>();
         var results = new ArrayList<ExecutionResult>(rows.size());
         for (var row : rows) {
@@ -139,7 +144,17 @@ public class AiRuntimeService {
                     access.require(target, field, Action.READ);
                 }
             }
-            results.add(row.result());
+            var raw = row.result();
+            Boolean activeCitation = visibleCitations.get(raw.evidenceRevision());
+            if (activeCitation == null) {
+                throw new AccessDeniedException("Cited evidence unavailable");
+            }
+            ExecutionResult safe = (raw.evidenceRevision() == currentRevision && activeCitation) ? raw
+                    : new ExecutionResult(raw.auditId(), raw.operationMode(), raw.capabilityCode(),
+                            raw.capabilityVersion(), raw.evidenceRevision(), raw.tier(), raw.resolvedProvider(),
+                            raw.prunedFields(), raw.inputDigest(), raw.status(), null, raw.fallbackReason(),
+                            raw.unitsCharged(), raw.createdAt());
+            results.add(safe);
         }
         return List.copyOf(results);
     }
@@ -230,12 +245,13 @@ public class AiRuntimeService {
                     prepared.pruned().payload(), prepared.inputDigest(), claimed.reservedUnits());
             outcome = router.route(cap.providerMode(), modelRequest);
         } catch (Throwable t) {
-            settleFailedInFlightSafely(target, claimed.auditId(), ExecutionStatus.FALLBACK_MANUAL,
+            settleFailedInFlightSafely(target, prepared.actorId(), claimed.auditId(), ExecutionStatus.FALLBACK_MANUAL,
                     "provider-error", "Provider failed unexpectedly; reservation released");
             throw t;
         }
 
-        // Phase 2 TX: re-verify grants & evidence (defend against mid-call revocation), atomically settle our IN_FLIGHT row once.
+        // Phase 2 TX: temporarily clear interrupt status during settlement so HikariCP/JDBC completes cleanly, then restore.
+        boolean interruptedDuringProvider = Thread.interrupted();
         try {
             return transaction.execute(tx -> {
                 var actor = authorizeCall(target, mode);
@@ -268,9 +284,13 @@ public class AiRuntimeService {
             });
         } catch (Throwable t) {
             // Only transitions and releases budget IF our exact auditId is still IN_FLIGHT; never touches other requests.
-            settleFailedInFlightSafely(target, claimed.auditId(), ExecutionStatus.DENIED,
+            settleFailedInFlightSafely(target, prepared.actorId(), claimed.auditId(), ExecutionStatus.DENIED,
                     "access-guard", "Execution aborted or revoked during settlement");
             throw t;
+        } finally {
+            if (interruptedDuringProvider) {
+                Thread.currentThread().interrupt();
+            }
         }
     }
 
@@ -397,17 +417,14 @@ public class AiRuntimeService {
                 merchantId, auditId).query((rs, n) -> mapAudit(rs)).optional();
     }
 
-    private void settleFailedInFlightSafely(ObjectKey target, UUID auditId, ExecutionStatus status,
+    private void settleFailedInFlightSafely(ObjectKey target, UUID actorId, UUID auditId, ExecutionStatus status,
                                             String provider, String reason) {
-        var auth = SecurityContextHolder.getContext().getAuthentication();
-        if (auth == null || !(auth.getPrincipal() instanceof AccessControl.Identity id)
-                || !id.merchantId().equals(target.merchantId())) {
-            return;
-        }
+        if (target == null || actorId == null || auditId == null) return;
+        boolean wasInterrupted = Thread.interrupted();
         try {
             transaction.executeWithoutResult(tx -> {
                 jdbc.sql("select set_config('workbench.merchant', ?, true), set_config('workbench.subject', ?, true)")
-                        .params(id.merchantId().toString(), id.subjectId().toString())
+                        .params(target.merchantId().toString(), actorId.toString())
                         .query((rs, n) -> rs.getString(1)).single();
                 var released = jdbc.sql("""
                         with current_row as (
@@ -429,17 +446,21 @@ public class AiRuntimeService {
                             returning c.budget_day, c.reserved_units
                         )
                         select budget_day, reserved_units from updated
-                        """).params(id.merchantId(), auditId, status.name(), sanitizeProvider(provider),
-                        reason, id.merchantId()).query((rs, n) -> new SettledRelease(
+                        """).params(target.merchantId(), auditId, status.name(), sanitizeProvider(provider),
+                        reason, target.merchantId()).query((rs, n) -> new SettledRelease(
                         rs.getObject("budget_day", LocalDate.class), rs.getInt("reserved_units"))).optional();
                 released.ifPresent(r -> {
                     if (r.budgetDay() != null && r.reservedUnits() > 0) {
-                        releaseUnits(id.merchantId(), r.budgetDay(), r.reservedUnits());
+                        releaseUnits(target.merchantId(), r.budgetDay(), r.reservedUnits());
                     }
                 });
             });
         } catch (RuntimeException ignored) {
             // Best-effort cleanup if database connection is unavailable.
+        } finally {
+            if (wasInterrupted) {
+                Thread.currentThread().interrupt();
+            }
         }
     }
 
@@ -512,18 +533,13 @@ public class AiRuntimeService {
 
     private record AuditedRow(ExecutionResult result, Set<Field> allowedFields) {}
 
-    private static AuditedRow mapAuditWithFields(ResultSet rs, long currentRevision) throws SQLException {
+    private static AuditedRow mapAuditWithFields(ResultSet rs) throws SQLException {
         var raw = mapAudit(rs);
-        // Redact outputText if the underlying evidence revision has been superseded or withdrawn.
-        ExecutionResult safe = raw.evidenceRevision() == currentRevision ? raw : new ExecutionResult(
-                raw.auditId(), raw.operationMode(), raw.capabilityCode(), raw.capabilityVersion(),
-                raw.evidenceRevision(), raw.tier(), raw.resolvedProvider(), raw.prunedFields(),
-                raw.inputDigest(), raw.status(), null, raw.fallbackReason(), raw.unitsCharged(), raw.createdAt());
         Array allowedSql = rs.getArray("allowed_fields");
         String[] rawAllowed = allowedSql == null ? new String[0] : (String[]) allowedSql.getArray();
         var allowed = new LinkedHashSet<Field>();
         Arrays.stream(rawAllowed).map(Field::valueOf).forEach(allowed::add);
-        return new AuditedRow(safe, Set.copyOf(allowed));
+        return new AuditedRow(raw, Set.copyOf(allowed));
     }
 
     private static ExecutionResult mapAudit(ResultSet rs) throws SQLException {

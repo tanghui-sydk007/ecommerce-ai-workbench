@@ -57,7 +57,11 @@ class ModelRouterTest {
                 "https://[::1]/v1",
                 "https://169.254.169.254/latest",
                 "https://10.0.0.5/v1",
+                "https://0.1.2.3/v1",
+                "https://255.255.255.255/v1",
                 "https://localhost/v1",
+                "https://localhost./v1",
+                "https://metadata.google.internal./v1",
                 "https://user:pass@api.example.com/v1",
                 "https://api.example.com/v1?x=1",
                 "https://api.example.com/v1#frag")) {
