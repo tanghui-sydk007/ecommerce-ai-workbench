@@ -1,7 +1,6 @@
 name: 需求 / 模块开发
 description: 按 Poteto 开发主线立项一个可独立验收与回退的功能或底座任务
 title: "[feat] "
-labels: []
 body:
   - type: markdown
     attributes:
@@ -52,4 +51,4 @@ body:
     id: dependencies
     attributes:
       label: 前置依赖（Issue / PR / 里程碑）
-      placeholder: "例如：依赖 #15、归属里程碑 04 · 公共底座与沙箱"
+      placeholder: "例如：依赖 #15、归属里程碑 03 · R1B 问题处理与核验"
