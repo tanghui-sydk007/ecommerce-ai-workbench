@@ -1,0 +1,225 @@
+[
+  {
+    "contractVersion": "1.0",
+    "recordType": "catalog.variant",
+    "sourceSystem": "odoo-sandbox",
+    "connectionId": "conn-odoo-east-01",
+    "sourceEventId": "product.product:101",
+    "sourceRevision": "1",
+    "observedAt": "2026-12-12T09:00:00+09:00",
+    "receivedAt": "2026-12-12T09:00:15+09:00",
+    "dataClass": "TEST",
+    "locator": "odoo://product.product/101",
+    "payload": {
+      "productRef": "CABLE-01",
+      "variantRef": "B",
+      "sku": "CABLE-01-B",
+      "title": "Under-Desk Cable Tray Model B",
+      "attributes": {
+        "color": "matte-black"
+      }
+    }
+  },
+  {
+    "contractVersion": "1.0",
+    "recordType": "catalog.lot",
+    "sourceSystem": "odoo-sandbox",
+    "connectionId": "conn-odoo-east-01",
+    "sourceEventId": "stock.lot:4021",
+    "sourceRevision": "1",
+    "observedAt": "2026-12-12T09:01:00+09:00",
+    "receivedAt": "2026-12-12T09:01:10+09:00",
+    "dataClass": "TEST",
+    "locator": "odoo://stock.lot/4021",
+    "payload": {
+      "variantRef": "B",
+      "lotRef": "B2",
+      "specDigest": "sha256:synthetic-b2-15-32mm",
+      "effectiveFrom": "2026-12-12T00:00:00-05:00",
+      "sourceDocumentRef": "manual-b2#page-2"
+    }
+  },
+  {
+    "contractVersion": "1.0",
+    "recordType": "catalog.supply_window",
+    "sourceSystem": "odoo-sandbox",
+    "connectionId": "conn-odoo-east-01",
+    "sourceEventId": "supply.window:US-103:20261212",
+    "sourceRevision": "1",
+    "observedAt": "2026-12-12T09:05:00-05:00",
+    "receivedAt": "2026-12-12T09:05:05-05:00",
+    "dataClass": "TEST",
+    "locator": "odoo://stock.warehouse.rule/US-103",
+    "payload": {
+      "storeRef": "US-MAIN",
+      "market": "US",
+      "externalListing": "L-US",
+      "activeLotRefs": ["B2"],
+      "validFrom": "2026-12-12T09:06:00-05:00",
+      "timezone": "America/New_York"
+    }
+  },
+  {
+    "contractVersion": "1.0",
+    "recordType": "fulfillment.order_line",
+    "sourceSystem": "odoo-sandbox",
+    "connectionId": "conn-odoo-east-01",
+    "sourceEventId": "sale.order.line:8801",
+    "sourceRevision": "1",
+    "observedAt": "2026-12-12T09:10:00+09:00",
+    "receivedAt": "2026-12-12T09:10:12+09:00",
+    "dataClass": "TEST",
+    "locator": "odoo://sale.order.line/8801",
+    "payload": {
+      "orderRef": "JP-ORD-204",
+      "lineRef": "L1",
+      "storeRef": "JP-MAIN",
+      "market": "JP",
+      "sku": "CABLE-01-B",
+      "variantRef": "B",
+      "quantity": 1,
+      "orderedAt": "2026-12-01T10:00:00+09:00",
+      "amount": "3980",
+      "currency": "JPY",
+      "lotProof": "B1"
+    }
+  },
+  {
+    "contractVersion": "1.0",
+    "recordType": "fulfillment.shipment",
+    "sourceSystem": "odoo-sandbox",
+    "connectionId": "conn-odoo-east-01",
+    "sourceEventId": "stock.picking:9001",
+    "sourceRevision": "1",
+    "observedAt": "2026-12-12T09:15:00+09:00",
+    "receivedAt": "2026-12-12T09:15:10+09:00",
+    "dataClass": "TEST",
+    "locator": "odoo://stock.picking/9001",
+    "payload": {
+      "orderRef": "JP-ORD-204",
+      "packageRef": "PKG-9001-A",
+      "lineRefs": ["L1"],
+      "lotRef": "B1",
+      "status": "DELIVERED"
+    }
+  },
+  {
+    "contractVersion": "1.0",
+    "recordType": "fulfillment.return_refund",
+    "sourceSystem": "odoo-sandbox",
+    "connectionId": "conn-odoo-east-01",
+    "sourceEventId": "account.move:7701",
+    "sourceRevision": "1",
+    "observedAt": "2026-12-12T09:20:00-05:00",
+    "receivedAt": "2026-12-12T09:20:20-05:00",
+    "dataClass": "TEST",
+    "locator": "odoo://account.move/7701",
+    "payload": {
+      "orderRef": "US-ORD-301",
+      "eventKind": "PARTIAL_REFUND",
+      "amount": "12.50",
+      "currency": "USD",
+      "settlementRef": "SET-20261212-01"
+    }
+  },
+  {
+    "contractVersion": "1.0",
+    "recordType": "channel.listing",
+    "sourceSystem": "storefront-sandbox",
+    "connectionId": "conn-shop-jp-01",
+    "sourceEventId": "listing:L-JP:rev2",
+    "sourceRevision": "2",
+    "observedAt": "2026-12-12T09:30:00+09:00",
+    "receivedAt": "2026-12-12T09:30:05+09:00",
+    "dataClass": "TEST",
+    "locator": "sandbox://listing/L-JP",
+    "payload": {
+      "channel": "SANDBOX_SHOP",
+      "storeRef": "JP-MAIN",
+      "market": "JP",
+      "locale": "ja-JP",
+      "externalListing": "L-JP",
+      "variantRef": "B",
+      "mappingRevision": "2"
+    }
+  },
+  {
+    "contractVersion": "1.0",
+    "recordType": "channel.submission_receipt",
+    "sourceSystem": "storefront-sandbox",
+    "connectionId": "conn-shop-jp-01",
+    "sourceEventId": "receipt:change-1",
+    "sourceRevision": "1",
+    "observedAt": "2026-12-12T10:00:00+09:00",
+    "receivedAt": "2026-12-12T10:01:00+09:00",
+    "dataClass": "TEST",
+    "locator": "sandbox://receipt/change-1",
+    "payload": {
+      "operationId": "change-1",
+      "externalListing": "L-JP",
+      "location": {"kind": "IMAGE", "slot": "image-2", "region": "40,80,310,90"},
+      "targetRevision": "V2",
+      "status": "ACCEPTED"
+    }
+  },
+  {
+    "contractVersion": "1.0",
+    "recordType": "channel.page_observation",
+    "sourceSystem": "storefront-sandbox",
+    "connectionId": "conn-shop-jp-01",
+    "sourceEventId": "obs:L-JP:image-2:1100",
+    "sourceRevision": "1",
+    "observedAt": "2026-12-12T11:00:00+09:00",
+    "receivedAt": "2026-12-12T11:00:30+09:00",
+    "dataClass": "TEST",
+    "locator": "sandbox://observation/L-JP/image-2",
+    "payload": {
+      "externalListing": "L-JP",
+      "location": {"kind": "IMAGE", "slot": "image-2", "region": "40,80,310,90"},
+      "observedRevision": "V2",
+      "observedValue": "35 mm",
+      "coverage": "CLEAR",
+      "method": "FILE"
+    }
+  },
+  {
+    "contractVersion": "1.0",
+    "recordType": "support.thread",
+    "sourceSystem": "helpdesk-sandbox",
+    "connectionId": "conn-helpdesk-jp-01",
+    "sourceEventId": "thread:TH-204",
+    "sourceRevision": "1",
+    "observedAt": "2026-12-12T11:10:00+09:00",
+    "receivedAt": "2026-12-12T11:10:05+09:00",
+    "dataClass": "TEST",
+    "locator": "sandbox://thread/TH-204",
+    "payload": {
+      "channel": "EMAIL",
+      "storeRef": "JP-MAIN",
+      "threadRef": "TH-204",
+      "orderRef": "JP-ORD-204",
+      "locale": "ja-JP",
+      "status": "OPEN"
+    }
+  },
+  {
+    "contractVersion": "1.0",
+    "recordType": "support.message",
+    "sourceSystem": "helpdesk-sandbox",
+    "connectionId": "conn-helpdesk-jp-01",
+    "sourceEventId": "message:M-204-1",
+    "sourceRevision": "1",
+    "observedAt": "2026-12-12T11:10:00+09:00",
+    "receivedAt": "2026-12-12T11:10:06+09:00",
+    "dataClass": "TEST",
+    "locator": "sandbox://thread/TH-204/M-204-1",
+    "payload": {
+      "threadRef": "TH-204",
+      "messageRef": "M-204-1",
+      "direction": "INBOUND",
+      "redactedText": "35mmの天板に取り付けられますか。",
+      "attachments": [],
+      "sentAt": "2026-12-12T11:10:00+09:00"
+    }
+  }
+]
