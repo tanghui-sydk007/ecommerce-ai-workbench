@@ -1,0 +1,180 @@
+package io.github.aiops.workbench.connector;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+import io.github.aiops.workbench.evidence.Revisions.DataClass;
+import org.junit.jupiter.api.Test;
+import tools.jackson.databind.json.JsonMapper;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class EnvelopeValidatorTest {
+    private static final JsonMapper JSON = JsonMapper.builder().build();
+    private static final Instant NOW = Instant.parse("2026-12-24T12:00:00Z");
+
+    @Test
+    void validatesAllElevenSampleEnvelopesFromRepoFixtureWithFullParity() throws Exception {
+        Path fixture = Path.of("..", "ops", "sandbox", "seed", "sample_envelopes.json");
+        if (!Files.exists(fixture)) {
+            fixture = Path.of("ops", "sandbox", "seed", "sample_envelopes.json");
+        }
+        assertTrue(Files.exists(fixture), "Missing sample_envelopes.json fixture");
+
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> records = JSON.readValue(Files.readString(fixture), List.class);
+        assertEquals(11, records.size());
+        for (int i = 0; i < records.size(); i++) {
+            var errors = EnvelopeValidator.validateRawMap(records.get(i), NOW);
+            assertTrue(errors.isEmpty(), "Expected sample envelope " + i + " to pass, got: " + errors);
+        }
+    }
+
+    @Test
+    void rejectsTenantOverrideSensitiveKeysTimestampErrorsAndCurrencyScaleMismatches() {
+        // Tenant override & sensitive nested keys rejected
+        var withTenantAndPii = new ConnectorEnvelope(
+                "1.0", "catalog.variant", "odoo-sandbox", "conn-odoo-01",
+                "product:1", "1", "2026-12-12T09:00:00+09:00", "2026-12-12T09:00:10+09:00",
+                "TEST", "odoo://product.product/1",
+                Map.of(
+                        "productRef", "CABLE-01", "variantRef", "B", "sku", "CABLE-01-B",
+                        "title", "Cable Tray",
+                        "attributes", Map.of("merchantId", "evil", "customerEmail", "x@y.com")));
+        var errs = EnvelopeValidator.validate(withTenantAndPii, NOW);
+        assertTrue(errs.stream().anyMatch(e -> "FORBIDDEN_TENANT_OVERRIDE".equals(e.code())));
+        assertTrue(errs.stream().anyMatch(e -> "SENSITIVE_FIELD".equals(e.code())));
+
+        // Inverted timestamps and missing timezone offset rejected
+        var badTime = new ConnectorEnvelope(
+                "1.0", "catalog.variant", "odoo-sandbox", "conn-odoo-01",
+                "product:1", "1", "2026-12-12T09:05:00+09:00", "2026-12-12T09:00:00+09:00",
+                "TEST", "odoo://product.product/1",
+                Map.of("productRef", "P1", "variantRef", "V1", "sku", "S1", "title", "T", "attributes", Map.of()));
+        assertTrue(EnvelopeValidator.validate(badTime, NOW).stream()
+                .anyMatch(e -> "TIMESTAMP_ORDER".equals(e.code())));
+
+        var naiveTs = new ConnectorEnvelope(
+                "1.0", "catalog.variant", "odoo-sandbox", "conn-odoo-01",
+                "product:1", "1", "2026-12-12T09:00:00", "2026-12-12T09:01:00+09:00",
+                "TEST", "odoo://product.product/1",
+                Map.of("productRef", "P1", "variantRef", "V1", "sku", "S1", "title", "T", "attributes", Map.of()));
+        assertTrue(EnvelopeValidator.validate(naiveTs, NOW).stream()
+                .anyMatch(e -> "MISSING_TIMEZONE".equals(e.code())));
+
+        // Currency precision: JPY requires 0 decimals; USD requires 2 decimals
+        var badJpy = new ConnectorEnvelope(
+                "1.0", "fulfillment.order_line", "odoo-sandbox", "conn-odoo-01",
+                "line:1", "1", "2026-12-12T09:00:00+09:00", "2026-12-12T09:00:10+09:00",
+                "TEST", "odoo://sale.order.line/1",
+                Map.of("orderRef", "O1", "lineRef", "L1", "storeRef", "JP-1", "market", "JP",
+                        "sku", "S1", "variantRef", "B", "quantity", 1,
+                        "orderedAt", "2026-12-12T08:00:00+09:00", "amount", "3980.00", "currency", "JPY"));
+        assertTrue(EnvelopeValidator.validate(badJpy, NOW).stream()
+                .anyMatch(e -> "INVALID_AMOUNT".equals(e.code())));
+
+        // Unknown top-level key rejected in raw map
+        var raw = new LinkedHashMap<String, Object>();
+        raw.put("contractVersion", "1.0");
+        raw.put("merchantId", "forged");
+        raw.put("extraField", "nope");
+        var rawErrs = EnvelopeValidator.validateRawMap(raw, NOW);
+        assertTrue(rawErrs.stream().anyMatch(e -> "FORBIDDEN_TENANT_OVERRIDE".equals(e.code())));
+        assertTrue(rawErrs.stream().anyMatch(e -> "UNKNOWN_FIELD".equals(e.code())));
+    }
+
+    @Test
+    void contentDigestIsUtcAndKeyOrderNormalized() {
+        var mapA = new LinkedHashMap<String, Object>();
+        mapA.put("color", "black");
+        mapA.put("widthMm", 32);
+        var envA = new ConnectorEnvelope(
+                "1.0", "catalog.variant", "odoo-sandbox", "conn-odoo-01",
+                "product:1", "1", "2026-12-12T09:00:00+09:00", "2026-12-12T09:00:10+09:00",
+                "TEST", "odoo://product.product/1",
+                Map.of("productRef", "P1", "variantRef", "B", "sku", "S1", "title", "Tray", "attributes", mapA));
+
+        var mapB = new LinkedHashMap<String, Object>();
+        mapB.put("widthMm", 32);
+        mapB.put("color", "black");
+        var envB = new ConnectorEnvelope(
+                "1.0", "catalog.variant", "odoo-sandbox", "conn-odoo-01",
+                "product:1", "1", "2026-12-12T00:00:00Z", "2026-12-12T00:00:10Z",
+                "TEST", "odoo://product.product/1",
+                Map.of("title", "Tray", "sku", "S1", "variantRef", "B", "productRef", "P1", "attributes", mapB));
+
+        var valA = EnvelopeValidator.validateAndNormalize(envA, NOW);
+        var valB = EnvelopeValidator.validateAndNormalize(envB, NOW);
+        assertEquals(valA.contentDigest(), valB.contentDigest());
+
+        var envC = new ConnectorEnvelope(
+                "1.0", "catalog.variant", "odoo-sandbox", "conn-odoo-01",
+                "product:1", "1", "2026-12-12T00:00:00Z", "2026-12-12T00:00:10Z",
+                "TEST", "odoo://product.product/1",
+                Map.of("title", "Tray V2", "sku", "S1", "variantRef", "B", "productRef", "P1", "attributes", mapB));
+        assertNotEquals(valA.contentDigest(), EnvelopeValidator.validateAndNormalize(envC, NOW).contentDigest());
+    }
+
+    @Test
+    void odooSandboxNormalizerTranslatesRecordsAndStripsNestedSensitiveAttributes() {
+        var variant = OdooSandboxNormalizer.normalizeVariant(
+                "conn-odoo-east-01", "2026-12-12T09:00:00+09:00", "2026-12-12T09:00:05+09:00", DataClass.TEST,
+                Map.of(
+                        "id", 101,
+                        "product_tmpl_code", "CABLE-01",
+                        "variant_code", "B",
+                        "default_code", "CABLE-01-B",
+                        "name", "Under-Desk Cable Tray Model B",
+                        "attributes", Map.of(
+                                "color", "matte-black",
+                                "customerEmail", "leak@example.com",
+                                "nested", Map.of("merchantId", "forged", "material", "steel"))));
+        assertTrue(EnvelopeValidator.validate(variant, NOW).isEmpty());
+        @SuppressWarnings("unchecked")
+        var attrs = (Map<String, Object>) variant.payload().get("attributes");
+        assertFalse(attrs.containsKey("customerEmail"));
+        @SuppressWarnings("unchecked")
+        var nested = (Map<String, Object>) attrs.get("nested");
+        assertFalse(nested.containsKey("merchantId"));
+        assertEquals("steel", nested.get("material"));
+
+        var lot = OdooSandboxNormalizer.normalizeLot(
+                "conn-odoo-east-01", "2026-12-12T09:01:00+09:00", "2026-12-12T09:01:05+09:00", DataClass.TEST,
+                Map.of(
+                        "id", 4021, "name", "B2", "variant_code", "B",
+                        "x_spec_digest", "sha256:b2", "x_effective_from", "2026-12-12T00:00:00-05:00",
+                        "x_source_document_ref", "manual-b2#page-2"));
+        assertTrue(EnvelopeValidator.validate(lot, NOW).isEmpty());
+
+        // Blank lot name must be rejected (no generic fallback lot).
+        assertThrows(IllegalArgumentException.class, () -> OdooSandboxNormalizer.normalizeLot(
+                "conn-odoo-east-01", "2026-12-12T09:01:00+09:00", "2026-12-12T09:01:05+09:00", DataClass.TEST,
+                Map.of("id", 4022, "name", " ", "variant_code", "B",
+                        "x_spec_digest", "sha256:b2", "x_effective_from", "2026-12-12T00:00:00-05:00",
+                        "x_source_document_ref", "manual-b2#page-2")));
+
+        var orderLine = OdooSandboxNormalizer.normalizeOrderLine(
+                "conn-odoo-east-01", "2026-12-12T09:10:00+09:00", "2026-12-12T09:10:05+09:00", DataClass.TEST,
+                Map.of(
+                        "id", 8801, "order_name", "JP-ORD-204", "line_ref", "L1", "store_ref", "JP-MAIN",
+                        "market", "JP", "sku", "CABLE-01-B", "variant_code", "B", "product_uom_qty", 1,
+                        "date_order", "2026-12-01T10:00:00+09:00", "price_subtotal_str", "3980",
+                        "currency_code", "JPY"));
+        assertTrue(EnvelopeValidator.validate(orderLine, NOW).isEmpty());
+        assertFalse(orderLine.payload().containsKey("lotProof")); // Never inferred from orderedAt.
+
+        var refund = OdooSandboxNormalizer.normalizeReturnRefund(
+                "conn-odoo-east-01", "2026-12-12T09:20:00-05:00", "2026-12-12T09:20:10-05:00", DataClass.TEST,
+                Map.of("id", 7701, "order_name", "US-ORD-301", "event_kind", "PARTIAL_REFUND",
+                        "amount_str", "12.50", "currency_code", "USD", "settlement_ref", "SET-1", "item_count", 1));
+        assertTrue(EnvelopeValidator.validate(refund, NOW).isEmpty());
+    }
+}
