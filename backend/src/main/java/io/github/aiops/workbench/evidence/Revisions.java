@@ -27,7 +27,7 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 @Transactional
 public class Revisions {
-    public enum DataClass { DEMO, TEST, LIVE }
+    public enum DataClass { DEMO, TEST, LIVE, SANDBOX }
     public enum Anchor { PAGE, ROW, MESSAGE }
     public enum Purpose { SPEC_REVIEW, CUSTOMER_REPLY }
     public enum Reason { RECEIVED, REVIEW, CORRECTION, MISSING_PROOF, RETRACTED }

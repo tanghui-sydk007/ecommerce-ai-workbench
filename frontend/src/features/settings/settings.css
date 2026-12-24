@@ -1,0 +1,144 @@
+.access-panel {
+  margin-top: 20px;
+  display: grid;
+  gap: 16px;
+}
+
+.access-card {
+  background: #fff;
+  border: 1px solid var(--line, #e4e7ec);
+  border-radius: 12px;
+  padding: 20px;
+  display: grid;
+  gap: 14px;
+}
+
+.access-card h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.access-hint {
+  margin: 0;
+  font-size: 13px;
+  color: var(--muted, #52606d);
+}
+
+.access-tabs {
+  display: flex;
+  gap: 8px;
+}
+
+.access-tabs button {
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--line, #d0d5dd);
+  background: #f8fafc;
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.access-tabs button[aria-pressed='true'] {
+  background: #1d4ed8;
+  color: #fff;
+  border-color: #1d4ed8;
+}
+
+.access-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 10px;
+}
+
+.access-field {
+  display: grid;
+  gap: 4px;
+  font-size: 13px;
+}
+
+.access-field input,
+.access-field select {
+  padding: 7px 10px;
+  border: 1px solid var(--line, #d0d5dd);
+  border-radius: 8px;
+  font-size: 13px;
+  font-family: inherit;
+}
+
+.access-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.access-grid .access-actions {
+  grid-column: 1 / -1;
+}
+
+.access-actions button,
+.access-table button {
+  padding: 7px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--line, #d0d5dd);
+  background: #fff;
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.access-table button {
+  padding: 4px 10px;
+  font-size: 12px;
+}
+
+.access-actions button.primary {
+  margin-top: 0;
+  background: #1d4ed8;
+  color: #fff;
+  border-color: #1d4ed8;
+}
+
+.access-actions button.danger,
+.access-table button.danger {
+  color: #b42318;
+  border-color: #fda29b;
+  background: #fef3f2;
+}
+
+.access-alert {
+  padding: 10px 12px;
+  border-radius: 8px;
+  font-size: 13px;
+  background: #fef3f2;
+  color: #b42318;
+  border: 1px solid #fecdca;
+}
+
+.access-ok {
+  padding: 10px 12px;
+  border-radius: 8px;
+  font-size: 13px;
+  background: #ecfdf3;
+  color: #027a48;
+  border: 1px solid #abefc6;
+}
+
+.access-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.access-table th,
+.access-table td {
+  text-align: left;
+  padding: 8px;
+  border-bottom: 1px solid var(--line, #eaecf0);
+  word-break: break-all;
+}
+
+.access-table th {
+  color: var(--muted, #475467);
+  font-weight: 600;
+}

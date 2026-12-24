@@ -38,7 +38,7 @@
 ## 3　Git 分支与提交规范
 
 ### 3.1 分支策略（`develop` 集成 + 里程碑发布至 `main`）
-- **`main` 仅承接完整里程碑发布**：禁止直接在 `main` 提交或强推（`git push --force`）；零散功能与日常开发不直接往 `main` 合入，阶段整体达成并通过集成验证后，由 `develop -> main` 发起发布 PR 并经负责人确认后合入。
+- **`main` 仅承接完整里程碑发布**：禁止直接在 `main` 提交或强推（`git push --force`）；零散功能与日常开发不直接往 `main` 合入，阶段整体达成并通过全套集成验证与对应分级独立审查后，由 `develop -> main` 发起发布 PR，待 `Workbench CI` 全绿且无未决阻塞后由统筹锁 SHA 自动合入并回读 `main` push CI（仅在用户指定更早停止点、架构分叉或发版打标签等高风险操作时暂停确认）。
 - **`develop` 作为日常集成分支**：每个独立功能或修复从最新 `origin/develop` 切出短期分支，提 PR 合入 `develop`（同样须通过 `Workbench CI` 与对应分级独立审查）。
 - **命名格式**：`<类型>/<议题号>-<简短主题>`（无对应 Issue 编号时可省略议题号），如：
   - `feat/40-auth-rbac`
@@ -66,7 +66,7 @@ flowchart LR
     R -->|"发现可复现问题"| F["6. 去重返修补回归测试并重标新候选 SHA"]
     F --> C
     R -->|"审查与验收全过"| M["7. 锁候选 SHA Squash 合入 develop 并清理分支"]
-    M --> V["8. 里程碑全部收口后发 develop -> main 发布 PR 待确认合入"]
+    M --> V["8. 里程碑全部收口后发 develop -> main 发布 PR，CI 绿灯后锁 SHA 自动合入并核实主线 CI"]
 ```
 
 ### 4.1 审查分级门禁（取整个 PR 的最高实际影响）
@@ -90,5 +90,5 @@ flowchart LR
 ## 5　Issue、里程碑与看板节奏
 
 - **立项必走模板**：通过 [.github/ISSUE_TEMPLATE/](../.github/ISSUE_TEMPLATE/) 创建需求（`feature.yml`）、缺陷（`bug.yml`）或架构提案（`architecture.yml`），确保每个任务开工前都有明确的停止点、对照例与风险分级。
-- **里程碑按阶段收口**：当前已建里程碑为 `01 · 共用骨架`、`02 · R1A 商品与内容`、`03 · R1B 问题处理与核验`（后续阶段里程碑按蓝图立项时再建）。每个里程碑在全部关联 Issue 验收关闭后及时结项关闭，并同步更新 `README.md#now` 和 [项目总览（#2）](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/2)。
+- **里程碑按阶段收口**：已建里程碑为 `01 · 共用骨架`、`02 · R1A 商品与内容`、`03 · R1B 问题处理与核验`、`04 · 公共底座与沙箱`（后续阶段里程碑按蓝图立项时再建）。每个里程碑在全部关联 Issue 验收关闭后及时结项关闭，并同步更新 `README.md#now` 和 [项目总览（#2）](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/2)。
 - **发版与标签**：仅在完整阶段验收通过并获明确授权后再打版本标签；日常 PR 合入不自动发版或部署。

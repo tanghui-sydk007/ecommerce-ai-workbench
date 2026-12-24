@@ -148,7 +148,7 @@ public final class EnvelopeValidator {
 
         if (!isValidDataClass(env.dataClass())) {
             errors.add(new ValidationError("INVALID_DATA_CLASS", "dataClass",
-                    "dataClass must be one of [DEMO, LIVE, TEST]"));
+                    "dataClass must be one of [DEMO, LIVE, SANDBOX, TEST]"));
         }
 
         Instant observed = parseIsoTs(env.observedAt(), "observedAt", errors);
@@ -508,7 +508,7 @@ public final class EnvelopeValidator {
 
     private static boolean isValidDataClass(String value) {
         if (value == null) return false;
-        return "DEMO".equals(value) || "TEST".equals(value) || "LIVE".equals(value);
+        return "DEMO".equals(value) || "TEST".equals(value) || "LIVE".equals(value) || "SANDBOX".equals(value);
     }
 
     private static String asStringOrNull(Object value) {

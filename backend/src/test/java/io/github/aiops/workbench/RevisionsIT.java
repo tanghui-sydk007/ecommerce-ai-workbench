@@ -282,4 +282,16 @@ class RevisionsIT {
         };
     }
 
+    @Test
+    void registersAndReadsSandboxDataClass() {
+        var target = new ObjectKey(merchant, store, Workspace.PRODUCT, UUID.randomUUID());
+        grants(alice, target, Field.SUMMARY, Action.READ, Action.EDIT);
+        grants(alice, target, Field.ORIGINAL, Action.READ, Action.EDIT);
+        login(alice);
+        var sandboxSource = new Source(target, UUID.randomUUID(), 1, DataClass.SANDBOX);
+        assertEquals(1, revisions.register(sandboxSource, change(0, Reason.RECEIVED)));
+        var history = revisions.history(target);
+        assertEquals(1, history.size());
+        assertEquals(DataClass.SANDBOX, history.getFirst().source().dataClass());
+    }
 }
