@@ -69,16 +69,27 @@
 .access-actions {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
 }
 
-.access-actions button {
+.access-grid .access-actions {
+  grid-column: 1 / -1;
+}
+
+.access-actions button,
+.access-table button {
   padding: 7px 14px;
   border-radius: 8px;
   border: 1px solid var(--line, #d0d5dd);
   background: #fff;
   cursor: pointer;
   font-size: 13px;
+}
+
+.access-table button {
+  padding: 4px 10px;
+  font-size: 12px;
 }
 
 .access-actions button.primary {
@@ -88,7 +99,8 @@
   border-color: #1d4ed8;
 }
 
-.access-actions button.danger {
+.access-actions button.danger,
+.access-table button.danger {
   color: #b42318;
   border-color: #fda29b;
   background: #fef3f2;

@@ -1,5 +1,6 @@
 import { createApp, nextTick } from 'vue'
 import { afterEach, expect, it, vi } from 'vitest'
+import { ApiError, loginOidc } from './accessApi'
 import AccessSettingsPanel from './AccessSettingsPanel.vue'
 
 let app: ReturnType<typeof createApp>
@@ -79,6 +80,7 @@ it('支持 6 类动作授权、即时撤权、切换店铺清空旧列表、403/
     expect(init?.credentials).toBe('omit')
     expect(init?.cache).toBe('no-store')
     expect(init?.redirect).toBe('error')
+    expect(init?.mode).toBe('same-origin')
 
     if (url === '/api/v1/auth/login' && method === 'POST') {
       return Response.json({
@@ -184,6 +186,12 @@ it('支持 6 类动作授权、即时撤权、切换店铺清空旧列表、403/
   expect(document.querySelector('table[aria-label="当前字段授权列表"]')?.textContent).toContain('EXPORT')
   expect(document.body.textContent).toContain(STORE_A)
 
+  // Changing targetSubjectId only clears grants while preserving store-level audit log.
+  await fill('targetSubjectId', ADMIN)
+  expect(document.querySelector('table[aria-label="当前字段授权列表"]')).toBeNull()
+  expect(document.querySelector('table[aria-label="授权变更审计日志"]')).not.toBeNull()
+  await fill('targetSubjectId', MEMBER)
+
   // Changing storeId immediately clears stale grants & audits so previous store cannot be mis-revoked.
   await fill('storeId', STORE_B)
   expect(document.querySelector('table[aria-label="当前字段授权列表"]')).toBeNull()
@@ -195,23 +203,30 @@ it('支持 6 类动作授权、即时撤权、切换店铺清空旧列表、403/
   expect(document.querySelector('[role="alert"]')?.textContent).toContain('403')
   expect(document.querySelector('table[aria-label="当前字段授权列表"]')).toBeNull()
 
-  // Switch back to Store A, reload, and immediately revoke EXPORT grant.
+  // Switch back to Store A, reload, verify overlong revoke reason blocked, then revoke with default reason.
   failQueryWith = null
   await fill('storeId', STORE_A)
   await clickText('查询授权与审计')
   expect(document.querySelector('table[aria-label="当前字段授权列表"]')?.textContent).toContain(OBJ)
 
+  await fill('reason', '撤'.repeat(301))
+  await clickText('立即撤权')
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('300')
+
+  await fill('reason', '')
   await clickText('立即撤权')
   expect(document.querySelector('table[aria-label="当前字段授权列表"]')).toBeNull()
-  expect(document.querySelector('table[aria-label="授权变更审计日志"]')?.textContent).toContain('REVOKE')
+  expect(document.querySelector('table[aria-label="授权变更审计日志"]')?.textContent).toContain('管理设置即时撤权')
 
-  // Explicit logout calls /api/v1/auth/logout and clears session & tables.
+  // Explicit logout calls /api/v1/auth/logout and clears session, login identity, and admin form inputs.
   await clickText('退出当前会话')
   expect(document.body.textContent).toContain('已退出当前正式会话')
   expect(document.body.textContent).not.toContain('Store Admin（LOCAL）')
+  expect(document.querySelector<HTMLInputElement>('input[name="merchantId"]')?.value).toBe('')
+  expect(document.querySelector<HTMLInputElement>('input[name="username"]')?.value).toBe('')
 })
 
-it('支持 OIDC 登录、切换认证页签清空凭据、401 自动清空会话与吊销全部会话', async () => {
+it('支持 OIDC 登录、切换认证页签清空凭据、401 自动清空表单与会话、吊销全部会话', async () => {
   let expireWith401 = false
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input)
@@ -240,6 +255,7 @@ it('支持 OIDC 登录、切换认证页签清空凭据、401 自动清空会话
   mountPanel()
   await fill('password', 'typed-before-switch')
   await clickText('OIDC 令牌')
+  expect(document.querySelector<HTMLInputElement>('input[name="idToken"]')?.getAttribute('autocomplete')).toBe('off')
   await clickText('本地受控账号')
   expect(document.querySelector<HTMLInputElement>('input[name="password"]')?.value).toBe('')
 
@@ -248,20 +264,134 @@ it('支持 OIDC 登录、切换认证页签清空凭据、401 自动清空会话
   await clickText('OIDC 登录')
   expect(document.body.textContent).toContain('OIDC Operator（OIDC）')
 
-  // 401 during authenticated request clears in-memory session immediately.
+  // 401 during authenticated request clears in-memory session AND admin form fields (no cross-session leakage).
   expireWith401 = true
   await fill('storeId', STORE_A)
   await fill('targetSubjectId', MEMBER)
+  await fill('reason', 'Admin A sensitive note')
   await clickText('查询授权与审计')
   expect(document.querySelector('[role="alert"]')?.textContent).toContain('会话已失效')
   expect(document.body.textContent).not.toContain('OIDC Operator（OIDC）')
 
-  // Sign back in and test revoke-all.
+  // Sign back in as next operator: previous admin form inputs must be blank.
   expireWith401 = false
   await clickText('OIDC 令牌')
   await fill('idToken', 'header.payload.sig')
   await clickText('OIDC 登录')
+  expect(document.querySelector<HTMLInputElement>('input[name="storeId"]')?.value).toBe('')
+  expect(document.querySelector<HTMLInputElement>('input[name="targetSubjectId"]')?.value).toBe('')
+  expect(document.querySelector<HTMLInputElement>('input[name="reason"]')?.value).toBe('')
+
   await clickText('吊销全部会话')
   expect(document.body.textContent).toContain('tokenVersion=2')
   expect(document.body.textContent).not.toContain('OIDC Operator')
+})
+
+it('防重入双提交、网络异常降级、部分失败提示与非 JSON 响应容错', async () => {
+  let grantPosts = 0
+  let resolveGrant!: (res: Response) => void
+  let mode: 'pending-grant' | 'refresh-500' | 'net-error' | 'html-200' = 'pending-grant'
+
+  const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    const method = init?.method ?? 'GET'
+    if (url === '/api/v1/auth/oidc') {
+      if (mode === 'html-200') {
+        return Promise.resolve(new Response('<html>not json</html>', { status: 200 }))
+      }
+      if (mode === 'net-error') {
+        return Promise.reject(new TypeError('Failed to fetch'))
+      }
+      return Promise.resolve(Response.json({
+        sessionId: '88888888-8888-8888-8888-888888888888',
+        accessToken: 'wb_guard_token',
+        merchantId: MERCHANT,
+        subjectId: ADMIN,
+        displayName: 'Guard Admin',
+        authMethod: 'OIDC',
+        expiresAt: '2026-12-25T00:00:00Z',
+      }))
+    }
+    if (url === '/api/v1/admin/access/grants' && method === 'POST') {
+      grantPosts += 1
+      if (mode === 'pending-grant') {
+        return new Promise<Response>(resolve => { resolveGrant = resolve })
+      }
+      return Promise.resolve(Response.json({ changed: true }))
+    }
+    if (url.startsWith('/api/v1/admin/access/grants?') || url.startsWith('/api/v1/admin/access/audit?')) {
+      if (mode === 'refresh-500') {
+        return Promise.resolve(new Response('boom', { status: 500 }))
+      }
+      return Promise.resolve(Response.json([]))
+    }
+    if (url === '/api/v1/auth/revoke-all') {
+      return Promise.reject(new TypeError('network down'))
+    }
+    if (url === '/api/v1/auth/logout') {
+      return Promise.reject(new TypeError('network down'))
+    }
+    return Promise.resolve(new Response(null, { status: 404 }))
+  })
+  vi.stubGlobal('fetch', fetchMock)
+
+  mountPanel()
+
+  // Non-JSON 200 response surfaces structured ApiError message.
+  mode = 'html-200'
+  await clickText('OIDC 令牌')
+  await fill('idToken', 'tok')
+  await clickText('OIDC 登录')
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('非有效 JSON')
+
+  // Network error on login surfaces connection error.
+  mode = 'net-error'
+  await fill('idToken', 'tok')
+  await clickText('OIDC 登录')
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('无法连接后端服务')
+
+  // Normal login, then fire two synchronous clicks on 授予字段权限 before Vue flushes :disabled.
+  mode = 'pending-grant'
+  await fill('idToken', 'tok')
+  await clickText('OIDC 登录')
+  await fill('storeId', STORE_A)
+  await fill('targetSubjectId', MEMBER)
+  await fill('objectId', OBJ)
+  await fill('reason', '并发测试')
+
+  const grantBtn = [...document.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('授予字段权限'))!
+  grantBtn.click()
+  grantBtn.click()
+  expect(grantPosts).toBe(1)
+
+  // Complete the in-flight grant while refresh fails with 500 -> partial-failure error.
+  mode = 'refresh-500'
+  resolveGrant(Response.json({ changed: true }))
+  await nextTick()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  await nextTick()
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('授权变更已提交，但刷新列表失败')
+
+  // Network failure on revoke-all keeps session for retry; network failure on logout clears local session fail-closed.
+  await clickText('吊销全部会话')
+  expect(document.body.textContent).toContain('Guard Admin（OIDC）')
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('无法连接后端服务')
+
+  await clickText('退出当前会话')
+  expect(document.body.textContent).not.toContain('Guard Admin（OIDC）')
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('无法连接后端服务')
+})
+
+it('请求超时后中止并抛出结构化超时 ApiError，不永久锁死面板', async () => {
+  const fetchMock = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+    init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), { once: true })
+  }))
+  vi.stubGlobal('fetch', fetchMock)
+
+  await expect(loginOidc('tok', { timeoutMs: 15 })).rejects.toMatchObject({
+    status: 0,
+    aborted: false,
+    message: expect.stringContaining('超时'),
+  })
+  expect(new ApiError(0, 'x')).toBeInstanceOf(Error)
 })

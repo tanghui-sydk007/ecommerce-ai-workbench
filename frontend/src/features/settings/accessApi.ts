@@ -53,12 +53,21 @@ export function isUuid(value: string): boolean {
   return UUID_RE.test(value.trim())
 }
 
+const DEFAULT_TIMEOUT_MS = 15_000
+
 export class ApiError extends Error {
   readonly status: number
-  constructor(status: number, message: string) {
+  readonly aborted: boolean
+  constructor(status: number, message: string, aborted = false) {
     super(message)
     this.status = status
+    this.aborted = aborted
   }
+}
+
+export interface RequestOptions {
+  signal?: AbortSignal
+  timeoutMs?: number
 }
 
 function errorMessage(status: number): string {
@@ -68,57 +77,108 @@ function errorMessage(status: number): string {
   return `请求失败（HTTP ${status}）。`
 }
 
-async function requestJson<T>(url: string, init: RequestInit, token?: string): Promise<T> {
+async function requestJson<T>(
+  url: string,
+  init: RequestInit,
+  token?: string,
+  options?: RequestOptions,
+): Promise<T> {
   const headers: Record<string, string> = { Accept: 'application/json' }
   if (init.body !== undefined) headers['Content-Type'] = 'application/json'
   if (token) headers.Authorization = `Bearer ${token}`
+
+  const controller = new AbortController()
+  let timedOut = false
+  const externalSignal = options?.signal
+  const onExternalAbort = () => controller.abort()
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      throw new ApiError(0, '请求已取消。', true)
+    }
+    externalSignal.addEventListener('abort', onExternalAbort, { once: true })
+  }
+  const timeoutMs = options?.timeoutMs ?? DEFAULT_TIMEOUT_MS
+  const timer = setTimeout(() => {
+    timedOut = true
+    controller.abort()
+  }, timeoutMs)
+
   let response: Response
   try {
     response = await fetch(url, {
       ...init,
       headers,
+      signal: controller.signal,
       credentials: 'omit',
       cache: 'no-store',
       redirect: 'error',
       mode: 'same-origin',
     })
   } catch {
+    if (externalSignal?.aborted) {
+      throw new ApiError(0, '请求已取消。', true)
+    }
+    if (timedOut) {
+      throw new ApiError(0, '请求超时，请检查后端服务状态。')
+    }
     throw new ApiError(0, '无法连接后端服务，请检查服务是否启动。')
+  } finally {
+    clearTimeout(timer)
+    externalSignal?.removeEventListener('abort', onExternalAbort)
   }
+
   if (!response.ok) {
     throw new ApiError(response.status, errorMessage(response.status))
   }
-  return await response.json() as T
+  try {
+    return await response.json() as T
+  } catch {
+    throw new ApiError(response.status, '后端响应格式异常（非有效 JSON）。')
+  }
 }
 
-export function loginLocal(merchantId: string, username: string, password: string): Promise<FormalSession> {
+export function loginLocal(
+  merchantId: string,
+  username: string,
+  password: string,
+  options?: RequestOptions,
+): Promise<FormalSession> {
   return requestJson<FormalSession>('/api/v1/auth/login', {
     method: 'POST',
     body: JSON.stringify({ merchantId: merchantId.trim(), username: username.trim(), password }),
-  })
+  }, undefined, options)
 }
 
-export function loginOidc(idToken: string): Promise<FormalSession> {
+export function loginOidc(idToken: string, options?: RequestOptions): Promise<FormalSession> {
   return requestJson<FormalSession>('/api/v1/auth/oidc', {
     method: 'POST',
     body: JSON.stringify({ idToken: idToken.trim() }),
-  })
+  }, undefined, options)
 }
 
-export function logoutSession(token: string): Promise<{ revoked: boolean }> {
-  return requestJson<{ revoked: boolean }>('/api/v1/auth/logout', { method: 'POST' }, token)
+export function logoutSession(token: string, options?: RequestOptions): Promise<{ revoked: boolean }> {
+  return requestJson<{ revoked: boolean }>('/api/v1/auth/logout', { method: 'POST' }, token, options)
 }
 
-export function revokeAllSessions(token: string): Promise<{ tokenVersion: number }> {
-  return requestJson<{ tokenVersion: number }>('/api/v1/auth/revoke-all', { method: 'POST' }, token)
+export function revokeAllSessions(token: string, options?: RequestOptions): Promise<{ tokenVersion: number }> {
+  return requestJson<{ tokenVersion: number }>('/api/v1/auth/revoke-all', { method: 'POST' }, token, options)
 }
 
-export function listGrants(token: string, storeId: string, targetSubjectId: string): Promise<GrantEntry[]> {
+export function listGrants(
+  token: string,
+  storeId: string,
+  targetSubjectId: string,
+  options?: RequestOptions,
+): Promise<GrantEntry[]> {
   const q = new URLSearchParams({ storeId: storeId.trim(), targetSubjectId: targetSubjectId.trim() })
-  return requestJson<GrantEntry[]>(`/api/v1/admin/access/grants?${q.toString()}`, { method: 'GET' }, token)
+  return requestJson<GrantEntry[]>(`/api/v1/admin/access/grants?${q.toString()}`, { method: 'GET' }, token, options)
 }
 
-export function grantAccess(token: string, mutation: GrantMutation): Promise<{ changed: boolean }> {
+export function grantAccess(
+  token: string,
+  mutation: GrantMutation,
+  options?: RequestOptions,
+): Promise<{ changed: boolean }> {
   return requestJson<{ changed: boolean }>('/api/v1/admin/access/grants', {
     method: 'POST',
     body: JSON.stringify({
@@ -128,10 +188,14 @@ export function grantAccess(token: string, mutation: GrantMutation): Promise<{ c
       objectId: mutation.objectId.trim(),
       reason: mutation.reason.trim(),
     }),
-  }, token)
+  }, token, options)
 }
 
-export function revokeAccess(token: string, mutation: GrantMutation): Promise<{ changed: boolean }> {
+export function revokeAccess(
+  token: string,
+  mutation: GrantMutation,
+  options?: RequestOptions,
+): Promise<{ changed: boolean }> {
   return requestJson<{ changed: boolean }>('/api/v1/admin/access/grants', {
     method: 'DELETE',
     body: JSON.stringify({
@@ -141,10 +205,15 @@ export function revokeAccess(token: string, mutation: GrantMutation): Promise<{ 
       objectId: mutation.objectId.trim(),
       reason: mutation.reason.trim(),
     }),
-  }, token)
+  }, token, options)
 }
 
-export function listAudit(token: string, storeId: string, limit = 30): Promise<AuditEntry[]> {
+export function listAudit(
+  token: string,
+  storeId: string,
+  limit = 30,
+  options?: RequestOptions,
+): Promise<AuditEntry[]> {
   const q = new URLSearchParams({ storeId: storeId.trim(), limit: String(limit) })
-  return requestJson<AuditEntry[]>(`/api/v1/admin/access/audit?${q.toString()}`, { method: 'GET' }, token)
+  return requestJson<AuditEntry[]>(`/api/v1/admin/access/audit?${q.toString()}`, { method: 'GET' }, token, options)
 }

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { onUnmounted, ref, watch } from 'vue'
 import {
   ApiError,
   grantAccess,
@@ -46,6 +46,30 @@ const queriedScope = ref<{ storeId: string, targetSubjectId: string } | null>(nu
 const grants = ref<GrantEntry[]>([])
 const audits = ref<AuditEntry[]>([])
 
+let activeController: AbortController | null = null
+let sessionSeq = 0
+let querySeq = 0
+
+function abortActiveRequest() {
+  if (activeController) {
+    activeController.abort()
+    activeController = null
+  }
+}
+
+function startController(): AbortController {
+  abortActiveRequest()
+  const controller = new AbortController()
+  activeController = controller
+  return controller
+}
+
+function finishController(controller: AbortController) {
+  if (activeController === controller) {
+    activeController = null
+  }
+}
+
 function clearStatus() {
   error.value = ''
   feedback.value = ''
@@ -62,32 +86,60 @@ function clearSecrets() {
   oidcToken.value = ''
 }
 
-function clearSessionState() {
+function resetAdminForm() {
+  storeId.value = ''
+  targetSubjectId.value = ''
+  workspace.value = 'PRODUCT'
+  objectId.value = ''
+  field.value = 'SUMMARY'
+  action.value = 'READ'
+  reason.value = ''
+}
+
+function clearSessionState(clearLoginIdentity = false) {
+  sessionSeq += 1
+  querySeq += 1
+  abortActiveRequest()
   session.value = null
   clearQueryResults()
   clearSecrets()
+  resetAdminForm()
+  if (clearLoginIdentity) {
+    merchantId.value = ''
+    username.value = ''
+  }
 }
 
 function switchMode(next: 'LOCAL' | 'OIDC') {
+  if (busy.value) return
   mode.value = next
   clearSecrets()
   clearStatus()
 }
 
 watch(storeId, () => {
+  querySeq += 1
   clearQueryResults()
 })
 
 watch(targetSubjectId, () => {
+  querySeq += 1
   grants.value = []
   queriedScope.value = null
 })
 
+onUnmounted(() => {
+  sessionSeq += 1
+  querySeq += 1
+  abortActiveRequest()
+})
+
 function reportError(err: unknown) {
   if (err instanceof ApiError) {
+    if (err.aborted) return
     error.value = err.message
     if (err.status === 401) {
-      clearSessionState()
+      clearSessionState(false)
     } else if (err.status === 403) {
       clearQueryResults()
     }
@@ -97,6 +149,7 @@ function reportError(err: unknown) {
 }
 
 async function handleSignIn() {
+  if (busy.value) return
   clearStatus()
   if (mode.value === 'LOCAL') {
     if (!isUuid(merchantId.value)) {
@@ -113,58 +166,88 @@ async function handleSignIn() {
   }
 
   busy.value = true
+  clearQueryResults()
+  const controller = startController()
+  const mySessionSeq = ++sessionSeq
   try {
-    session.value = mode.value === 'LOCAL'
-      ? await loginLocal(merchantId.value, username.value, password.value)
-      : await loginOidc(oidcToken.value)
-    feedback.value = `已建立正式会话（${session.value.authMethod}）：${session.value.displayName}`
+    const nextSession = mode.value === 'LOCAL'
+      ? await loginLocal(merchantId.value, username.value, password.value, { signal: controller.signal })
+      : await loginOidc(oidcToken.value, { signal: controller.signal })
+    if (mySessionSeq !== sessionSeq) return
+    session.value = nextSession
+    feedback.value = `已建立正式会话（${nextSession.authMethod}）：${nextSession.displayName}`
   } catch (err) {
-    reportError(err)
+    if (mySessionSeq === sessionSeq) {
+      reportError(err)
+    }
   } finally {
+    finishController(controller)
     clearSecrets()
     busy.value = false
   }
 }
 
 async function handleSignOut(all: boolean) {
-  if (!session.value) return
+  if (busy.value || !session.value) return
   clearStatus()
   busy.value = true
+  const controller = startController()
   const token = session.value.accessToken
+  const mySessionSeq = sessionSeq
   try {
     if (all) {
-      const res = await revokeAllSessions(token)
-      clearSessionState()
+      const res = await revokeAllSessions(token, { signal: controller.signal })
+      if (mySessionSeq !== sessionSeq) return
+      clearSessionState(true)
       feedback.value = `已吊销当前账号全部会话（tokenVersion=${res.tokenVersion}）。`
     } else {
-      await logoutSession(token)
-      clearSessionState()
+      await logoutSession(token, { signal: controller.signal })
+      if (mySessionSeq !== sessionSeq) return
+      clearSessionState(true)
       feedback.value = '已退出当前正式会话。'
     }
   } catch (err) {
-    // Always clear local in-memory session fail-closed on sign-out or 403, while reporting server failure.
-    if (!all || (err instanceof ApiError && (err.status === 401 || err.status === 403))) {
-      clearSessionState()
+    if (mySessionSeq === sessionSeq) {
+      // Always clear local in-memory session fail-closed on sign-out or 401/403, while reporting server failure.
+      if (!all || (err instanceof ApiError && (err.status === 401 || err.status === 403))) {
+        clearSessionState(!all)
+      }
+      reportError(err)
     }
-    reportError(err)
   } finally {
+    finishController(controller)
     busy.value = false
   }
 }
 
-async function loadScopeLists(token: string, targetStore: string, targetUser: string) {
+async function loadScopeLists(
+  token: string,
+  targetStore: string,
+  targetUser: string,
+  signal: AbortSignal,
+) {
+  const mySessionSeq = sessionSeq
+  const myQuerySeq = ++querySeq
   const [grantRows, auditRows] = await Promise.all([
-    listGrants(token, targetStore, targetUser),
-    listAudit(token, targetStore),
+    listGrants(token, targetStore, targetUser, { signal }),
+    listAudit(token, targetStore, 30, { signal }),
   ])
+  const stillActive = mySessionSeq === sessionSeq
+    && myQuerySeq === querySeq
+    && session.value?.accessToken === token
+    && storeId.value.trim() === targetStore
+    && targetSubjectId.value.trim() === targetUser
+  if (!stillActive) {
+    return { committed: false, grantRows, auditRows }
+  }
   grants.value = grantRows
   audits.value = auditRows
   queriedScope.value = { storeId: targetStore, targetSubjectId: targetUser }
-  return { grantRows, auditRows }
+  return { committed: true, grantRows, auditRows }
 }
 
 async function refreshStoreAccess() {
-  if (!session.value) return
+  if (busy.value || !session.value) return
   clearStatus()
   const targetStore = storeId.value.trim()
   const targetUser = targetSubjectId.value.trim()
@@ -174,19 +257,31 @@ async function refreshStoreAccess() {
     return
   }
   busy.value = true
+  const controller = startController()
+  const mySessionSeq = sessionSeq
   try {
-    const { grantRows, auditRows } = await loadScopeLists(session.value.accessToken, targetStore, targetUser)
-    feedback.value = `已同步 ${grantRows.length} 条字段授权与 ${auditRows.length} 条审计记录。`
+    const { committed, grantRows, auditRows } = await loadScopeLists(
+      session.value.accessToken,
+      targetStore,
+      targetUser,
+      controller.signal,
+    )
+    if (committed) {
+      feedback.value = `已同步 ${grantRows.length} 条字段授权与 ${auditRows.length} 条审计记录。`
+    }
   } catch (err) {
-    clearQueryResults()
-    reportError(err)
+    if (mySessionSeq === sessionSeq) {
+      clearQueryResults()
+      reportError(err)
+    }
   } finally {
+    finishController(controller)
     busy.value = false
   }
 }
 
 async function handleGrant() {
-  if (!session.value) return
+  if (busy.value || !session.value) return
   clearStatus()
   const targetStore = storeId.value.trim()
   const targetUser = targetSubjectId.value.trim()
@@ -201,7 +296,9 @@ async function handleGrant() {
     return
   }
   busy.value = true
+  const controller = startController()
   const token = session.value.accessToken
+  const mySessionSeq = sessionSeq
   let changed = false
   try {
     const res = await grantAccess(token, {
@@ -212,27 +309,37 @@ async function handleGrant() {
       field: field.value,
       action: action.value,
       reason: grantReason,
-    })
+    }, { signal: controller.signal })
     changed = res.changed
   } catch (err) {
-    reportError(err)
+    if (mySessionSeq === sessionSeq) {
+      reportError(err)
+    }
+    finishController(controller)
     busy.value = false
     return
   }
   try {
-    await loadScopeLists(token, targetStore, targetUser)
-    feedback.value = changed ? '字段授权已生效并写入审计日志。' : '该授权已存在，无需重复写入。'
+    const { committed } = await loadScopeLists(token, targetStore, targetUser, controller.signal)
+    if (committed) {
+      feedback.value = changed ? '字段授权已生效并写入审计日志。' : '该授权已存在，无需重复写入。'
+    }
   } catch (err) {
-    clearQueryResults()
-    reportError(err)
-    error.value = `授权变更已提交，但刷新列表失败：${error.value}`
+    if (mySessionSeq === sessionSeq) {
+      clearQueryResults()
+      reportError(err)
+      if (error.value) {
+        error.value = `授权变更已提交，但刷新列表失败：${error.value}`
+      }
+    }
   } finally {
+    finishController(controller)
     busy.value = false
   }
 }
 
 async function handleRevoke(entry: GrantEntry) {
-  if (!session.value) return
+  if (busy.value || !session.value) return
   clearStatus()
   const revokeReason = reason.value.trim() || '管理设置即时撤权'
   if (revokeReason.length > MAX_REASON_LENGTH) {
@@ -240,7 +347,9 @@ async function handleRevoke(entry: GrantEntry) {
     return
   }
   busy.value = true
+  const controller = startController()
   const token = session.value.accessToken
+  const mySessionSeq = sessionSeq
   try {
     await revokeAccess(token, {
       storeId: entry.storeId,
@@ -250,20 +359,30 @@ async function handleRevoke(entry: GrantEntry) {
       field: entry.field,
       action: entry.action,
       reason: revokeReason,
-    })
+    }, { signal: controller.signal })
   } catch (err) {
-    reportError(err)
+    if (mySessionSeq === sessionSeq) {
+      reportError(err)
+    }
+    finishController(controller)
     busy.value = false
     return
   }
   try {
-    await loadScopeLists(token, entry.storeId, entry.subjectId)
-    feedback.value = '已即时撤权，目标成员下次读取/导出/重放将立即被拒。'
+    const { committed } = await loadScopeLists(token, entry.storeId, entry.subjectId, controller.signal)
+    if (committed) {
+      feedback.value = '已即时撤权，目标成员下次读取/导出/重放将立即被拒。'
+    }
   } catch (err) {
-    clearQueryResults()
-    reportError(err)
-    error.value = `撤权已提交，但刷新列表失败：${error.value}`
+    if (mySessionSeq === sessionSeq) {
+      clearQueryResults()
+      reportError(err)
+      if (error.value) {
+        error.value = `撤权已提交，但刷新列表失败：${error.value}`
+      }
+    }
   } finally {
+    finishController(controller)
     busy.value = false
   }
 }
@@ -307,7 +426,7 @@ async function handleRevoke(entry: GrantEntry) {
         <form v-else class="access-grid" @submit.prevent="handleSignIn">
           <label class="access-field">
             <span>OIDC ID Token</span>
-            <input v-model="oidcToken" type="password" name="idToken" :disabled="busy" placeholder="粘贴已签发的 OIDC JWT" />
+            <input v-model="oidcToken" type="password" name="idToken" autocomplete="off" :disabled="busy" placeholder="粘贴已签发的 OIDC JWT" />
           </label>
           <div class="access-actions">
             <button type="submit" class="primary" :disabled="busy">{{ busy ? '验证中...' : 'OIDC 登录' }}</button>
