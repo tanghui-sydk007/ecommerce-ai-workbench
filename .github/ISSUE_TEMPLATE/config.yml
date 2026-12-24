@@ -1,6 +1,6 @@
 blank_issues_enabled: false
 contact_links:
-  - name: 项目总览与阶段路线图（Issue #2）
+  - name: "项目总览与阶段路线图（Issue #2）"
     url: https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/2
     about: 立项前先核对当前进度、前置依赖与已有分工，避免重复建单。
   - name: 顶层蓝图与公共底座规约
