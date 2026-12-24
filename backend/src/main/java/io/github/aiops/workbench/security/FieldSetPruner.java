@@ -40,14 +40,14 @@ public final class FieldSetPruner {
             "phonenumber", "customerphone", "buyerphone", "mobilenumber", "mobilephone",
             "customermobile", "buyermobile", "addressline", "streetaddress",
             "shippingaddress", "billingaddress", "customeraddress", "buyeraddress",
-            "postalcode", "customername", "buyername", "recipientname", "fullname",
+            "postalcode", "customername", "buyername", "recipientname",
             "creditcard", "cardnumber");
     private static final List<List<String>> SENSITIVE_PAIRS = List.of(
             List.of("api", "key"), List.of("access", "key"), List.of("private", "key"),
             List.of("session", "id"), List.of("auth", "header"),
             List.of("credit", "card"), List.of("card", "number"), List.of("zip", "code"),
             List.of("postal", "code"), List.of("customer", "name"), List.of("buyer", "name"),
-            List.of("recipient", "name"));
+            List.of("recipient", "name"), List.of("user", "name"));
 
     private FieldSetPruner() {}
 
@@ -90,8 +90,7 @@ public final class FieldSetPruner {
         for (String tok : tokenSet) {
             if (SENSITIVE_TOKENS.contains(tok)) return true;
         }
-        if (canonical.equals("full_name") || canonical.startsWith("full_name_") || canonical.endsWith("_full_name")
-                || canonical.contains("_full_name_")) {
+        if (canonical.equals("full_name") || compact.equals("fullname")) {
             return true;
         }
         for (String sub : SENSITIVE_SUBSTRINGS) {
