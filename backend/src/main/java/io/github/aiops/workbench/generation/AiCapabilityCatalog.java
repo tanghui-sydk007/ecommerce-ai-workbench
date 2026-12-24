@@ -60,7 +60,8 @@ public class AiCapabilityCatalog {
         if (scopeTarget == null || code == null || !code.matches(CODE_REGEX)
                 || version == null || !version.matches(VERSION_REGEX)
                 || purpose == null || allowedFields == null || allowedFields.isEmpty()
-                || allowedFields.contains(null) || tier == null || providerMode == null
+                || allowedFields.stream().anyMatch(java.util.Objects::isNull)
+                || tier == null || providerMode == null
                 || maxUnits < 1 || maxUnits > 100) {
             throw new IllegalArgumentException("Invalid capability definition");
         }
