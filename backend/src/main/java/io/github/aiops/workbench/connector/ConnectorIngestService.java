@@ -105,7 +105,7 @@ public class ConnectorIngestService {
             throw new IllegalArgumentException("Target, connectionId, and status are required");
         }
         requireManageAccess(scopeTarget);
-        var current = loadConnectionForUpdate(scopeTarget.merchantId(), scopeTarget.storeId(), connectionId);
+        var current = loadConnection(scopeTarget.merchantId(), scopeTarget.storeId(), connectionId);
         if (current.status() == ConnectionStatus.REVOKED) {
             throw new Conflict("Revoked connection cannot be modified");
         }
@@ -361,7 +361,7 @@ public class ConnectorIngestService {
             throw new IllegalArgumentException("Valid target, actionKey, digest, and receiptRef are required");
         }
         access.require(scopeTarget, Field.SUMMARY, Action.EDIT);
-        var current = loadActionForUpdate(scopeTarget.merchantId(), scopeTarget.storeId(), actionKey);
+        var current = loadAction(scopeTarget.merchantId(), scopeTarget.storeId(), actionKey);
         verifyActionOwnershipAndDigest(scopeTarget, current, expectedRequestDigest);
         if (current.status() != ActionStatus.RESERVED) {
             throw new Conflict("Only RESERVED action can be settled directly; current status=" + current.status());
@@ -378,7 +378,7 @@ public class ConnectorIngestService {
             throw new IllegalArgumentException("Target, actionKey, and bounded detail are required");
         }
         access.require(scopeTarget, Field.SUMMARY, Action.EDIT);
-        var current = loadActionForUpdate(scopeTarget.merchantId(), scopeTarget.storeId(), actionKey);
+        var current = loadAction(scopeTarget.merchantId(), scopeTarget.storeId(), actionKey);
         if (current.workspace() != scopeTarget.workspace() || !current.objectId().equals(scopeTarget.objectId())) {
             throw new AccessDeniedException("Action ownership mismatch");
         }
@@ -408,7 +408,7 @@ public class ConnectorIngestService {
             }
         }
         access.require(scopeTarget, Field.SUMMARY, Action.EDIT);
-        var current = loadActionForUpdate(scopeTarget.merchantId(), scopeTarget.storeId(), actionKey);
+        var current = loadAction(scopeTarget.merchantId(), scopeTarget.storeId(), actionKey);
         verifyActionOwnershipAndDigest(scopeTarget, current, expectedRequestDigest);
         if (current.status() != ActionStatus.UNKNOWN) {
             throw new Conflict("Only UNKNOWN action can be reconciled; current status=" + current.status());
@@ -447,33 +447,12 @@ public class ConnectorIngestService {
                 .orElseThrow(() -> new AccessDeniedException("Connector connection unavailable"));
     }
 
-    private Connection loadConnectionForUpdate(UUID merchantId, UUID storeId, String connectionId) {
-        return jdbc.sql("""
-                select store_id, connection_id, source_system, adapter_kind, status, created_by, created_at, updated_at
-                from connector_connection
-                where merchant_id = ? and store_id = ? and connection_id = ?
-                for update
-                """).params(merchantId, storeId, connectionId).query((rs, n) -> mapConnection(rs)).optional()
-                .orElseThrow(() -> new AccessDeniedException("Connector connection unavailable"));
-    }
-
     private ActionRecord loadAction(UUID merchantId, UUID storeId, String actionKey) {
         return jdbc.sql("""
                 select store_id, workspace, object_id, action_key, action_kind, request_digest,
                        status, actor_id, receipt_ref, error_detail, created_at, updated_at
                 from connector_action_key
                 where merchant_id = ? and store_id = ? and action_key = ?
-                """).params(merchantId, storeId, actionKey).query((rs, n) -> mapAction(rs)).optional()
-                .orElseThrow(() -> new AccessDeniedException("Action record unavailable"));
-    }
-
-    private ActionRecord loadActionForUpdate(UUID merchantId, UUID storeId, String actionKey) {
-        return jdbc.sql("""
-                select store_id, workspace, object_id, action_key, action_kind, request_digest,
-                       status, actor_id, receipt_ref, error_detail, created_at, updated_at
-                from connector_action_key
-                where merchant_id = ? and store_id = ? and action_key = ?
-                for update
                 """).params(merchantId, storeId, actionKey).query((rs, n) -> mapAction(rs)).optional()
                 .orElseThrow(() -> new AccessDeniedException("Action record unavailable"));
     }
