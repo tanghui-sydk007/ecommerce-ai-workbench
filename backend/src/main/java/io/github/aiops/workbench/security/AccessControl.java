@@ -30,7 +30,7 @@ public class AccessControl {
         this.jdbc = jdbc;
     }
 
-    private Identity bindCurrentIdentity() {
+    Identity bindCurrentIdentity() {
         var auth = SecurityContextHolder.getContext().getAuthentication();
         if (!trust.isAuthenticated(auth) || !(auth.getPrincipal() instanceof Identity user)
                 || user.merchantId() == null || user.subjectId() == null) {
