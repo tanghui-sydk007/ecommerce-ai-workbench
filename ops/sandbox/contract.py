@@ -114,21 +114,24 @@ def _key_tokens(key: str) -> list[str]:
     return [re.sub(r"\d+$", "", tok) for tok in raw_tokens if re.sub(r"\d+$", "", tok)]
 
 
+FORBIDDEN_TENANT_COMPACT = frozenset({"merchantid", "storeid", "tenantid"})
 SENSITIVE_SUBSTRINGS = (
     "password", "passwd", "secret", "token", "cookie", "authorization",
     "email", "iban", "apikey", "zipcode", "privatekey",
+    "phonenumber", "mobile", "addressline", "streetaddress", "postalcode",
+    "customername", "buyername", "recipientname", "fullname", "creditcard", "cardnumber",
 )
 
 
 def _classify_forbidden_key(key: str) -> str | None:
     tokens = _key_tokens(key)
     canonical = "_".join(tokens)
-    if canonical in FORBIDDEN_TENANT_CANONICAL:
+    compact = re.sub(r"[^a-z]", "", key.lower())
+    if canonical in FORBIDDEN_TENANT_CANONICAL or compact in FORBIDDEN_TENANT_COMPACT:
         return "FORBIDDEN_TENANT_OVERRIDE"
     token_set = set(tokens)
     if token_set & SENSITIVE_SINGLE_TOKENS or "jwt" in token_set:
         return "SENSITIVE_FIELD"
-    compact = re.sub(r"[^a-z]", "", key.lower())
     if any(sub in compact for sub in SENSITIVE_SUBSTRINGS):
         return "SENSITIVE_FIELD"
     for left, right in SENSITIVE_TOKEN_PAIRS:
@@ -141,7 +144,9 @@ def _scan_keys(obj: Any, prefix: str, errors: list[ValidationError]) -> None:
     if isinstance(obj, dict):
         for k, v in obj.items():
             path = f"{prefix}.{k}" if prefix else str(k)
-            if isinstance(k, str):
+            if not isinstance(k, str):
+                errors.append(ValidationError("INVALID_FIELD", path, "Payload object keys must be strings"))
+            else:
                 code = _classify_forbidden_key(k)
                 if code == "FORBIDDEN_TENANT_OVERRIDE":
                     errors.append(ValidationError(code, path, f"Server binds tenant/store; reject client field {k}"))
@@ -197,9 +202,22 @@ def _check_money(amount: Any, currency: Any, errors: list[ValidationError]) -> N
             )
 
 
-def _content_digest(record_type: str, data_class: str, payload: dict[str, Any]) -> str:
+def _normalize_utc(ts: str) -> str:
+    raw = ts.replace("Z", "+00:00") if ts.endswith("Z") else ts
+    return datetime.fromisoformat(raw).astimezone(timezone.utc).isoformat()
+
+
+def _content_digest(
+    record_type: str, data_class: str, locator: str, observed_at: str, payload: dict[str, Any]
+) -> str:
     canonical = json.dumps(
-        {"recordType": record_type, "dataClass": data_class, "payload": payload},
+        {
+            "recordType": record_type,
+            "dataClass": data_class,
+            "locator": locator,
+            "observedAtUtc": _normalize_utc(observed_at),
+            "payload": payload,
+        },
         sort_keys=True,
         separators=(",", ":"),
         ensure_ascii=False,
@@ -343,7 +361,7 @@ def validate_batch(
             errors_by_index[idx] = tuple(errs)
             continue
         dedup_key = (doc["connectionId"], doc["sourceSystem"], doc["sourceEventId"], doc["sourceRevision"])
-        digest = _content_digest(doc["recordType"], doc["dataClass"], doc["payload"])
+        digest = _content_digest(doc["recordType"], doc["dataClass"], doc["locator"], doc["observedAt"], doc["payload"])
         prev = seen.get(dedup_key)
         if prev is None:
             seen[dedup_key] = digest
@@ -353,7 +371,7 @@ def validate_batch(
         else:
             conflicted += 1
             errors_by_index[idx] = (
-                ValidationError("REVISION_CONFLICT", "sourceRevision", "Same connection/source key and revision with different content or dataClass"),
+                ValidationError("REVISION_CONFLICT", "sourceRevision", "Same connection/source key and revision with different content or metadata"),
             )
 
     return BatchReport(
@@ -372,7 +390,7 @@ def main(argv: list[str]) -> int:
     path = Path(argv[0])
     try:
         records = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         print(f"Failed to read JSON envelopes from {path}: {exc}", file=sys.stderr)
         return 2
     if not isinstance(records, list):

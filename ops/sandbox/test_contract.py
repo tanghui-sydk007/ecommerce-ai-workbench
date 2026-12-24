@@ -227,6 +227,59 @@ class ContractBehaviorTest(unittest.TestCase):
         self.assertIn("docker compose -p workbench-odoo-sandbox down -v", readme)
         self.assertNotIn("docker compose -f ops/sandbox/compose.odoo.yaml down -v", readme)
 
+    def test_rejects_flat_unseparated_tenant_and_sensitive_keys_in_payload(self):
+        base_msg = {
+            "threadRef": "TH-1", "messageRef": "M-1", "direction": "INBOUND",
+            "redactedText": "ok", "attachments": [], "sentAt": "2026-12-12T09:50:00+09:00",
+        }
+        for flat_tenant in ("merchantid", "MERCHANTID", "storeid", "tenantid"):
+            errs = contract.validate_envelope(base_envelope("support.message", {**base_msg, flat_tenant: "m1"}), ingested_at=INGESTED_AT)
+            self.assertIn("FORBIDDEN_TENANT_OVERRIDE", {e.code for e in errs}, flat_tenant)
+        for flat_pii in ("phonenumber", "addressline1", "customername", "creditcard"):
+            errs = contract.validate_envelope(base_envelope("support.message", {**base_msg, flat_pii: "x"}), ingested_at=INGESTED_AT)
+            self.assertIn("SENSITIVE_FIELD", {e.code for e in errs}, flat_pii)
+
+    def test_batch_conflict_covers_locator_and_normalized_observed_at(self):
+        obs = base_envelope(
+            "channel.page_observation",
+            {
+                "externalListing": "L-JP",
+                "location": {"kind": "IMAGE", "slot": "image-2"},
+                "observedValue": "35 mm",
+                "coverage": "CLEAR",
+                "method": "FILE",
+            },
+        )
+        same_instant_utc = deepcopy(obs)
+        same_instant_utc["observedAt"] = "2026-12-12T01:00:00Z"  # equals 10:00+09:00
+        diff_locator = deepcopy(obs)
+        diff_locator["locator"] = "odoo://stock.lot/9999"
+        diff_observed = deepcopy(obs)
+        diff_observed["observedAt"] = "2026-12-12T10:00:01+09:00"
+
+        report = contract.validate_batch([obs, same_instant_utc, diff_locator, diff_observed], ingested_at=INGESTED_AT)
+        self.assertEqual(report.accepted, 1)
+        self.assertEqual(report.deduplicated, 1)
+        self.assertEqual(report.conflicted, 2)
+        self.assertEqual(report.rejected, 0)
+
+    def test_cli_handles_binary_non_utf8_file_and_api_rejects_non_string_payload_keys(self):
+        proc = subprocess.run(
+            [sys.executable, "-I", "-B", "-X", "utf8", str(ROOT / "contract.py"), "/proc/self/exe"],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(proc.returncode, 2)
+        self.assertNotIn("Traceback", proc.stderr)
+
+        non_str_key = base_envelope(
+            "catalog.variant",
+            {"productRef": "C1", "variantRef": "B", "sku": "S1", "title": "T", "attributes": {1: "a", "b": "c"}},
+        )
+        report = contract.validate_batch([non_str_key], ingested_at=INGESTED_AT)
+        self.assertEqual(report.accepted, 0)
+        self.assertEqual(report.rejected, 1)
+        self.assertIn("INVALID_FIELD", {e.code for e in report.errors[0]})
+
 
 if __name__ == "__main__":
     unittest.main()
