@@ -10,7 +10,7 @@ COPY frontend/src ./src
 RUN npm run build
 
 # Stage 2: Single-origin Spring Boot fat JAR packaging (-Pweb embeds /src/frontend/dist into static/)
-FROM eclipse-temurin:21-jdk-alpine AS backend-build
+FROM eclipse-temurin:25-jdk-alpine AS backend-build
 WORKDIR /src/backend
 COPY backend/.mvn ./.mvn
 COPY backend/mvnw backend/pom.xml ./
@@ -21,7 +21,7 @@ RUN ./mvnw -B -Pweb -DskipTests package \
     && test -f /src/backend/target/workbench.jar
 
 # Stage 3: Minimal non-root JRE runtime (compatible with read-only rootfs)
-FROM eclipse-temurin:21-jre-alpine AS runtime
+FROM eclipse-temurin:25-jre-alpine AS runtime
 ARG APP_VERSION=0.1.0-SNAPSHOT
 ARG VCS_REF=unknown
 ARG BUILD_DATE=unknown
