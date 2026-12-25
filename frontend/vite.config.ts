@@ -14,6 +14,21 @@ export default defineConfig(({ mode }) => {
         '/api': apiOrigin,
       },
     },
-    test: { environment: 'jsdom' },
+    test: {
+      environment: 'jsdom',
+      coverage: {
+        provider: 'v8',
+        reporter: ['text', 'json-summary', 'lcov'],
+        reportsDirectory: 'coverage',
+        include: ['src/**/*.{ts,vue}'],
+        exclude: ['src/**/*.spec.ts', 'src/**/*.d.ts', 'src/main.ts'],
+        thresholds: {
+          lines: 75,
+          statements: 75,
+          branches: 75,
+          functions: 75,
+        },
+      },
+    },
   }
 })
