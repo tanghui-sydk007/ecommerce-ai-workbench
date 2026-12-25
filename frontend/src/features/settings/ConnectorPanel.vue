@@ -499,7 +499,7 @@ async function handleIngestBatch() {
           </select>
         </label>
         <label class="access-field access-field-full">
-          <span>批量信封 JSON 数组（contract v1.0，支持 SANDBOX / SYNTHETIC）</span>
+          <span>批量信封 JSON 数组（contract v1.0，支持 DEMO / TEST / LIVE / SANDBOX）</span>
           <textarea v-model="envelopesJson" name="connEnvelopesJson" rows="5" :disabled="busy"></textarea>
         </label>
       </div>
@@ -520,6 +520,11 @@ async function handleIngestBatch() {
         幂等去重 <code>{{ lastReport.deduplicated }}</code> ·
         修订冲突 <code>{{ lastReport.conflicted }}</code> ·
         拒绝 <code>{{ lastReport.rejected }}</code>
+        <template v-for="(item, idx) in lastReport.results" :key="idx">
+          <div v-if="item.status === 'REJECTED' && item.errors.length">
+            第 {{ idx + 1 }} 条被拒绝：<code>{{ item.errors[0].code }}</code>（<code>{{ item.errors[0].field }}</code>：{{ item.errors[0].message }}）
+          </div>
+        </template>
       </div>
 
       <table v-if="connections.length" class="access-table" aria-label="外部连接器列表">

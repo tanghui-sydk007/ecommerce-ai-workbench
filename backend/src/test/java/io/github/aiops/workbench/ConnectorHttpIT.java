@@ -171,6 +171,23 @@ class ConnectorHttpIT {
         assertEquals(200, confRes.statusCode(), confRes.body());
         assertEquals(1, json.readTree(confRes.body()).size());
 
+        // 3b. NUL byte in connectionId must not trigger PostgreSQL 22021 HTTP 500 or abort sibling batch items.
+        var nulCidLot = lotEnvelope("conn-odoo-http-01\u0000bad", "lot-http-nul", "rev-1", "SANDBOX", "LOT-HTTP-NUL");
+        var siblingAfterNul = lotEnvelope("conn-odoo-http-01", "lot-http-2", "rev-1", "SANDBOX", "LOT-HTTP-2");
+        var nulBatch = call("POST", "/api/v1/connectors/ingest", tokenA, Map.of(
+                "storeId", storeA, "workspace", "PRODUCT", "objectId", objA,
+                "envelopes", List.of(nulCidLot, siblingAfterNul)));
+        assertEquals(200, nulBatch.statusCode(), nulBatch.body());
+        var nulReport = json.readTree(nulBatch.body());
+        assertEquals(1, nulReport.required("accepted").asInt());
+        assertEquals(1, nulReport.required("rejected").asInt());
+        assertEquals("INVALID_FIELD", nulReport.required("results").get(0).required("errors").get(0).required("code").asString());
+
+        assertEquals(400, call("GET", "/api/v1/connectors/envelopes?storeId=" + storeA
+                + "&workspace=PRODUCT&objectId=" + objA + "&connectionId=conn%00bad", tokenA, null).statusCode());
+        assertEquals(400, call("GET", "/api/v1/connectors/conflicts?storeId=" + storeA
+                + "&workspace=PRODUCT&objectId=" + objA + "&connectionId=conn%00bad", tokenA, null).statusCode());
+
         assertEquals(403, call("GET", connListA, tokenB, null).statusCode());
         var listB = call("GET", "/api/v1/connectors/connections?storeId=" + storeB
                 + "&workspace=PRODUCT&objectId=" + objA, tokenB, null);

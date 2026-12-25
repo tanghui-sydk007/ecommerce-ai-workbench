@@ -168,6 +168,9 @@ it('支持注册连接器、批量入库、查看信封与冲突、暂停恢复�
   await fillInput('connStoreId', STORE_A)
   await fillInput('connObjectId', OBJ)
 
+  expect(document.body.textContent).toContain('DEMO / TEST / LIVE / SANDBOX')
+  expect(document.body.textContent).not.toContain('SYNTHETIC')
+
   // 1. Register connection
   await clickText('注册连接器')
   expect(document.body.textContent).toContain('已注册连接器 odoo-sandbox-main')

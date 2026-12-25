@@ -832,7 +832,7 @@ def main(argv: list[str]) -> int:
     push_token = ""
     if args.push_url:
         push_token = os.environ.get("WORKBENCH_API_TOKEN", "")
-        if not push_token:
+        if not push_token.strip():
             print(
                 "WORKBENCH_API_TOKEN environment variable is required with --push-url (never pass tokens on the command line).",
                 file=sys.stderr,
