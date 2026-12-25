@@ -14,7 +14,7 @@ FROM eclipse-temurin:21-jdk-alpine AS backend-build
 WORKDIR /src/backend
 COPY backend/.mvn ./.mvn
 COPY backend/mvnw backend/pom.xml ./
-RUN chmod +x ./mvnw && ./mvnw -B -DskipTests dependency:go-offline
+RUN chmod +x ./mvnw && ./mvnw -B -Pweb -DskipTests dependency:go-offline
 COPY --from=frontend-build /src/frontend/dist /src/frontend/dist
 COPY backend/src ./src
 RUN ./mvnw -B -Pweb -DskipTests package \
@@ -37,8 +37,9 @@ RUN addgroup -g 10001 -S workbench \
     && adduser -u 10001 -S -G workbench -h /app -s /sbin/nologin workbench
 
 WORKDIR /app
-COPY --from=backend-build --chown=10001:10001 /src/backend/target/workbench.jar /app/workbench.jar
-RUN chmod 0444 /app/workbench.jar
+# Root-owned read-only directory and JAR so UID 10001 cannot chmod or modify code even without read_only rootfs.
+COPY --from=backend-build --chown=0:0 /src/backend/target/workbench.jar /app/workbench.jar
+RUN chmod 0555 /app && chmod 0444 /app/workbench.jar
 
 # Default runtime remains strictly fail-closed (workbench.auth.mode is intentionally unset).
 # Container listens on 0.0.0.0 inside its isolated network namespace; host binding is controlled by compose/orchestrator.

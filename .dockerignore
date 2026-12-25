@@ -1,12 +1,22 @@
-# Exclude VCS, local runtime secrets, build caches, prototypes, and judging datasets from image build context.
+# Exclude VCS, local runtime secrets, build caches, prototypes, release artifacts, and judging datasets.
 .git
 .github
 .local
 .agents
 .vscode
 .idea
+local-only
+dist-release
+review
 *.env
 *.env.*
+**/*.env
+**/*.env.*
+**/*.key
+**/*.pem
+**/*.p12
+**/*.pfx
+**/*.dpapi
 *.log
 *.tmp
 node_modules

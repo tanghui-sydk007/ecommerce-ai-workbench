@@ -2,6 +2,8 @@ name: ai-ops-workbench-prod
 
 # Production-shaped container deployment template:
 # - Non-root read-only application container with all Linux capabilities dropped.
+# - Steady-state `app` holds ONLY the least-privilege `workbench` DB role (zero migration credentials).
+# - Database migrations run via an explicit one-shot `migrate` profile (`--profile migrate run --rm migrate`).
 # - Database and Redis isolated on an internal-only Docker network (zero host ports exposed).
 # - All credentials MUST be injected externally via environment/secret manager; zero weak defaults.
 # - Host HTTP port binds to 127.0.0.1 by default for reverse-proxy TLS termination (Nginx/Caddy/ALB).
@@ -34,10 +36,7 @@ services:
       SPRING_DATASOURCE_URL: "jdbc:postgresql://postgres:5432/workbench"
       SPRING_DATASOURCE_USERNAME: "workbench"
       SPRING_DATASOURCE_PASSWORD: "${WORKBENCH_DB_PASSWORD:?Set WORKBENCH_DB_PASSWORD for the least-privilege runtime role}"
-      # Keep Flyway disabled by default on steady-state rollouts; enable explicitly only during planned migrations.
-      SPRING_FLYWAY_ENABLED: "${SPRING_FLYWAY_ENABLED:-false}"
-      SPRING_FLYWAY_USER: "workbench_migrator"
-      SPRING_FLYWAY_PASSWORD: "${WORKBENCH_MIGRATION_PASSWORD:?Set WORKBENCH_MIGRATION_PASSWORD for the migration role}"
+      SPRING_FLYWAY_ENABLED: "false"
       SPRING_DATA_REDIS_HOST: "redis"
       SPRING_DATA_REDIS_PORT: "6379"
       SPRING_DATA_REDIS_PASSWORD: "${WORKBENCH_REDIS_PASSWORD:?Set WORKBENCH_REDIS_PASSWORD for authenticated Redis}"
@@ -48,6 +47,48 @@ services:
         limits:
           cpus: "1.0"
           memory: 1G
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # Explicit one-shot migration task: `docker compose -f compose.prod.yaml --profile migrate run --rm migrate`
+  migrate:
+    profiles:
+      - migrate
+    image: ${WORKBENCH_IMAGE:?Set WORKBENCH_IMAGE to an immutable release tag or @sha256 digest}
+    command:
+      - "--spring.main.web-application-type=none"
+    user: "10001:10001"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=128m
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - backend
+    environment:
+      SPRING_DATASOURCE_URL: "jdbc:postgresql://postgres:5432/workbench"
+      SPRING_DATASOURCE_USERNAME: "workbench"
+      SPRING_DATASOURCE_PASSWORD: "${WORKBENCH_DB_PASSWORD:?Set WORKBENCH_DB_PASSWORD for the runtime role}"
+      SPRING_FLYWAY_ENABLED: "true"
+      SPRING_FLYWAY_USER: "workbench_migrator"
+      SPRING_FLYWAY_PASSWORD: "${WORKBENCH_MIGRATION_PASSWORD:?Set WORKBENCH_MIGRATION_PASSWORD for the migration role}"
+      SPRING_DATA_REDIS_HOST: "redis"
+      SPRING_DATA_REDIS_PORT: "6379"
+      SPRING_DATA_REDIS_PASSWORD: "${WORKBENCH_REDIS_PASSWORD:?Set WORKBENCH_REDIS_PASSWORD for authenticated Redis}"
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
     logging:
       driver: json-file
       options:
@@ -87,6 +128,8 @@ services:
 
   redis:
     image: redis:7.4.12-alpine
+    # Run directly as redis:redis (999:1000 in redis:7.4.12-alpine) so entrypoint skips chown/su-exec under cap_drop ALL.
+    user: "999:1000"
     command:
       - redis-server
       - --save
@@ -104,7 +147,7 @@ services:
     networks:
       - backend
     tmpfs:
-      - /data:rw,noexec,nosuid,size=64m
+      - /data:rw,noexec,nosuid,uid=999,gid=1000,size=64m
     healthcheck:
       test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$WORKBENCH_REDIS_PASSWORD\" redis-cli ping | grep -q PONG"]
       interval: 5s
