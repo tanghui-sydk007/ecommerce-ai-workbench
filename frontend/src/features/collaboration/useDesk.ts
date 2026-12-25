@@ -191,11 +191,13 @@ export function useDesk() {
     return saveFile(path, name)
   }
 
-  async function caseResource<T>(parts: string[], body?: object) {
+  async function caseResource<T>(parts: string[], body?: object, query?: Record<string, string>) {
     if (!desk.value) return
     if (body) notice.value = ''
     let result: T | undefined
-    const path = ['/api/demo/cases', ...parts.map(encodeURIComponent)].join('/')
+    const base = ['/api/demo/cases', ...parts.map(encodeURIComponent)].join('/')
+    const search = query ? new URLSearchParams(query).toString() : ''
+    const path = search ? base + '?' + search : base
     await request<T>(path, data => { result = data }, body)
     return result
   }

@@ -2,6 +2,7 @@
 import { ref, shallowRef, watch } from 'vue'
 import { ArrowLeft, ArrowRight, ChatDotRound, Refresh } from '@element-plus/icons-vue'
 import CaseDetail from './CaseDetail.vue'
+import CorrectionPanel from './CorrectionPanel.vue'
 import { when, type Assignment, type Detail, type Inbox, type Kind } from './cases'
 import './cases.css'
 
@@ -10,7 +11,7 @@ const props = defineProps<{
   target: string
   busy: boolean
   origin: string
-  load: <T>(parts: string[], body?: object) => Promise<T | undefined>
+  load: <T>(parts: string[], body?: object, query?: Record<string, string>) => Promise<T | undefined>
   download: (id: string, type: 'attachment' | 'export', name: string) => Promise<boolean>
 }>()
 
@@ -122,6 +123,7 @@ watch(() => props.target, () => {
           <p>发送与沟通结果以原客服台凭据为准。这里仅回读合成记录。</p>
         </div>
       </div>
+      <CorrectionPanel :session="session" :staff="inbox.staff" :busy="busy" :load="load" />
     </template>
   </main>
 </template>
