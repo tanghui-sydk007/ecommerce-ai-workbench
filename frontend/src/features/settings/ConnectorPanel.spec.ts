@@ -273,7 +273,7 @@ it('跨面板 401 自动清空共享会话并在认证面板弹出过期提示�
   expect(formalSession.value).toBeNull()
   expect(document.querySelector('[aria-label="外部连接器与沙箱接入底座"]')).toBeNull()
   expect(document.querySelector('[role="status"]')).toBeNull()
-  expect(document.querySelector('[role="alert"]')?.textContent).toContain('过期或已失效')
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('会话已失效')
 })
 
 it('支持 409 冲突提示与并发重入防护', async () => {
