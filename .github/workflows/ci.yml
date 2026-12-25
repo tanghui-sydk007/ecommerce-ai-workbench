@@ -3,7 +3,7 @@ name: Workbench CI
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, develop]
   pull_request:
 
 permissions:
@@ -20,15 +20,19 @@ jobs:
     timeout-minutes: 5
     outputs:
       scope: ${{ steps.changes.outputs.scope }}
+      run_windows: ${{ steps.changes.outputs.run_windows }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           # PRs check out a merge commit. A push may contain several commits.
           fetch-depth: ${{ github.event_name == 'push' && '0' || '2' }}
-      - name: Select docs or full checks
+      - name: Select docs, Linux verify, or full cross-OS checks
         id: changes
         env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          BASE_REF: ${{ github.base_ref }}
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         shell: bash
         run: |
@@ -39,26 +43,36 @@ jobs:
              git diff --quiet --no-renames "$BASE_SHA" HEAD -- ':(exclude,glob)*.md' ':(exclude,glob)docs/**/*.md'; then
             scope=docs
           fi
+
+          # Run 2x-cost Windows build on main pushes, release PRs targeting main, manual dispatch,
+          # or whenever launcher/wrapper/build manifests change. Routine feature PRs run full Linux verify.
+          run_windows=false
+          if [[ "$scope" != "docs" ]]; then
+            if [[ "$EVENT_NAME" == "workflow_dispatch" ]] ||
+               [[ "$EVENT_NAME" == "push" && "$REF_NAME" == "main" ]] ||
+               [[ "$EVENT_NAME" == "pull_request" && "$BASE_REF" == "main" ]]; then
+              run_windows=true
+            elif [[ ! "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] || ! git rev-parse --verify --quiet "$BASE_SHA^{tree}" >/dev/null; then
+              run_windows=true
+            elif ! git diff --quiet --no-renames "$BASE_SHA" HEAD -- \
+              'tools/**' 'backend/mvnw.cmd' 'backend/pom.xml' \
+              'frontend/package.json' 'frontend/package-lock.json' '.github/workflows/ci.yml'; then
+              run_windows=true
+            fi
+          fi
           echo "scope=$scope" >> "$GITHUB_OUTPUT"
+          echo "run_windows=$run_windows" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
       - name: Check offline fixtures
         run: python -I -B -X utf8 validation/check.py
 
-  verify:
+  verify-linux:
+    name: verify on ubuntu-latest
     needs: offline
     if: needs.offline.outputs.scope != 'docs'
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            command: verify
-          - os: windows-latest
-            command: build
-    name: ${{ matrix.command }} on ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -67,8 +81,12 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-      - name: Test launcher and isolation rules
+      - name: Test launcher, workflow security, and isolation rules
         run: python -I -B -X utf8 -m unittest discover -s tools
+      - name: Test sandbox contract and read-only adapter
+        run: python -I -B -X utf8 -m unittest discover -s ops/sandbox
+      - name: Test container delivery contract if present
+        run: python -I -B -X utf8 -c "import pathlib, subprocess, sys; sys.exit(subprocess.call([sys.executable, '-I', '-B', '-X', 'utf8', '-m', 'unittest', 'discover', '-s', 'ops/delivery']) if pathlib.Path('ops/delivery').is_dir() else 0)"
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
@@ -80,12 +98,53 @@ jobs:
           node-version-file: frontend/package.json
           cache: npm
           cache-dependency-path: frontend/package-lock.json
-      - name: Build on Windows or verify against disposable services on Linux
-        run: python -I -B -X utf8 tools/dev.py ${{ matrix.command }}
+      - name: Verify against disposable PostgreSQL and Redis
+        run: python -I -B -X utf8 tools/dev.py verify --report-dir .local/ci-coverage
+      - name: Publish coverage summary
+        run: python -I -B -X utf8 tools/coverage_summary.py .local/ci-coverage
+      - name: Upload coverage reports artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-reports
+          path: .local/ci-coverage
+          retention-days: 14
+
+  build-windows:
+    name: build on windows-latest
+    needs: offline
+    if: needs.offline.outputs.scope != 'docs' && needs.offline.outputs.run_windows == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Test launcher, workflow security, and isolation rules
+        run: python -I -B -X utf8 -m unittest discover -s tools
+      - name: Test sandbox contract and read-only adapter
+        run: python -I -B -X utf8 -m unittest discover -s ops/sandbox
+      - name: Test container delivery contract if present
+        run: python -I -B -X utf8 -c "import pathlib, subprocess, sys; sys.exit(subprocess.call([sys.executable, '-I', '-B', '-X', 'utf8', '-m', 'unittest', 'discover', '-s', 'ops/delivery']) if pathlib.Path('ops/delivery').is_dir() else 0)"
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+          cache-dependency-path: backend/pom.xml
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: frontend/package.json
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Build single-origin JAR on Windows
+        run: python -I -B -X utf8 tools/dev.py build
 
   result:
     name: Workbench CI result
-    needs: [offline, verify]
+    needs: [offline, verify-linux, build-windows]
     if: always()
     runs-on: ubuntu-latest
     permissions: {}
@@ -94,12 +153,14 @@ jobs:
       - name: Confirm the selected checks passed
         env:
           SCOPE: ${{ needs.offline.outputs.scope }}
+          RUN_WINDOWS: ${{ needs.offline.outputs.run_windows }}
           OFFLINE: ${{ needs.offline.result }}
-          VERIFY: ${{ needs.verify.result }}
+          LINUX: ${{ needs.verify-linux.result }}
+          WINDOWS: ${{ needs.build-windows.result }}
         shell: bash
         run: |
-          echo "Scope=$SCOPE, offline=$OFFLINE, build matrix=$VERIFY" | tee -a "$GITHUB_STEP_SUMMARY"
-          case "$SCOPE/$OFFLINE/$VERIFY" in
-            docs/success/skipped|full/success/success) exit 0 ;;
+          echo "Scope=$SCOPE, run_windows=$RUN_WINDOWS, offline=$OFFLINE, linux=$LINUX, windows=$WINDOWS" | tee -a "$GITHUB_STEP_SUMMARY"
+          case "$SCOPE/$RUN_WINDOWS/$OFFLINE/$LINUX/$WINDOWS" in
+            docs/false/success/skipped/skipped|full/false/success/success/skipped|full/true/success/success/success) exit 0 ;;
             *) exit 1 ;;
           esac

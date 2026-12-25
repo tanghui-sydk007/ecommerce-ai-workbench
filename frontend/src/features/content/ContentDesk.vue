@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, onUnmounted, reactive, ref, shallowRef, watch } from 'vue'
+import { computed, inject, onUnmounted, reactive, ref, shallowRef, watch } from 'vue'
 import { ArrowLeft, ArrowRight, Download } from '@element-plus/icons-vue'
-import type { Task } from '../desk/model'
+import { displayKey, type Task } from '../desk/model'
 import CopyEditor from './CopyEditor.vue'
 import CheckReport from './CheckReport.vue'
+import DisplayDesk from './DisplayDesk.vue'
 import { actorName, copy, fields, positions, same, targets, validLine, when, type Change, type Delivery,
   type Draft, type Field, type Run, type State } from './content'
 import './content.css'
@@ -23,6 +24,10 @@ interface Edit {
 }
 const edits = reactive(new Map<string, Edit>())
 const state = shallowRef<State>()
+const display = inject(displayKey, null)
+const inspecting = ref(false)
+const inspectedShop = ref('')
+let returnShop: string | undefined
 const edit = computed(() => state.value && edits.get(state.value.mapping))
 const dirty = computed(() => !!edit.value && !same(edit.value.base, edit.value.draft))
 const stale = computed(() => !!edit.value && edit.value.version !== state.value?.draftVersion)
@@ -34,7 +39,8 @@ function name(id: string) {
   return state.value ? actorName(state.value, id) : '经授权人员'
 }
 const historyLink = computed(() => props.reviewUrl && state.value
-  ? props.reviewUrl + '&mapping=' + encodeURIComponent(state.value.mapping) + '&history=1'
+  ? props.reviewUrl + '&mapping=' + encodeURIComponent(inspecting.value && inspectedShop.value
+    ? inspectedShop.value : state.value.mapping) + '&history=1'
   : props.reviewUrl)
 const confirmation = ref<HTMLDialogElement>()
 const eligible = computed(() => !!state.value?.draft && !!state.value.report && !state.value.report.blocked
@@ -116,6 +122,23 @@ async function read(mapping?: string) {
   }
 }
 
+function toggleInspection() {
+  if (busy.value) return
+  if (!inspecting.value) {
+    returnShop = state.value?.mapping
+    inspecting.value = true
+    return
+  }
+  inspecting.value = false
+  state.value = undefined
+  void read(returnShop)
+}
+
+function limitShops(visible: string[]) {
+  for (const mapping of edits.keys()) if (!visible.includes(mapping)) edits.delete(mapping)
+  if (returnShop && !visible.includes(returnShop)) returnShop = undefined
+}
+
 watch([() => props.task, () => props.busy, () => props.editable], ([task, isBusy, editable], [, , wasEditable]) => {
   if (loaded && (loaded.id !== task.id || loaded.owner !== task.owner || editable !== wasEditable)) {
     ++turn
@@ -125,8 +148,11 @@ watch([() => props.task, () => props.busy, () => props.editable], ([task, isBusy
     loaded = undefined
   }
   if (isBusy || loaded === task) return
+  const mapping = inspecting.value ? returnShop : state.value?.mapping
+  if (inspecting.value) state.value = undefined
+  inspecting.value = false
   loaded = task
-  void read(state.value?.mapping)
+  void read(mapping)
 }, { immediate: true })
 onUnmounted(() => { ++turn })
 
@@ -206,8 +232,14 @@ async function downloadFile(item: Delivery) {
       <header class="group">
         <a :href="returnUrl"><ArrowLeft />返回原事项</a>
         <a v-if="historyLink" :href="historyLink">审定与供货<ArrowRight /></a>
+        <button v-if="display && reviewUrl && state" class="outline" :disabled="busy" @click="toggleInspection">
+          {{ inspecting ? '返回文案与交付' : '页面与素材核验' }}
+        </button>
         <span>{{ task.id }} · {{ task.title }}</span>
       </header>
+      <DisplayDesk v-if="inspecting && display && reviewUrl && state" :task="task" :editable="editable"
+                   :busy="busy" :initial="state.mapping" :load="display" @shop="inspectedShop = $event" @visible="limitShops" />
+      <template v-else>
       <div class="heading group">
         <h1>商品文案与交付</h1>
         <label v-if="state">文案店铺
@@ -284,6 +316,7 @@ async function downloadFile(item: Delivery) {
             </div>
           </form>
         </dialog>
+      </template>
       </template>
     </div>
   </main>

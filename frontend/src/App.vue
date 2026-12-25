@@ -16,6 +16,9 @@ import type { ReviewState, Change, Lookup, Result } from './features/facts/revie
 import FactReview from './features/facts/FactReview.vue'
 import type { Ledger, Submission } from './features/facts/imports'
 import HealthPage from './features/health/HealthPage.vue'
+import AccessSettingsPanel from './features/settings/AccessSettingsPanel.vue'
+import AiRuntimePanel from './features/settings/AiRuntimePanel.vue'
+import ConnectorPanel from './features/settings/ConnectorPanel.vue'
 import TaskDetail from './features/desk/TaskDetail.vue'
 import { pages, people, searchTasks, shops, type Actor, type Market } from './features/desk/model'
 import { previewShops, visibleTasks } from './features/desk/preview'
@@ -224,6 +227,9 @@ onUnmounted(() => {
         <p v-else>演示身份只影响本页样例。正式店铺权限由服务端核验。</p>
         <a class="primary" href="#/health"><Monitor />检查服务状态</a>
       </section>
+      <AccessSettingsPanel />
+      <AiRuntimePanel />
+      <ConnectorPanel />
     </main>
 
     <CaseDesk v-else-if="desk && casePanel && route.target" :session="desk" :busy="busy"

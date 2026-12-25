@@ -104,6 +104,7 @@ def verify(jar: Path, java: str, env: dict[str, str]) -> None:
         _check_home(port)
         _probe(port, "liveness")
         _probe(port, "cache")
-        for path in ("/actuator/health", "/actuator/env", "/api/private", "/api/demo/desk"):
+        for path in ("/actuator/health", "/actuator/env", "/api/private", "/api/demo/desk",
+                     "/api/v1/auth/me", "/api/v1/ai/capabilities", "/api/v1/connectors/connections"):
             _get(port, path, expected=403)
     print("JAR 冒烟通过，已检查首页、静态资源、三项健康探针和受限路径。", flush=True)

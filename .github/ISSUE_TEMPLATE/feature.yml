@@ -1,0 +1,54 @@
+name: 需求 / 模块开发
+description: 按 Poteto 开发主线立项一个可独立验收与回退的功能或底座任务
+title: "[feat] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        立项前请核对 `README.md#now`、`Issue #2` 与 `docs/顶层蓝图与公共底座.md`，确认归属模块及无重复 PR。
+  - type: textarea
+    id: goal
+    attributes:
+      label: 目标与停止点（Poteto 一句话边界）
+      description: 用 1–2 句话说清谁遇到了什么问题、做到什么可见结果且验证什么就停。
+      placeholder: "例如：让运营在美店换批后拦截旧稿导出，验证美店阻断且日店人工稿保持不变即停。"
+    validations:
+      required: true
+  - type: dropdown
+    id: risk
+    attributes:
+      label: 预计审查分级（参考 AGENTS.md Code Review Rules）
+      options:
+        - "完整模块或高风险（双独立审查 + 隔离验收）"
+        - "普通（单独立审查兼隔离验证）"
+        - "轻量（仅错字/注释/排版，无行为变化）"
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: 读写范围与模块归属
+      description: 列出涉及的后端模块/包、前端目录、数据库迁移及明确不触碰的非目标范围。
+      placeholder: |
+        - 归属模块：
+        - 依赖接口：
+        - 非目标（本次不做）：
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: 验收条件（预期改变 + 必须保留的正常对照）
+      description: 遵循 Poteto 开发主线：至少写清一条预期改变的结果、一条必须保持不变的对照，以及权限/撤权/重试边界。
+      placeholder: |
+        - 预期改变：
+        - 必须保留的对照：
+        - 权限 / 撤权 / 幂等边界：
+        - 复跑与证据要求：
+    validations:
+      required: true
+  - type: input
+    id: dependencies
+    attributes:
+      label: 前置依赖（Issue / PR / 里程碑）
+      placeholder: "例如：依赖 #15、归属里程碑 03 · R1B 问题处理与核验"

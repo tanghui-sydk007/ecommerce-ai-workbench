@@ -1,0 +1,43 @@
+name: 缺陷与反例修复
+description: 按 Poteto 排错主线记录可复现的问题、最小失败输入与回归要求
+title: "[fix] "
+labels: ["bug"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: 复现版本（分支 / PR / 完整提交 SHA）
+      placeholder: "例如：main @ 4417fa4... 或 PR #34 @ c7a6438..."
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: 最小复现输入与步骤（脱敏）
+      description: 禁止粘贴真实密钥、客户资料或原始回执；给出最小可稳定复现的输入。
+      placeholder: |
+        1. 前置状态 / 角色权限：
+        2. 触发输入：
+        3. 复现步骤：
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: 预期结果 vs 实际后果
+      placeholder: |
+        - 预期：
+        - 实际：
+        - 影响面（跨店泄露 / 重复写入 / 误判展示 / 仅局部提示）：
+    validations:
+      required: true
+  - type: textarea
+    id: regression
+    attributes:
+      label: 回归测试与正常对照要求
+      description: 按 AGENTS.md 要求，每项缺陷须留旧版失败、修复版通过的回归测试及一条正常对照。
+      placeholder: |
+        - 回归反例：
+        - 相邻正常对照：
+    validations:
+      required: true

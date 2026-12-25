@@ -1,5 +1,5 @@
-import { onMounted, onUnmounted, ref, shallowRef } from 'vue'
-import type { Task } from '../desk/model'
+import { onMounted, onUnmounted, provide, ref, shallowRef } from 'vue'
+import { displayKey, type Task } from '../desk/model'
 
 type Operator = 'op' | 'cs'
 type Reason = 'HANDOFF' | 'CORRECTION' | 'ABSENCE' | 'REASSIGNED'
@@ -167,7 +167,7 @@ export function useDesk() {
 
   // Task-specific responses share the session, cancellation and write lock, but never replace the desk.
   async function resource<T>(task: Ticket,
-                             name: 'imports' | 'review' | 'decisions' | 'supply' | 'resolve' | 'copies' | 'questions',
+                             name: 'imports' | 'review' | 'decisions' | 'supply' | 'resolve' | 'copies' | 'questions' | 'display',
                              body?: object, mapping?: string) {
     if (!desk.value?.tasks.includes(task)) return
     if (body) notice.value = ''
@@ -176,6 +176,11 @@ export function useDesk() {
     await request<T>(mapping ? path + '?mapping=' + encodeURIComponent(mapping) : path, data => { result = data }, body)
     return result
   }
+
+  provide(displayKey, async <T>(task: Task, mapping: string, body?: object) => {
+    const current = desk.value?.tasks.find(t => t === task && t.canReadMaterials)
+    if (current) return resource<T>(current, 'display', body, body ? undefined : mapping)
+  })
 
   // Authorization is sent only to the live endpoint, never put into a URL or saved alongside a file.
   async function downloadFile(task: Ticket, mapping: string, id: string, name: string) {

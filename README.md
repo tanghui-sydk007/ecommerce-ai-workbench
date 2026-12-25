@@ -33,15 +33,20 @@ python3 -m http.server 3000 --bind 127.0.0.1 --directory prototype
 | --- | --- |
 | 已做 | 四个入口、健康检查、[服务端权限](#access)、[来源与修订](#revisions)、[待办交接和固定响应任务](#demo)、[资料导入与核对](./docs/商品与内容.md)。协作演示使用独立 PostgreSQL 和 Redis。[模块边界](./docs/技术架构与选型.md#modules)已加入构建检查。 |
 | 商品路径 | [按店铺审定与登记供货](./docs/商品与内容.md#review)，[英日稿件逐句核对、反查和交付](./docs/商品与内容.md#copies)，[员工试问](./docs/商品与内容.md#questions)。仅使用合成资料、本地固定句式与规则。 |
-| 验收进度 | [R1A 本地软件验收](./docs/商品路径验收.md) 46 项全部通过，覆盖两商家、理线架和耗材、英日两站。已复查跨零点换批、同店混发、换人重启、撤权和文件回读。生产身份源、真实模型质量、渠道结果与商家效果未验证。 |
-| 下一步 | 进入 [R1B](./AI运营工作台-PRD.md#acceptance)。可按[分工与交接](#coordination)并行推进 [#14 区分提交回执和页面现状](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/14) 与 [#15 多次来信和客服交接](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/15)。两条路径都保留来源、版本和时间。 |
-| 后续核验 | R1B 复验 R1A。模型质量使用另外的留出样本。真实渠道和商家效果分别取证，数字人等扩展按阶段计划另行决定。 |
+| R1B · #14 | [页面与素材核验](#display)可按位置回读交付凭据、所见现状和改版结果。当前覆盖合成文件与人工证明，位置完成记录独立于问题结案。 |
+| 里程碑 04 · 公共底座 | **已完成收口**（3/3 议题全部实现，均通过 4/4 `Workbench CI` 与独立复审）：**[#40 正式双轨认证与多店字段级 RBAC](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/40)**（`V18`、`FieldSetPruner` 及 `#/settings` 正式认证与字段授权界面）、**[#39 AI 运行时底座](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/39)**（`V19`、能力目录、分层路由、预算与幂等审计）与 **[#41 外部接入 SPI 与开源沙箱契约](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/41)**（`V20`+`V21` `SANDBOX` 分级、Java/Python 契约对等、动作键对账及零依赖只读 Odoo JSON-RPC 同步适配器 `ops/sandbox/odoo_sync.py`）。详见[顶层蓝图](./docs/顶层蓝图与公共底座.md)、[外部接入契约与沙箱](./docs/外部接入契约与沙箱.md)与[团队协作与 Git 工作流](./docs/团队协作与Git工作流.md)。 |
+| 里程碑 05 · 公共底座 API 与全链路 | **已完成收口**（3/3 议题全部实现，均通过 4/4 `Workbench CI` 与独立复审）：**[#54 AI 运行时 HTTP API 与面板](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/54)**（`/api/v1/ai/**`、`AiRuntimePanel`、内存共享 `sessionStore` 与跨面板 401 清理）、**[#55 外部连接器 HTTP API、Odoo 推送与面板](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/55)**（`/api/v1/connectors/**`、原始信封顶层租户伪造拒绝、`ConnectorPanel` 与 `ops/sandbox/odoo_sync.py --push-url` 免代理/DNS-pinning 推送）与 **[#56 本地联调闭环与成品 HTTP 冒烟](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/56)**（Vite `/api` 代理、仅回环 `python tools/dev.py foundation` 一键启动与 `tools/dev.py verify` 成品 JAR `/api/v1/**` 全链路冒烟，默认 JAR 仍保持全线 403 fail-closed）。 |
+| 里程碑 06 · 团队级 CI/CD 与容器交付 | **已完成收口**（3/3 议题全部合入 `main`）：**[#62 生产级多阶段 Dockerfile 与加固编排](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/62)**（`Dockerfile`、`.dockerignore`、`compose.prod.yaml`、`--profile migrate` 隔离与 `ops/delivery/test_delivery.py`）、**[#63 智能 CI 门禁、受控 Release CD 与治理配置](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/63)**（`ci.yml`、`release.yml`、`dependabot.yml`、`CODEOWNERS`、`SECURITY.md` 与 `tools/test_ci_workflows.py`）及 **[#64 交付标准手册](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/64)**（详见[团队级 CI/CD 与容器交付标准](./docs/CICD与容器交付标准.md)）。 |
+| 里程碑 07 · 企业级 DevSecOps 与 GitFlow | **主线收口交付中**（#75、#76 已合入，#77 经 `release/v0.1` 合入 `main` 后完成 `main -> develop` 回同步与 `release.yml` 干跑）：**[#75 DevSecOps 安全流水线](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/75)**（`.github/workflows/security.yml`：Gitleaks、Trivy Maven/npm CVE + Dockerfile IaC + CycloneDX SBOM、CodeQL Java/JS-TS `security-extended`）、**[#76 覆盖率与 PR 标题门禁](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/76)**（后端 JaCoCo 25%/60% 与前端 Vitest v8 75% 双门禁、`coverage_summary.py` 与 `pr-lint.yml`）及 **[#77 GitFlow 发布演练](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/77)**（[CHANGELOG.md](./CHANGELOG.md)、GitHub Rulesets `Protect main and develop`、`staging`/`production` Environments 与 `release/v0.1` 发布流程）。 |
+| 验收进度 | [R1A 本地软件验收](./docs/商品路径验收.md) 46 项全部通过；公共底座三大 `/api/v1/**` 链路已纳入成品 JAR 自动化 HTTP 冒烟与 PostgreSQL/Redis 集成测试；Linux 集成行覆盖率实测后端 `85.99%` / 前端 `86.03%`。`Workbench Release CD` 干跑与真实 `docker build .`（合入 `main` 后验证）、生产 OIDC 身份源、真实付费模型质量与计费、真实 Docker Odoo 容器同步、真实浏览器可视化 E2E、真实云主机部署、渠道结果与商家效果未验证。 |
+| 下一步 | 按需推进里程碑 `03 · R1B 问题处理与核验`（[#15](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/15) / PR #34 迁移号对齐、[#16](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/16)、[#17](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/17)），或在备好云主机与域名后接入 `staging` / `production` 自动部署。 |
+| 后续核验 | 里程碑发布前复验 `Workbench CI`、`Workbench Security DevSecOps` 与 `PR Title Lint`；正式 `vX.Y.Z` 版本标签、GHCR 推送与云端上线须经人工授权后执行。 |
 
 <a id="coordination"></a>
 
 ### 多个对话如何一起做一件事
 
-用一个对话统筹，按需分工。独立对话不自动互通消息，已有对话可用下面这句话接手，把其中的方向换成自己的任务。
+用一个对话统筹，按需分工。作者在原 PR 交付可验收版本，统筹核对 CI，按[实际影响安排审查和验收](./AGENTS.md#code-review-rules)。同一问题在原 PR 补测试和修复。独立对话不自动互通消息，已有对话可用下面这句话接手，把其中的方向换成自己的任务。
 
 > 读取 AGENTS.md 和 README 当前进度，按「独立验收」接手。先核对最新 main、对应 Issue 和在审 PR，说明要验的版本和范围。完成后给出实测结果、未测项和下一步。
 
@@ -155,6 +160,46 @@ python -I -B -X utf8 validation/collaboration.py
 
 [专项脚本](./validation/collaboration.py)使用 `build` 生成的 JAR，自动创建临时数据库和两家商户，在两次 Java 进程间核对交接、草稿和待核费用。在该临时项目里撤权、停止 Redis，结束后回收容器和卷。每轮截图另存到 `.local/validation/collaboration-*/`。默认离线检查与 CI 无需安装浏览器。
 
+<a id="display"></a>
+
+### 页面与素材核验（#14）
+
+在[本机协作演示](#demo)用运营账号打开 US-103 → 多语言稿件 → 日本站 → 页面与素材核验。先按获准范围登记位置和应显示的片段。每个店铺分别列出相符、不符、待核和未提供。未登记的范围不计为已检查。这里只生成本地核验记录。
+
+1. 选择「改版与受理均须核实」，目标修订填 `V2`，应显示 `35 mm`，依据 `B1#2`，操作号 `change-1`，变更时间 `2026-12-12T10:00:00+09:00`。选「图片区域」，标识 `image-2`，填 `40,80,310,90`（原图左、上、宽、高，像素）。字幕用起止毫秒，结束点不含。页面字段和问答用稳定标识。
+2. 点「登记证据」。可将下面的合成回执保存为 UTF-8 JSON 后导入。每次核对一份、至多 16 KB。核对原件后保存，检查「渠道已接收」与「未核实」同时出现。
+3. 在同一位置分别录入有来源的人工观察。保留原始时区、来源事件号和修订。9 时的旧图只补历史，11 时能认出 V2 且完整看到 `35 mm` 才可完成。明确点击完成后，12 时再看到 `45 mm` 会重开该位置。重复收件保留首次记录。同一请求号只能重放原参数，回放后页面会重新读取当前结论。同刻矛盾或同一来源事件修订出现异文时待人复核。
+4. 只关心页面时选「只查现状」。即使缺少提交凭证，也可凭可复核的授权观察完成，提交结果仍未知。切换店铺或账号重新读取，检查授权与核验历史。每条历史保留原始操作、记录人和入库时间，结论按当前规则复算到该条。
+
+```json
+{
+  "kind": "ACCEPTED", "method": "FILE", "operation": "change-1",
+  "source": "合成日店受理记录", "event": "accept", "sourceRevision": "1", "reference": "合成归档/日店受理",
+  "mapping": "L-JP", "market": "JP", "locale": "ja-JP", "sku": "CABLE-01", "variant": "B",
+  "location": {"kind": "IMAGE", "slot": "image-2", "region": "40,80,310,90"},
+  "observedRevision": "V2", "observedAt": "2026-12-12T10:00:00+09:00", "receivedAt": "2026-12-12T10:01:00+09:00"
+}
+```
+
+页面观察文件将 `kind` 改为 `OBSERVATION`，另给唯一事件号、实际原件、观察与收件时间、`value` 和 `coverage`（`CLEAR`、`PARTIAL`、`UNREADABLE` 或 `FAILED`）。已有转写用 `method=TRANSCRIPT`，只比对文字。所见值与应显示片段按原文比较。原件位置仅作回查索引，应用不抓取链接，不运行图像识别或调用渠道。
+
+- 按时区换算后，观察时间不得晚于收件时间，两者均不得晚于本条记录的数据库入库时间。时间倒置或在未来的记录只留线索，重新读取或换版后也不参与判定。观察为 11 时、收件误填为 10 时，核对原件后可只更正收件时间再导入。
+- 复跑时请确保数据库时钟准确，样例使用 2026 年 12 月 12 日的日店记录。先导入两项时间均为 2099 年的 `35 mm`，应无法完成。再导入 2026 年的 `45 mm`，应显示不符。
+- 无识别依据时可省略 `observedRevision` 和 `operation`。判断同一来源、事件号和来源修订的原件时，这两项的缺省、`null` 和空串等价。完成后只把这两项改为空串再导入，版本和历史应不变。再把所见值改为 `45 mm`，应提示冲突并重开一次。每次导入使用新请求号。
+
+从仓库根目录运行下面的检查。最后两步为浏览器专项，需要 Docker、Python Playwright 与 Chromium。独立 `verify` 会清理临时目录，`build` 将供浏览器操作的成品保留在本机。已有同一版本的成品时也可用 `--jar` 指定文件。
+
+```sh
+python3 -I -B -X utf8 validation/check.py
+python3 -I -B -X utf8 tools/dev.py verify
+python3 -I -B -X utf8 tools/dev.py build
+python3 -I -B -X utf8 validation/display.py --load
+```
+
+[浏览器专项](./validation/display.py)可加 `--chromium` 指向已安装的浏览器。用 `--baseline --jar 路径` 对照 #31 的成品。截图仅存于 `.local/validation/display-*`。可选[读取负载](./validation/display_load.py)使用另一个临时商家，1,000 个位置各一份观察，预热 3 轮，连续 30 轮取第 29 个有序值，分别测浏览器定位和重新读取整页。200 个问题的联合负载与问题重开交由阶段验收。
+
+[服务规则](./backend/src/main/java/io/github/aiops/workbench/content/DisplayReview.java)按观察时刻选择同一位置的可信证据，收件时间用于解释迟到。[集成测试](./backend/src/test/java/io/github/aiops/workbench/DisplayDeskIT.java)将原题与补充对照分开。F12 未明示此前结案，F34 缺可识别修订的证据，见[原题前提](./docs/核心业务模型.md#review)。本地通过不能证明真实页面已改。
+
 <a id="access"></a>
 
 ### 商家与店铺隔离（#4）
@@ -204,7 +249,8 @@ python -I -B -X utf8 tools/dev.py dev
 | `python tools/dev.py build` | 在当前目录干净安装、检查、测试并打包成 `backend/target/workbench.jar`。无需 Docker。会重建依赖和产物，先退出当前目录的开发进程。 |
 | `python tools/dev.py run` | 完整构建后启动[同源应用](http://127.0.0.1:18080)。已有最新 JAR 时加 `--skip-build`。 |
 | `python tools/dev.py demo` | 构建并启动[本机协作演示](#demo)。需要 Docker。每次使用临时服务，支持 `--skip-build`。 |
-| `python tools/dev.py verify` | 在临时目录独立构建。用全新的 PostgreSQL、Redis 做集成测试，启动成品 JAR 验收首页、资源和接口。可和 `dev` 同时运行，结束时回收临时项目、卷和目录。不会更新开发目录的 JAR。 |
+| `python tools/dev.py foundation` | 在一次性 Docker 服务上启动仅回环的正式底座管理台（`http://127.0.0.1:18080/#/settings`，开启 `workbench.auth.mode=dual` 并输出一次性随机坐标与口令），支持 `--skip-build`，不接受 `--external`。 |
+| `python tools/dev.py verify` | 在临时目录独立构建。用全新的 PostgreSQL、Redis 做集成测试，先验默认 JAR 全线 403 fail-closed，再验正式底座 `/api/v1/**` 全链路冒烟与协作演示。可和 `dev` 同时运行，结束时回收临时项目、卷和目录。不会更新开发目录的 JAR。 |
 | `python tools/dev.py stop` | 停止本工作区的开发数据库和缓存，保留数据库卷。 |
 
 <details>
@@ -234,9 +280,10 @@ python -I -B -X utf8 tools/dev.py dev
 | --- | --- |
 | 为什么做、哪些功能要做 | [产品需求](./AI运营工作台-PRD.md#decision) · [商品与内容](./AI运营工作台-PRD.md#goods) |
 | 为什么同款商品会有不同答复 | [换批时序图](./docs/核心业务模型.md#timeline) · [业务规则与反例](./docs/核心业务模型.md#review) |
+| 顶层蓝图、公共底座与开源沙箱怎么定 | [顶层蓝图与公共底座](./docs/顶层蓝图与公共底座.md) · [外部接入契约与沙箱](./docs/外部接入契约与沙箱.md) |
 | 数据怎么存、模块怎么协作 | [数据关系与约束](./docs/数据模型.md#facts) · [技术架构](./docs/技术架构与选型.md#architecture) · [Redis 的职责](./docs/技术架构与选型.md#redis) |
 | 改了规则要重查什么 | [按风险选样例](./docs/核心业务模型.md#iteration) · [验收包](./AI运营工作台-验收样例.zip) · [AI 评测记录](./docs/技术架构与选型.md#ai) |
-| AI 怎样接手、何时复查 | [仓库工作约定](./AGENTS.md) |
+| AI 怎样接手、团队如何管 Git 与 PR | [仓库工作约定](./AGENTS.md) · [团队协作与 Git 工作流](./docs/团队协作与Git工作流.md) · [CI/CD 与容器交付标准](./docs/CICD与容器交付标准.md) |
 | 从哪里改代码 | [后端](./backend/src/main/) · [前端](./frontend/src/) · [启动脚本](./tools/dev.py) · [持续集成](./.github/workflows/ci.yml) |
 
 <a id="handoff"></a>
@@ -257,7 +304,7 @@ Linux 将 `python` 换成 `python3`。默认检查用标准库核对核心文件
 
 在[拉取请求](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/pulls)的 **Checks** 里看最新提交的 **Workbench CI result**。失败时打开对应任务的日志。在同一分支推送修复，GitHub 会取消该 PR 过时的运行。
 
-[工作流](./.github/workflows/ci.yml)在创建或更新 PR、推送到 `main` 和手动运行时执行。每次都检查离线样例。仅修改根目录或 `docs/` 下的 Markdown 时可以跳过构建。其他改动、无法判定范围和手动运行均在 Windows 执行 `build`、在 Linux 执行 `verify`，两端都测试启动工具。[运行记录](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/actions)保留各项结果。
+[工作流](./.github/workflows/ci.yml)在创建或更新 PR、推送到 `main`/`develop` 和手动运行时执行。每次都检查离线样例。仅修改根目录或 `docs/` 下的 Markdown 时可以跳过构建；其余改动均在 Linux 执行全量 `verify` 并运行启动工具与契约单测，在推送 `main`、面向 `main` 的发布 PR、手动触发或改动构建/启动器清单时同步执行 Windows `build`（详见 [CI/CD 与容器交付标准](./docs/CICD与容器交付标准.md)）。[运行记录](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/actions)保留各项结果。
 
 ### Codex Cloud 接手
 
