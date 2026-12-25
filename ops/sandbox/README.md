@@ -23,6 +23,16 @@ ODOO_API_KEY=<本地只读口令> python3 -I -B -X utf8 ops/sandbox/odoo_sync.py
   --connection-id conn-odoo-sandbox-01
 ```
 
+如需将拉取并校验通过的 `SANDBOX` 信封直接推送至运行中的工作台 `/api/v1/connectors/ingest`（令牌仅从 `WORKBENCH_API_TOKEN` 环境变量读取，默认仅允许回环地址）：
+
+```sh
+ODOO_API_KEY=<本地只读口令> WORKBENCH_API_TOKEN=<正式会话Bearer令牌> \
+  python3 -I -B -X utf8 ops/sandbox/odoo_sync.py \
+  --url http://127.0.0.1:18069 --db odoo_sandbox --user readonly_sync \
+  --connection-id conn-odoo-sandbox-01 \
+  --push-url http://127.0.0.1:18080 --store-id <店铺UUID> --object-id <对象UUID>
+```
+
 ## 启动独立 Odoo Community 沙箱（可选）
 
 所有端口仅绑定本机回环地址（默认 Odoo `127.0.0.1:18069`、PostgreSQL `127.0.0.1:15433`），使用独立容器网络与数据卷，不触碰根目录 `compose.yaml`。
