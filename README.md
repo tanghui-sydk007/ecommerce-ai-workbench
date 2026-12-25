@@ -216,7 +216,7 @@ python -I -B -X utf8 tools/dev.py dev
 | 顶层蓝图、公共底座与开源沙箱怎么定 | [顶层蓝图与公共底座](./docs/顶层蓝图与公共底座.md) · [外部接入契约与沙箱](./docs/外部接入契约与沙箱.md) |
 | 数据怎么存、模块怎么协作 | [数据关系与约束](./docs/数据模型.md#facts) · [技术架构](./docs/技术架构与选型.md#architecture) · [Redis 的职责](./docs/技术架构与选型.md#redis) |
 | 改了规则要重查什么 | [按风险选样例](./docs/核心业务模型.md#iteration) · [验收包](./AI运营工作台-验收样例.zip) · [AI 评测记录](./docs/技术架构与选型.md#ai) |
-| AI 怎样接手、团队如何管 Git 与 PR | [仓库工作约定](./AGENTS.md) · [团队协作与 Git 工作流](./docs/团队协作与Git工作流.md) |
+| AI 怎样接手、团队如何管 Git 与 PR | [仓库工作约定](./AGENTS.md) · [团队协作与 Git 工作流](./docs/团队协作与Git工作流.md) · [CI/CD 与容器交付标准](./docs/CICD与容器交付标准.md) |
 | 从哪里改代码 | [后端](./backend/src/main/) · [前端](./frontend/src/) · [启动脚本](./tools/dev.py) · [持续集成](./.github/workflows/ci.yml) |
 
 <a id="handoff"></a>
@@ -237,7 +237,7 @@ Linux 将 `python` 换成 `python3`。默认检查用标准库核对核心文件
 
 在[拉取请求](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/pulls)的 **Checks** 里看最新提交的 **Workbench CI result**。失败时打开对应任务的日志。在同一分支推送修复，GitHub 会取消该 PR 过时的运行。
 
-[工作流](./.github/workflows/ci.yml)在创建或更新 PR、推送到 `main` 和手动运行时执行。每次都检查离线样例。仅修改根目录或 `docs/` 下的 Markdown 时可以跳过构建。其他改动、无法判定范围和手动运行均在 Windows 执行 `build`、在 Linux 执行 `verify`，两端都测试启动工具。[运行记录](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/actions)保留各项结果。
+[工作流](./.github/workflows/ci.yml)在创建或更新 PR、推送到 `main`/`develop` 和手动运行时执行。每次都检查离线样例。仅修改根目录或 `docs/` 下的 Markdown 时可以跳过构建；其余改动均在 Linux 执行全量 `verify` 并运行启动工具与契约单测，在推送 `main`、面向 `main` 的发布 PR、手动触发或改动构建/启动器清单时同步执行 Windows `build`（详见 [CI/CD 与容器交付标准](./docs/CICD与容器交付标准.md)）。[运行记录](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/actions)保留各项结果。
 
 ### Codex Cloud 接手
 

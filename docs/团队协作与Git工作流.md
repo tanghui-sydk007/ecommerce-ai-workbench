@@ -1,6 +1,6 @@
 # AI 运营工作台｜团队协作与 Git 工作流手册
 
-**工程规范 · 2026-12-24**　本手册将 [仓库开发约定](../AGENTS.md)、[Poteto 工作流](../.agents/skills/workbench-poteto/SKILL.md) 与 [交付检查](../.agents/skills/workbench-ship/SKILL.md) 落地为一套**个人可执行的真实团队研发 SOP**。任何规则冲突时以 [AGENTS.md](../AGENTS.md) 为准。
+**工程规范 · 2026-12-25**　本手册将 [仓库开发约定](../AGENTS.md)、[Poteto 工作流](../.agents/skills/workbench-poteto/SKILL.md)、[交付检查](../.agents/skills/workbench-ship/SKILL.md) 与 [CI/CD 与容器交付标准](./CICD与容器交付标准.md) 落地为一套**个人可执行的真实团队研发 SOP**。任何规则冲突时以 [AGENTS.md](../AGENTS.md) 为准。
 
 > **核心目标。** 即使是个人主导开发，也严格按真实工程团队的「立项 → 分支 → 自测 → CI 门禁 → 独立审查 → 锁 SHA 合入 → 回读主线 → 清理分支」节奏推进，避免口头需求、大杂烩提交、自审放行和主线漂移。
 
