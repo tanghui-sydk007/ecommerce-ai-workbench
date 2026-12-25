@@ -40,6 +40,7 @@ def parse_args(argv):
     base.add_argument("--skip-build", action="store_true", help="使用已构建的同源 JAR")
     base.set_defaults(external=False)
     verify = commands.add_parser("verify", help="独立构建、集成测试并启动成品 JAR 验收")
+    verify.add_argument("--report-dir", type=Path, help="导出覆盖率报告的目标目录")
     commands.add_parser("stop", help="停止本工作区的开发数据库和缓存，保留数据")
     for cmd in (run, dev, verify):
         cmd.add_argument("--external", action="store_true", help="使用已备好的独立服务，跳过 Docker")
@@ -164,11 +165,28 @@ def develop(env, runtime, classpath, web):
             wait_for_exit(("前端", ui), ("Java 服务", api))
 
 
-def verify(root, env, *, external=False):
+def export_coverage_reports(root, report_dir):
+    dest = Path(report_dir)
+    dest.mkdir(parents=True, exist_ok=True)
+    for src_rel, dest_name in (
+        (Path("backend/target/site/jacoco"), "backend-jacoco"),
+        (Path("frontend/coverage"), "frontend-coverage"),
+    ):
+        src = root / src_rel
+        if src.is_dir():
+            target = dest / dest_name
+            if target.exists():
+                shutil.rmtree(target)
+            shutil.copytree(src, target)
+
+
+def verify(root, env, *, external=False, report_dir=None):
     """Build into a fresh directory, leaving this exact JAR and its test reports for the caller."""
     with services.connection(env, verify=True, external=external) as db:
         copy_sources(ROOT, root)
         jar = build(root, env, db)
+        if report_dir is not None:
+            export_coverage_reports(root, report_dir)
         smoke.verify(jar, toolchain.java(env), env | db)
         if not external:
             foundation.verify(jar, toolchain.java(env), env | db)
@@ -196,7 +214,7 @@ def main(argv=None):
     toolchain.check(env, docker=not args.external, runtime_only=skip)
     if args.command == "verify":
         with tempfile.TemporaryDirectory(prefix="workbench-verify-") as tmp:
-            verify(Path(tmp), env, external=args.external)
+            verify(Path(tmp), env, external=args.external, report_dir=args.report_dir)
         print("独立构建、集成测试和成品验收通过，验证目录已清理")
         return
 

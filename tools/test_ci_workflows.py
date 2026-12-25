@@ -14,7 +14,7 @@ SECURITY_MD = ROOT / "SECURITY.md"
 class CiCdWorkflowSecurityTest(unittest.TestCase):
     def _workflow_files(self) -> list[Path]:
         files = sorted(WORKFLOWS_DIR.glob("*.yml"))
-        self.assertGreaterEqual(len(files), 3, "Expected ci.yml, release.yml, and security.yml workflows")
+        self.assertGreaterEqual(len(files), 4, "Expected ci.yml, release.yml, security.yml, and pr-lint.yml workflows")
         return files
 
     def test_all_workflow_actions_are_pinned_to_40_char_sha_and_disable_credential_persistence(self):
@@ -167,19 +167,21 @@ class CiCdWorkflowSecurityTest(unittest.TestCase):
         trivy_action_steps = [s for s in trivy_steps if "aquasecurity/trivy-action@" in s]
         self.assertEqual(len(trivy_action_steps), 4)
         fs_sarif, cfg_sarif, sbom_step, crit_gate = trivy_action_steps
-        for token in ("scan-type: fs", "scanners: vuln", "format: sarif", "limit-severities-for-sarif: true", "exit-code: '0'"):
+        for token in ("scan-type: fs", "scanners: vuln", "format: sarif", "severity: HIGH,CRITICAL", "limit-severities-for-sarif: true", "ignore-unfixed: true", "exit-code: '0'"):
             self.assertIn(token, fs_sarif)
-        for token in ("scan-type: config", "format: sarif", "limit-severities-for-sarif: true", "exit-code: '0'", "cache: false", "skip-setup-trivy: true"):
+        for token in ("scan-type: config", "format: sarif", "severity: HIGH,CRITICAL", "limit-severities-for-sarif: true", "exit-code: '0'", "cache: false", "skip-setup-trivy: true"):
             self.assertIn(token, cfg_sarif)
         for token in ("scan-type: fs", "format: cyclonedx", "output: sbom-cyclonedx.json", "cache: false", "skip-setup-trivy: true"):
             self.assertIn(token, sbom_step)
         for token in ("scan-type: fs", "scanners: vuln", "severity: CRITICAL", "ignore-unfixed: true", "exit-code: '1'", "cache: false", "skip-setup-trivy: true"):
             self.assertIn(token, crit_gate)
+        self.assertNotIn("contents: write", trivy)
         self.assertIn("category: trivy-fs", trivy)
         self.assertIn("category: trivy-config", trivy)
         self.assertIn("actions/upload-artifact@", trivy)
 
         codeql = jobs["codeql"]
+        self.assertNotIn("contents: write", codeql)
         for token in (
             "java-kotlin",
             "javascript-typescript",
@@ -191,6 +193,45 @@ class CiCdWorkflowSecurityTest(unittest.TestCase):
             "github/codeql-action/analyze@",
         ):
             self.assertIn(token, codeql)
+
+    def test_pr_lint_and_coverage_quality_gates_are_enforced_safely(self):
+        for wf in self._workflow_files():
+            self.assertNotIn(
+                "pull_request_target",
+                wf.read_text(encoding="utf-8"),
+                f"{wf.name} must not use pull_request_target",
+            )
+
+        pr_lint = (WORKFLOWS_DIR / "pr-lint.yml").read_text(encoding="utf-8")
+        top_section, jobs = self._split_jobs(pr_lint)
+        self.assertNotIn(": write", top_section)
+        self.assertEqual(set(jobs.keys()), {"conventional-title"})
+        self.assertIn("permissions: {}", jobs["conventional-title"])
+        self.assertNotIn("actions/checkout", pr_lint)
+        self.assertIn("PR_TITLE: ${{ github.event.pull_request.title }}", pr_lint)
+
+        ci_text = (WORKFLOWS_DIR / "ci.yml").read_text(encoding="utf-8")
+        self.assertIn("tools/dev.py verify --report-dir .local/ci-coverage", ci_text)
+        self.assertIn("tools/coverage_summary.py .local/ci-coverage", ci_text)
+        self.assertIn("name: coverage-reports", ci_text)
+
+        pom_text = (ROOT / "backend" / "pom.xml").read_text(encoding="utf-8")
+        for token in (
+            "jacoco-maven-plugin",
+            "jacoco-unit-check",
+            "jacoco-integration-check",
+            "<minimum>0.25</minimum>",
+            "<minimum>0.60</minimum>",
+        ):
+            self.assertIn(token, pom_text)
+
+        vite_text = (ROOT / "frontend" / "vite.config.ts").read_text(encoding="utf-8")
+        for token in ("provider: 'v8'", "json-summary", "lines: 75", "branches: 75"):
+            self.assertIn(token, vite_text)
+
+        pkg_text = (ROOT / "frontend" / "package.json").read_text(encoding="utf-8")
+        self.assertIn('"test:coverage": "vitest run --coverage"', pkg_text)
+        self.assertIn("npm run test:coverage", pkg_text)
 
 
 if __name__ == "__main__":

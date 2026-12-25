@@ -1,0 +1,59 @@
+name: PR Title Lint
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: workbench-pr-lint-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  conventional-title:
+    name: Validate PR title (Conventional Commits)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Check Conventional Commits title format
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        shell: bash
+        run: |
+          python -I -B -X utf8 - <<'PY'
+          import os
+          import re
+          import sys
+
+          title = os.environ.get("PR_TITLE", "").strip()
+          pattern = re.compile(
+              r"^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)"
+              r"(\([a-z0-9][a-z0-9._/-]*\))?!?: [^\s].{2,}$"
+          )
+
+          errors = []
+          if not pattern.match(title):
+              errors.append(
+                  "PR title must follow Conventional Commits: `<type>(<optional-scope>): <summary>` "
+                  "(allowed types: feat, fix, docs, style, refactor, perf, test, build, ci, chore, revert)."
+              )
+          if len(title) > 100:
+              errors.append(f"PR title length {len(title)} exceeds 100 characters.")
+          if title.endswith("."):
+              errors.append("PR title must not end with a trailing period.")
+
+          if errors:
+              print(f"Invalid PR title: {title!r}", file=sys.stderr)
+              for err in errors:
+                  print(f"  - {err}", file=sys.stderr)
+              print("Examples: `feat(auth): add OIDC token verifier`, `ci(security): add CodeQL workflow`", file=sys.stderr)
+              sys.exit(1)
+
+          print(f"PR title valid: {title}")
+          PY
