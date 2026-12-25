@@ -14,7 +14,7 @@ SECURITY_MD = ROOT / "SECURITY.md"
 class CiCdWorkflowSecurityTest(unittest.TestCase):
     def _workflow_files(self) -> list[Path]:
         files = sorted(WORKFLOWS_DIR.glob("*.yml"))
-        self.assertGreaterEqual(len(files), 2, "Expected both ci.yml and release.yml workflows")
+        self.assertGreaterEqual(len(files), 3, "Expected ci.yml, release.yml, and security.yml workflows")
         return files
 
     def test_all_workflow_actions_are_pinned_to_40_char_sha_and_disable_credential_persistence(self):
@@ -25,7 +25,7 @@ class CiCdWorkflowSecurityTest(unittest.TestCase):
             for ref in uses_matches:
                 self.assertRegex(
                     ref,
-                    r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@[0-9a-f]{40}$",
+                    r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*@[0-9a-f]{40}$",
                     f"{wf.name} has unpinned action reference: {ref}",
                 )
 
@@ -115,6 +115,34 @@ class CiCdWorkflowSecurityTest(unittest.TestCase):
         sec = SECURITY_MD.read_text(encoding="utf-8")
         for needle in ("fail-closed", "FORCE ROW LEVEL SECURITY", "Security Advisories", "Revert PR"):
             self.assertIn(needle, sec)
+
+    def test_security_workflow_covers_gitleaks_trivy_sbom_and_codeql_with_least_privilege(self):
+        sec_wf = (WORKFLOWS_DIR / "security.yml").read_text(encoding="utf-8")
+        top_section = sec_wf.split("\njobs:\n", 1)[0]
+        self.assertNotIn(
+            "security-events: write",
+            top_section,
+            "security-events: write must be scoped to specific jobs, not top-level permissions",
+        )
+        for required in (
+            "gitleaks/gitleaks-action@",
+            "aquasecurity/trivy-action@",
+            "scan-type: fs",
+            "scan-type: config",
+            "format: cyclonedx",
+            "sbom-cyclonedx.json",
+            "category: trivy-fs",
+            "category: trivy-config",
+            "severity: CRITICAL",
+            "exit-code: '1'",
+            "github/codeql-action/init@",
+            "github/codeql-action/analyze@",
+            "github/codeql-action/upload-sarif@",
+            "java-kotlin",
+            "javascript-typescript",
+            "queries: security-extended",
+        ):
+            self.assertIn(required, sec_wf)
 
 
 if __name__ == "__main__":
