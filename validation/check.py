@@ -45,12 +45,13 @@ def main(args):
                 print("缺少或空白的核心文件", name, file=sys.stderr)
                 return 1
         if __package__:
-            from . import r1a, replay, sample
+            from . import r1a, r1b, replay, sample
         else:
             if str(ROOT / "validation") not in sys.path:
                 sys.path.insert(0, str(ROOT / "validation"))
             import replay
             import r1a
+            import r1b
             import sample
 
         stage = "合成题与参考答案"
@@ -60,6 +61,8 @@ def main(args):
         check_archive(replay.ARCHIVE)
         stage = "R1A 验收入口"
         print(f"R1A 已关联 {len(r1a.plan())} 条检查入口。这里只核对范围，未执行集成和浏览器验收。")
+        stage = "R1B 验收入口"
+        print(f"R1B 已关联 {len(r1b.plan())} 条检查入口（含 R1A 46 条与 R1B 16 条）。这里只核对范围，未执行集成和浏览器验收。")
         stage = "验收样例包与回放"
         replay.verify()
         print("离线检查通过。验收包 14 项校验通过，基础题 32 道、补充题 36 道，未向外部服务发送请求。")
