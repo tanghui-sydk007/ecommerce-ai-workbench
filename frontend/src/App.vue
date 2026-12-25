@@ -17,6 +17,7 @@ import type { Ledger, Submission } from './features/facts/imports'
 import HealthPage from './features/health/HealthPage.vue'
 import AccessSettingsPanel from './features/settings/AccessSettingsPanel.vue'
 import AiRuntimePanel from './features/settings/AiRuntimePanel.vue'
+import ConnectorPanel from './features/settings/ConnectorPanel.vue'
 import TaskDetail from './features/desk/TaskDetail.vue'
 import { pages, people, searchTasks, shops, type Actor, type Market } from './features/desk/model'
 import { previewShops, visibleTasks } from './features/desk/preview'
@@ -219,6 +220,7 @@ onUnmounted(() => {
       </section>
       <AccessSettingsPanel />
       <AiRuntimePanel />
+      <ConnectorPanel />
     </main>
 
     <main v-else-if="!markets.length" class="empty">

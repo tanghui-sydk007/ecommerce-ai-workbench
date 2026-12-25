@@ -250,6 +250,78 @@ public class ConnectorIngestService {
         return new BatchIngestReport(accepted, deduplicated, conflicted, rejected, results);
     }
 
+    /**
+     * Ingest a batch of raw JSON envelope maps so unknown or forbidden top-level keys
+     * (such as client-supplied {@code merchantId}, {@code storeId}, or {@code apiToken})
+     * are explicitly rejected instead of silently dropped during DTO binding.
+     */
+    @Transactional(propagation = Propagation.NEVER)
+    public BatchIngestReport ingestRawBatch(ObjectKey scopeTarget, List<Map<String, Object>> rawEnvelopes) {
+        if (scopeTarget == null || rawEnvelopes == null || rawEnvelopes.size() > MAX_BATCH_SIZE) {
+            throw new IllegalArgumentException("Target and bounded envelopes list (<= " + MAX_BATCH_SIZE + ") required");
+        }
+        transaction.executeWithoutResult(tx -> requireManageAccess(scopeTarget));
+
+        int accepted = 0;
+        int deduplicated = 0;
+        int conflicted = 0;
+        int rejected = 0;
+        var results = new ArrayList<IngestResult>(rawEnvelopes.size());
+        for (Map<String, Object> raw : rawEnvelopes) {
+            if (raw == null) {
+                rejected++;
+                results.add(new IngestResult(IngestStatus.REJECTED, null, null, null,
+                        List.of(new ConnectorEnvelope.ValidationError("INVALID_ENVELOPE", "$", "Envelope must not be null"))));
+                continue;
+            }
+            IngestResult item = transaction.execute(tx -> ingestRaw(scopeTarget, raw));
+            if (item == null) throw new IllegalStateException("Unexpected null ingest result");
+            results.add(item);
+            switch (item.status()) {
+                case ACCEPTED -> accepted++;
+                case DEDUPLICATED -> deduplicated++;
+                case CONFLICTED -> conflicted++;
+                case REJECTED -> rejected++;
+            }
+        }
+        return new BatchIngestReport(accepted, deduplicated, conflicted, rejected, results);
+    }
+
+    @SuppressWarnings("unchecked")
+    private IngestResult ingestRaw(ObjectKey scopeTarget, Map<String, Object> raw) {
+        requireManageAccess(scopeTarget);
+        Instant dbNow = jdbc.sql("select clock_timestamp()").query(OffsetDateTime.class).single().toInstant();
+
+        if (raw.get("connectionId") instanceof String cid && !cid.isBlank()) {
+            var conn = loadConnectionForShare(scopeTarget.merchantId(), scopeTarget.storeId(), cid);
+            if (conn.status() != ConnectionStatus.ACTIVE) {
+                throw new AccessDeniedException("Connector connection is not ACTIVE: " + conn.status());
+            }
+            if (raw.get("sourceSystem") instanceof String ss && !conn.sourceSystem().equals(ss)) {
+                throw new AccessDeniedException("Envelope sourceSystem does not match registered connection");
+            }
+        }
+
+        var rawErrors = EnvelopeValidator.validateRawMap(raw, dbNow);
+        if (!rawErrors.isEmpty()) {
+            return new IngestResult(IngestStatus.REJECTED, null, null, null, rawErrors);
+        }
+
+        var env = new ConnectorEnvelope(
+                (String) raw.get("contractVersion"),
+                (String) raw.get("recordType"),
+                (String) raw.get("sourceSystem"),
+                (String) raw.get("connectionId"),
+                (String) raw.get("sourceEventId"),
+                (String) raw.get("sourceRevision"),
+                (String) raw.get("observedAt"),
+                (String) raw.get("receivedAt"),
+                (String) raw.get("dataClass"),
+                (String) raw.get("locator"),
+                (Map<String, Object>) raw.get("payload"));
+        return ingest(scopeTarget, env);
+    }
+
     @Transactional(readOnly = true)
     public List<StoredEnvelope> listEnvelopes(ObjectKey scopeTarget, String connectionId) {
         if (scopeTarget == null || connectionId == null) {

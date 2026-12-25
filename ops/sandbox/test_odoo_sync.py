@@ -382,6 +382,58 @@ class OdooSyncAdapterTest(unittest.TestCase):
         self.assertEqual(rc, 2)
         self.assertIn("ODOO_API_KEY", err_buf.getvalue())
 
+    def test_push_envelopes_validates_scope_ssrf_redacts_token_and_cli_enforces_env_token(self):
+        captured: list[dict[str, Any]] = []
+
+        def fake_push(endpoint: str, payload: dict[str, Any], token: str, timeout: float) -> dict[str, Any]:
+            captured.append({"endpoint": endpoint, "payload": payload, "token": token, "timeout": timeout})
+            return {"accepted": len(payload["envelopes"]), "deduplicated": 0, "conflicted": 0, "rejected": 0, "results": []}
+
+        store_id = "22222222-2222-2222-2222-222222222222"
+        obj_id = "55555555-5555-5555-5555-555555555555"
+        res = odoo_sync.push_envelopes(
+            [{"recordType": "catalog.lot"}],
+            push_url="http://127.0.0.1:18080/",
+            api_token="wb_live_secret_tok",
+            store_id=store_id,
+            workspace="PRODUCT",
+            object_id=obj_id,
+            transport=fake_push,
+        )
+        self.assertEqual(res["accepted"], 1)
+        self.assertEqual(captured[0]["endpoint"], "http://127.0.0.1:18080/api/v1/connectors/ingest")
+        self.assertEqual(captured[0]["token"], "wb_live_secret_tok")
+        self.assertEqual(captured[0]["payload"]["storeId"], store_id)
+        self.assertEqual(captured[0]["payload"]["workspace"], "PRODUCT")
+        self.assertEqual(captured[0]["payload"]["objectId"], obj_id)
+
+        # SSRF / bad UUID / bad workspace / control char in token all rejected before transport.
+        with self.assertRaises(ValueError):
+            odoo_sync.push_envelopes([], push_url="http://10.0.0.1:18080", api_token="t", store_id=store_id, workspace="PRODUCT", object_id=obj_id, transport=fake_push)
+        with self.assertRaises(ValueError):
+            odoo_sync.push_envelopes([], push_url="http://127.0.0.1:18080", api_token="t", store_id="bad-uuid", workspace="PRODUCT", object_id=obj_id, transport=fake_push)
+        with self.assertRaises(ValueError):
+            odoo_sync.push_envelopes([], push_url="http://127.0.0.1:18080", api_token="t\r\nX: 1", store_id=store_id, workspace="PRODUCT", object_id=obj_id, transport=fake_push)
+
+        # Error message redacts Bearer token.
+        def failing_push(endpoint: str, payload: dict[str, Any], token: str, timeout: float) -> dict[str, Any]:
+            raise odoo_sync.OdooTransportError(f"failed with {token}")
+
+        with self.assertRaises(odoo_sync.OdooTransportError) as ctx:
+            odoo_sync.push_envelopes([], push_url="http://127.0.0.1:18080", api_token="wb_secret_redact_me",
+                                     store_id=store_id, workspace="PRODUCT", object_id=obj_id, transport=failing_push)
+        self.assertNotIn("wb_secret_redact_me", str(ctx.exception))
+        self.assertIn("[REDACTED]", str(ctx.exception))
+
+        # CLI --push-url without WORKBENCH_API_TOKEN exits 2.
+        with mock.patch.dict(os.environ, {"ODOO_API_KEY": "k"}, clear=True), mock.patch("sys.stderr", new=io.StringIO()) as err_buf:
+            rc = odoo_sync.main([
+                "--db", "odoo_sandbox", "--user", "ro", "--connection-id", "conn-odoo-01",
+                "--push-url", "http://127.0.0.1:18080", "--store-id", store_id, "--object-id", obj_id,
+            ])
+        self.assertEqual(rc, 2)
+        self.assertIn("WORKBENCH_API_TOKEN", err_buf.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()
