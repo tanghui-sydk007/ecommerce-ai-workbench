@@ -14,7 +14,7 @@ SECURITY_MD = ROOT / "SECURITY.md"
 class CiCdWorkflowSecurityTest(unittest.TestCase):
     def _workflow_files(self) -> list[Path]:
         files = sorted(WORKFLOWS_DIR.glob("*.yml"))
-        self.assertGreaterEqual(len(files), 2, "Expected both ci.yml and release.yml workflows")
+        self.assertGreaterEqual(len(files), 4, "Expected ci.yml, release.yml, security.yml, and pr-lint.yml workflows")
         return files
 
     def test_all_workflow_actions_are_pinned_to_40_char_sha_and_disable_credential_persistence(self):
@@ -25,7 +25,7 @@ class CiCdWorkflowSecurityTest(unittest.TestCase):
             for ref in uses_matches:
                 self.assertRegex(
                     ref,
-                    r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@[0-9a-f]{40}$",
+                    r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*@[0-9a-f]{40}$",
                     f"{wf.name} has unpinned action reference: {ref}",
                 )
 
@@ -115,6 +115,123 @@ class CiCdWorkflowSecurityTest(unittest.TestCase):
         sec = SECURITY_MD.read_text(encoding="utf-8")
         for needle in ("fail-closed", "FORCE ROW LEVEL SECURITY", "Security Advisories", "Revert PR"):
             self.assertIn(needle, sec)
+
+    @staticmethod
+    def _split_jobs(wf_text: str) -> tuple[str, dict[str, str]]:
+        top, jobs_body = wf_text.split("\njobs:\n", 1)
+        matches = list(re.finditer(r"(?m)^  ([A-Za-z0-9_-]+):\s*$", jobs_body))
+        jobs: dict[str, str] = {}
+        for idx, match in enumerate(matches):
+            start = match.start()
+            end = matches[idx + 1].start() if idx + 1 < len(matches) else len(jobs_body)
+            jobs[match.group(1)] = jobs_body[start:end]
+        return top, jobs
+
+    @staticmethod
+    def _split_steps(job_text: str) -> list[str]:
+        _, steps_body = job_text.split("\n    steps:\n", 1)
+        matches = list(re.finditer(r"(?m)^      - ", steps_body))
+        return [
+            steps_body[m.start() : (matches[i + 1].start() if i + 1 < len(matches) else len(steps_body))]
+            for i, m in enumerate(matches)
+        ]
+
+    def test_security_workflow_covers_gitleaks_trivy_sbom_and_codeql_with_least_privilege(self):
+        sec_wf = (WORKFLOWS_DIR / "security.yml").read_text(encoding="utf-8")
+        top_section, jobs = self._split_jobs(sec_wf)
+
+        self.assertNotIn(": write", top_section, "Top-level security.yml permissions must be read-only")
+        self.assertIn("contents: read", top_section)
+        self.assertEqual(set(jobs.keys()), {"gitleaks", "trivy", "codeql"})
+
+        gitleaks = jobs["gitleaks"]
+        self.assertNotIn(": write", gitleaks, "gitleaks job must remain strictly read-only")
+        self.assertIn("fetch-depth: 0", gitleaks)
+        self.assertIn("gitleaks/gitleaks-action@", gitleaks)
+        self.assertIn("GITLEAKS_ENABLE_COMMENTS: 'false'", gitleaks)
+
+        trivy = jobs["trivy"]
+        trivy_steps = self._split_steps(trivy)
+        pkg_idx = next(
+            (i for i, step in enumerate(trivy_steps) if "./mvnw -B -DskipTests package" in step),
+            None,
+        )
+        first_trivy_idx = next(
+            (i for i, step in enumerate(trivy_steps) if "aquasecurity/trivy-action@" in step),
+            None,
+        )
+        self.assertIsNotNone(pkg_idx, "trivy job must package backend JAR before scanning Java dependencies")
+        self.assertIsNotNone(first_trivy_idx)
+        self.assertLess(pkg_idx, first_trivy_idx, "Backend JAR packaging must run before Trivy scans")
+
+        trivy_action_steps = [s for s in trivy_steps if "aquasecurity/trivy-action@" in s]
+        self.assertEqual(len(trivy_action_steps), 4)
+        fs_sarif, cfg_sarif, sbom_step, crit_gate = trivy_action_steps
+        for token in ("scan-type: fs", "scanners: vuln", "format: sarif", "severity: HIGH,CRITICAL", "limit-severities-for-sarif: true", "ignore-unfixed: true", "exit-code: '0'"):
+            self.assertIn(token, fs_sarif)
+        for token in ("scan-type: config", "format: sarif", "severity: HIGH,CRITICAL", "limit-severities-for-sarif: true", "exit-code: '0'", "cache: false", "skip-setup-trivy: true"):
+            self.assertIn(token, cfg_sarif)
+        for token in ("scan-type: fs", "format: cyclonedx", "output: sbom-cyclonedx.json", "cache: false", "skip-setup-trivy: true"):
+            self.assertIn(token, sbom_step)
+        for token in ("scan-type: fs", "scanners: vuln", "severity: CRITICAL", "ignore-unfixed: true", "exit-code: '1'", "cache: false", "skip-setup-trivy: true"):
+            self.assertIn(token, crit_gate)
+        self.assertNotIn("contents: write", trivy)
+        self.assertIn("category: trivy-fs", trivy)
+        self.assertIn("category: trivy-config", trivy)
+        self.assertIn("actions/upload-artifact@", trivy)
+
+        codeql = jobs["codeql"]
+        self.assertNotIn("contents: write", codeql)
+        for token in (
+            "java-kotlin",
+            "javascript-typescript",
+            "build-mode: manual",
+            "queries: security-extended",
+            "./mvnw -B -DskipTests compile",
+            'category: "/language:${{ matrix.language }}"',
+            "github/codeql-action/init@",
+            "github/codeql-action/analyze@",
+        ):
+            self.assertIn(token, codeql)
+
+    def test_pr_lint_and_coverage_quality_gates_are_enforced_safely(self):
+        for wf in self._workflow_files():
+            self.assertNotIn(
+                "pull_request_target",
+                wf.read_text(encoding="utf-8"),
+                f"{wf.name} must not use pull_request_target",
+            )
+
+        pr_lint = (WORKFLOWS_DIR / "pr-lint.yml").read_text(encoding="utf-8")
+        top_section, jobs = self._split_jobs(pr_lint)
+        self.assertNotIn(": write", top_section)
+        self.assertEqual(set(jobs.keys()), {"conventional-title"})
+        self.assertIn("permissions: {}", jobs["conventional-title"])
+        self.assertNotIn("actions/checkout", pr_lint)
+        self.assertIn("PR_TITLE: ${{ github.event.pull_request.title }}", pr_lint)
+
+        ci_text = (WORKFLOWS_DIR / "ci.yml").read_text(encoding="utf-8")
+        self.assertIn("tools/dev.py verify --report-dir .local/ci-coverage", ci_text)
+        self.assertIn("tools/coverage_summary.py .local/ci-coverage", ci_text)
+        self.assertIn("name: coverage-reports", ci_text)
+
+        pom_text = (ROOT / "backend" / "pom.xml").read_text(encoding="utf-8")
+        for token in (
+            "jacoco-maven-plugin",
+            "jacoco-unit-check",
+            "jacoco-integration-check",
+            "<minimum>0.25</minimum>",
+            "<minimum>0.60</minimum>",
+        ):
+            self.assertIn(token, pom_text)
+
+        vite_text = (ROOT / "frontend" / "vite.config.ts").read_text(encoding="utf-8")
+        for token in ("provider: 'v8'", "json-summary", "lines: 75", "branches: 75"):
+            self.assertIn(token, vite_text)
+
+        pkg_text = (ROOT / "frontend" / "package.json").read_text(encoding="utf-8")
+        self.assertIn('"test:coverage": "vitest run --coverage"', pkg_text)
+        self.assertIn("npm run test:coverage", pkg_text)
 
 
 if __name__ == "__main__":
