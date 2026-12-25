@@ -1,0 +1,13 @@
+# Default repository owner for all changes
+* @tanghui-sydk007
+
+# High-risk boundaries: CI/CD workflows, security/auth, database migrations, container delivery, and rules
+/.github/ @tanghui-sydk007
+/AGENTS.md @tanghui-sydk007
+/SECURITY.md @tanghui-sydk007
+/Dockerfile @tanghui-sydk007
+/compose*.yaml @tanghui-sydk007
+/ops/ @tanghui-sydk007
+/tools/ @tanghui-sydk007
+/backend/src/main/java/io/github/aiops/workbench/security/ @tanghui-sydk007
+/backend/src/main/resources/db/migration/ @tanghui-sydk007
