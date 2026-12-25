@@ -1,0 +1,147 @@
+name: Workbench Release CD
+
+# Controlled Continuous Delivery (artifact + immutable OCI image publishing; never auto-deploys to production).
+# Runs ONLY on an authorized semantic version tag (vX.Y.Z) or an explicit manual workflow_dispatch dry-run/publish.
+on:
+  push:
+    tags:
+      - 'v[0-9]*.[0-9]*.[0-9]*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version label for dry-run or controlled publish (e.g. v0.2.0)'
+        required: true
+        type: string
+      publish:
+        description: 'Publish to GHCR and GitHub Releases (leave false for dry-run verification)'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: workbench-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify-and-package:
+    name: Verify, build JAR and OCI image
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+          cache-dependency-path: backend/pom.xml
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: frontend/package.json
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Validate release version and run full verification gate
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_PUBLISH: ${{ inputs.publish }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" == "push" ]]; then
+            RELEASE_VERSION="$REF_NAME"
+            SHOULD_PUBLISH="true"
+          else
+            RELEASE_VERSION="$INPUT_VERSION"
+            SHOULD_PUBLISH="$INPUT_PUBLISH"
+          fi
+          if [[ ! "$RELEASE_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Invalid semantic version tag: must match vX.Y.Z" >&2
+            exit 1
+          fi
+          echo "RELEASE_VERSION=$RELEASE_VERSION" >> "$GITHUB_ENV"
+          echo "SHOULD_PUBLISH=$SHOULD_PUBLISH" >> "$GITHUB_ENV"
+
+          python -I -B -X utf8 validation/check.py
+          python -I -B -X utf8 -m unittest discover -s tools
+          python -I -B -X utf8 -m unittest discover -s ops/sandbox
+          if [[ -d ops/delivery ]]; then
+            python -I -B -X utf8 -m unittest discover -s ops/delivery
+          fi
+          python -I -B -X utf8 tools/dev.py verify
+          python -I -B -X utf8 tools/dev.py build
+
+      - name: Package release artifacts and SHA-256 manifest
+        env:
+          COMMIT_SHA: ${{ github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist-release
+          cp backend/target/workbench.jar "dist-release/workbench-${RELEASE_VERSION}.jar"
+          (
+            cd dist-release
+            sha256sum "workbench-${RELEASE_VERSION}.jar" > SHA256SUMS.txt
+          )
+          cat > dist-release/release-manifest.json <<EOF
+          {
+            "version": "${RELEASE_VERSION}",
+            "commit": "${COMMIT_SHA}",
+            "artifact": "workbench-${RELEASE_VERSION}.jar",
+            "builtAt": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          }
+          EOF
+
+      - name: Build OCI container image
+        env:
+          REPO_OWNER_AND_NAME: ${{ github.repository }}
+          COMMIT_SHA: ${{ github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          IMAGE_REPO="ghcr.io/${REPO_OWNER_AND_NAME,,}"
+          BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          echo "IMAGE_REPO=$IMAGE_REPO" >> "$GITHUB_ENV"
+          docker build \
+            --build-arg "APP_VERSION=${RELEASE_VERSION}" \
+            --build-arg "VCS_REF=${COMMIT_SHA}" \
+            --build-arg "BUILD_DATE=${BUILD_DATE}" \
+            -t "${IMAGE_REPO}:${RELEASE_VERSION}" \
+            -t "${IMAGE_REPO}:sha-${COMMIT_SHA:0:12}" \
+            .
+
+      - name: Publish OCI image to GHCR and create GitHub Release
+        if: env.SHOULD_PUBLISH == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REGISTRY_ACTOR: ${{ github.actor }}
+          COMMIT_SHA: ${{ github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$REGISTRY_ACTOR" --password-stdin
+          docker push "${IMAGE_REPO}:${RELEASE_VERSION}"
+          docker push "${IMAGE_REPO}:sha-${COMMIT_SHA:0:12}"
+          IMAGE_DIGEST="$(docker inspect --format='{{index .RepoDigests 0}}' "${IMAGE_REPO}:${RELEASE_VERSION}")"
+          echo "Published immutable image: ${IMAGE_DIGEST}" | tee -a "$GITHUB_STEP_SUMMARY"
+
+          gh release create "$RELEASE_VERSION" \
+            "dist-release/workbench-${RELEASE_VERSION}.jar" \
+            "dist-release/SHA256SUMS.txt" \
+            "dist-release/release-manifest.json" \
+            --target "$COMMIT_SHA" \
+            --title "AI Operations Workbench ${RELEASE_VERSION}" \
+            --notes "Immutable release built from commit \`${COMMIT_SHA}\`. Container image: \`${IMAGE_DIGEST}\`."
