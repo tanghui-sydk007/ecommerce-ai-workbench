@@ -14,10 +14,16 @@ import {
   type ActionKind,
   type AuditEntry,
   type FieldKind,
-  type FormalSession,
   type GrantEntry,
   type WorkspaceKind,
 } from './accessApi'
+import {
+  clearFormalSession,
+  formalSession,
+  sessionEpoch,
+  sessionNotice,
+  setFormalSession,
+} from './sessionStore'
 
 const MAX_REASON_LENGTH = 300
 
@@ -27,7 +33,7 @@ const error = ref('')
 const feedback = ref('')
 
 // Session stays strictly in memory; never written to sessionStorage or localStorage.
-const session = ref<FormalSession | null>(null)
+const session = formalSession
 
 const merchantId = ref('')
 const username = ref('')
@@ -49,6 +55,7 @@ const audits = ref<AuditEntry[]>([])
 let activeController: AbortController | null = null
 let sessionSeq = 0
 let querySeq = 0
+let clearingLocally = false
 
 function abortActiveRequest() {
   if (activeController) {
@@ -100,7 +107,12 @@ function clearSessionState(clearLoginIdentity = false) {
   sessionSeq += 1
   querySeq += 1
   abortActiveRequest()
-  session.value = null
+  clearingLocally = true
+  try {
+    clearFormalSession()
+  } finally {
+    clearingLocally = false
+  }
   clearQueryResults()
   clearSecrets()
   resetAdminForm()
@@ -116,6 +128,21 @@ function switchMode(next: 'LOCAL' | 'OIDC') {
   clearSecrets()
   clearStatus()
 }
+
+watch(sessionEpoch, () => {
+  if (!session.value && !clearingLocally) {
+    sessionSeq += 1
+    querySeq += 1
+    abortActiveRequest()
+    clearQueryResults()
+    clearSecrets()
+    resetAdminForm()
+    clearStatus()
+    if (sessionNotice.value) {
+      error.value = sessionNotice.value
+    }
+  }
+}, { flush: 'sync' })
 
 watch(storeId, () => {
   querySeq += 1
@@ -174,7 +201,7 @@ async function handleSignIn() {
       ? await loginLocal(merchantId.value, username.value, password.value, { signal: controller.signal })
       : await loginOidc(oidcToken.value, { signal: controller.signal })
     if (mySessionSeq !== sessionSeq) return
-    session.value = nextSession
+    setFormalSession(nextSession)
     feedback.value = `已建立正式会话（${nextSession.authMethod}）：${nextSession.displayName}`
   } catch (err) {
     if (mySessionSeq === sessionSeq) {
@@ -320,6 +347,11 @@ async function handleGrant() {
     return
   }
   try {
+    if (mySessionSeq !== sessionSeq || !session.value) {
+      finishController(controller)
+      busy.value = false
+      return
+    }
     const { committed } = await loadScopeLists(token, targetStore, targetUser, controller.signal)
     if (committed) {
       feedback.value = changed ? '字段授权已生效并写入审计日志。' : '该授权已存在，无需重复写入。'
@@ -369,6 +401,11 @@ async function handleRevoke(entry: GrantEntry) {
     return
   }
   try {
+    if (mySessionSeq !== sessionSeq || !session.value) {
+      finishController(controller)
+      busy.value = false
+      return
+    }
     const { committed } = await loadScopeLists(token, entry.storeId, entry.subjectId, controller.signal)
     if (committed) {
       feedback.value = '已即时撤权，目标成员下次读取/导出/重放将立即被拒。'

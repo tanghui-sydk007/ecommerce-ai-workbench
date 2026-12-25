@@ -2,6 +2,7 @@ import { createApp, nextTick } from 'vue'
 import { afterEach, expect, it, vi } from 'vitest'
 import { ApiError, loginOidc } from './accessApi'
 import AccessSettingsPanel from './AccessSettingsPanel.vue'
+import { clearFormalSession } from './sessionStore'
 
 let app: ReturnType<typeof createApp>
 
@@ -41,6 +42,7 @@ async function clickText(label: string) {
 
 afterEach(() => {
   app?.unmount()
+  clearFormalSession()
   document.body.replaceChildren()
   sessionStorage.clear()
   localStorage.clear()
