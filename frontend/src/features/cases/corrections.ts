@@ -69,6 +69,7 @@ export interface CorrectionView {
   dueAt: string | null
   revision: number
   closed: boolean
+  superseded?: boolean
   closedAt: string | null
   reopenCount: number
   linkedCaseCount: number

@@ -406,6 +406,8 @@ class CorrectionDeskIT {
                 UUID.randomUUID(), EvidenceKind.OBSERVATION, "manual-qa", "obs-12", "1",
                 "45 mm", "V2", null, Coverage.CLEAR, "shot/obs-12.png", T12, T12.plusSeconds(10)));
         assertEquals(1, reopenedCorr1.reopenCount());
+        assertTrue(reopenedCorr1.closed(), "Superseded correction must remain closed so only corr2 is active");
+        assertTrue(reopenedCorr1.superseded(), "Superseded reopened correction must report superseded=true");
         var case1After = corrections.board(shop, null).cases().stream()
                 .filter(c -> c.caseId().equals(case1)).findFirst().orElseThrow();
         assertFalse(case1After.closed(), "Dependent Case 1 must still reopen when corr1 is superseded by corr2");
@@ -495,7 +497,16 @@ class CorrectionDeskIT {
         actAs(merchant, staffA);
         assertThrows(AccessDeniedException.class, () -> corrections.board(otherShop, null));
 
-        // Direct runtime-role RLS negative test: SUMMARY READ-only user cannot INSERT into ledgers.
+        // CloseRequest rejects residualRisk/reviewCondition on non-UNRESOLVED_STOPPED.
+        assertThrows(IllegalArgumentException.class, () -> new CloseRequest(
+                UUID.randomUUID(), ClosureResult.RESOLVED, "ok", "leftover-risk", null));
+
+        // Nominating an out-of-store / cross-merchant ownerId or verifierId is rejected by correction_subject_eligible.
+        assertThrows(IllegalArgumentException.class, () -> corrections.dispatch(shop, new DispatchRequest(
+                UUID.randomUUID(), "L-JP", "image-9", "img9-35mm",
+                "35 mm", "V2", null, T10, outsider, staffA, T12)));
+
+        // Direct runtime-role RLS negative tests: SUMMARY READ-only user cannot INSERT into ledgers or invoke reopen helper.
         assertThrows(DataAccessException.class, () -> new TransactionTemplate(runtimeTx).executeWithoutResult(st -> {
             runtimeJdbc.sql("select set_config('workbench.merchant', ?, true), set_config('workbench.subject', ?, true)")
                     .params(merchant.toString(), readOnlyUser.toString()).query((rs, n) -> rs.getString(1)).single();
@@ -510,7 +521,21 @@ class CorrectionDeskIT {
                     readOnlyUser, UUID.randomUUID()).update();
         }), "Read-only runtime actor must be blocked by RESTRICTIVE FOR INSERT RLS on case_correction_evidence");
 
-        // Revoking ORIGINAL READ on case1 hides case1 from staffA's board() and blocks mutations.
+        assertThrows(DataAccessException.class, () -> new TransactionTemplate(runtimeTx).executeWithoutResult(st -> {
+            runtimeJdbc.sql("select set_config('workbench.merchant', ?, true), set_config('workbench.subject', ?, true)")
+                    .params(merchant.toString(), readOnlyUser.toString()).query((rs, n) -> rs.getString(1)).single();
+            runtimeJdbc.sql("select reopen_invalidated_case_closures(?, ?, cast(null as uuid), false, false, false, 'unauthorized')")
+                    .params(shop, first.id()).query(Integer.class).single();
+        }), "Read-only runtime actor must be blocked from calling reopen_invalidated_case_closures");
+
+        // Attach a requirement and close case1 BEFORE revoking ORIGINAL READ, then verify RLS hides both
+        // from board.cases(), linkedCaseCount, and direct runtime-role SELECT on case_requirement & case_closure.
+        corrections.addRequirement(shop, case1, new RequirementRequest(
+                UUID.randomUUID(), "img-before-revoke", ProofKind.DISPLAY_CHANGE, true, first.id(), staffA, staffA, T12));
+        corrections.closeCase(shop, case1, new CloseRequest(
+                UUID.randomUUID(), ClosureResult.UNRESOLVED_STOPPED, "暂止", "渠道未回执", "补齐回执后复查"));
+        assertEquals(1, corrections.board(shop, null).corrections().getFirst().linkedCaseCount());
+
         provision(merchant, staffA, admin -> admin.sql("""
                 delete from object_access
                 where merchant_id = ? and subject_id = ? and store_id = ?
@@ -520,6 +545,18 @@ class CorrectionDeskIT {
         var boardAfterRevoke = corrections.board(shop, null);
         assertTrue(boardAfterRevoke.cases().stream().noneMatch(c -> c.caseId().equals(case1)),
                 "Revoking ORIGINAL READ must exclude case1 from board.cases()");
+        assertEquals(0, boardAfterRevoke.corrections().getFirst().linkedCaseCount(),
+                "Revoking ORIGINAL READ must exclude case1 from linkedCaseCount via requirement_scope RLS");
+        new TransactionTemplate(runtimeTx).executeWithoutResult(st -> {
+            runtimeJdbc.sql("select set_config('workbench.merchant', ?, true), set_config('workbench.subject', ?, true)")
+                    .params(merchant.toString(), staffA.toString()).query((rs, n) -> rs.getString(1)).single();
+            int visibleReqs = runtimeJdbc.sql("select count(*) from case_requirement where object_id = ?")
+                    .param(case1).query(Integer.class).single();
+            int visibleClosures = runtimeJdbc.sql("select count(*) from case_closure where case_object_id = ?")
+                    .param(case1).query(Integer.class).single();
+            assertEquals(0, visibleReqs, "Direct SELECT on case_requirement must return 0 after ORIGINAL revoke");
+            assertEquals(0, visibleClosures, "Direct SELECT on case_closure must return 0 after ORIGINAL revoke");
+        });
         assertThrows(AccessDeniedException.class, () -> corrections.addRequirement(shop, case1,
                 new RequirementRequest(UUID.randomUUID(), "after-revoke", ProofKind.COMMUNICATION, true, null, staffA, staffA, T12)));
     }

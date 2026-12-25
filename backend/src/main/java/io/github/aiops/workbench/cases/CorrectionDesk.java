@@ -149,6 +149,9 @@ public class CorrectionDesk {
             if (result == ClosureResult.UNRESOLVED_STOPPED && (blank(residualRisk) || blank(reviewCondition))) {
                 throw new IllegalArgumentException("UNRESOLVED_STOPPED requires residualRisk and reviewCondition");
             }
+            if (result != ClosureResult.UNRESOLVED_STOPPED && (!blank(residualRisk) || !blank(reviewCondition))) {
+                throw new IllegalArgumentException("residualRisk and reviewCondition are only allowed for UNRESOLVED_STOPPED");
+            }
         }
     }
 
@@ -159,7 +162,7 @@ public class CorrectionDesk {
     public record CorrectionView(UUID id, String mapping, String slotKey, String goalKey, String expectedValue,
                                  String targetRev, String operationRef, Instant changedAt,
                                  UUID ownerId, UUID verifierId, Instant dueAt, long revision,
-                                 boolean closed, Instant closedAt, int reopenCount, int linkedCaseCount,
+                                 boolean closed, boolean superseded, Instant closedAt, int reopenCount, int linkedCaseCount,
                                  CorrectionStatus status, List<EvidenceRecord> evidence,
                                  List<ClosureView> closures, boolean reused) {}
 
@@ -1002,14 +1005,15 @@ public class CorrectionDesk {
         var status = CorrectionRules.evaluateCorrection(row.spec(), evidence);
         var closures = loadClosures(merchantId, storeId, SubjectKind.CORRECTION, correctionId);
         int reopenCount = (int) closures.stream().filter(c -> c.reopenedAt() != null).count();
-        boolean closed = row.closedAt() != null && (closures.isEmpty() || closures.getLast().reopenedAt() == null);
+        boolean closed = row.closedAt() != null;
+        boolean superseded = closed && !closures.isEmpty() && closures.getLast().reopenedAt() != null;
         int linkedCases = jdbc.sql("""
                 select count(distinct object_id) from case_requirement
                 where merchant_id = ? and store_id = ? and correction_id = ? and status <> 'EXCLUDED'
                 """).params(merchantId, storeId, correctionId).query(Integer.class).single();
         return new CorrectionView(row.id(), row.mapping(), row.slotKey(), row.goalKey(), row.expectedValue(),
                 row.targetRev(), row.operationRef(), row.changedAt(), row.ownerId(), row.verifierId(),
-                row.dueAt(), row.revision(), closed, row.closedAt(), reopenCount, linkedCases,
+                row.dueAt(), row.revision(), closed, superseded, row.closedAt(), reopenCount, linkedCases,
                 status, evidence, closures, reused);
     }
 

@@ -150,9 +150,12 @@ CREATE TABLE case_closure (
         OR (subject_kind = 'CORRECTION' AND correction_id IS NOT NULL AND case_object_id IS NULL)
     ),
     CHECK (
-        (result = 'UNRESOLVED_STOPPED')
-        = (residual_risk IS NOT NULL AND length(trim(residual_risk)) > 0
-           AND review_condition IS NOT NULL AND length(trim(review_condition)) > 0)
+        (result = 'UNRESOLVED_STOPPED'
+            AND residual_risk IS NOT NULL AND length(trim(residual_risk)) > 0
+            AND review_condition IS NOT NULL AND length(trim(review_condition)) > 0)
+        OR (result <> 'UNRESOLVED_STOPPED'
+            AND residual_risk IS NULL
+            AND review_condition IS NULL)
     )
 );
 
@@ -283,8 +286,9 @@ ALTER TABLE case_requirement ENABLE ROW LEVEL SECURITY;
 ALTER TABLE case_requirement FORCE ROW LEVEL SECURITY;
 CREATE POLICY requirement_scope ON case_requirement USING (
     EXISTS (
-        SELECT 1 FROM case_contact c
-        WHERE (c.merchant_id, c.store_id, c.object_id) =
+        SELECT 1 FROM assignment a
+        WHERE a.workspace = 'CASE' AND a.requires_original
+          AND (a.merchant_id, a.store_id, a.object_id) =
               (case_requirement.merchant_id, case_requirement.store_id, case_requirement.object_id)
     )
 );
@@ -356,8 +360,9 @@ CREATE POLICY closure_scope ON case_closure USING (
     merchant_id = nullif(current_setting('workbench.merchant', true), '')::uuid
     AND (
         (subject_kind = 'CASE' AND EXISTS (
-            SELECT 1 FROM case_contact c
-            WHERE (c.merchant_id, c.store_id, c.object_id) =
+            SELECT 1 FROM assignment a
+            WHERE a.workspace = 'CASE' AND a.requires_original
+              AND (a.merchant_id, a.store_id, a.object_id) =
                   (case_closure.merchant_id, case_closure.store_id, case_closure.case_object_id)
         ))
         OR (subject_kind = 'CORRECTION' AND EXISTS (
@@ -496,6 +501,7 @@ BEGIN
     IF NOT EXISTS (
         SELECT 1 FROM public.object_access g
          WHERE g.merchant_id = caller_merchant
+           AND g.subject_id = caller_subject
            AND g.store_id = p_store
            AND g.workspace IN ('CASE', 'PRODUCT')
            AND g.field_name = 'SUMMARY'

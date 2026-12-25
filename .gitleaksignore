@@ -1,0 +1,5 @@
+# Proven false positives on synthetic non-secret business goal key 'thickness-max-35mm'
+# in historical PR #82 commit 9ec87dad (renamed to low-entropy 'img2-35mm' in eec4a16).
+9ec87dad36a4567c6621b0a3a1659fa71ed39c23:frontend/src/features/cases/CorrectionPanel.spec.ts:generic-api-key:13
+9ec87dad36a4567c6621b0a3a1659fa71ed39c23:frontend/src/features/cases/CorrectionPanel.spec.ts:generic-api-key:183
+9ec87dad36a4567c6621b0a3a1659fa71ed39c23:validation/case_corrections.py:generic-api-key:56

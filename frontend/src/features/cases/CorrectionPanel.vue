@@ -110,8 +110,9 @@ async function dispatchCorrection() {
 
 async function updateCorrectionTarget(c: CorrectionView) {
   if (props.busy) return
-  if (!targetUpdateReason.value.trim()) {
-    notice.value = '变更纠正目标须填写明确理由，并按新目标重新核验。'
+  if (!goalKey.value.trim() || !expectedValue.value.trim() || !targetRev.value.trim()
+      || !changedAt.value.trim() || !targetUpdateReason.value.trim()) {
+    notice.value = '变更纠正目标须完整填写目标键、期望值、目标修订、变更时间与理由，并按新目标重新核验。'
     return
   }
   const saved = await props.load(['corrections', c.id, 'target'], {
@@ -308,7 +309,7 @@ watch(() => props.session, () => void refresh(), { immediate: true })
             <strong>{{ c.mapping }} · {{ c.slotKey }} · {{ c.goalKey }}</strong>
             <p class="case-muted">
               目标 {{ c.expectedValue }}（{{ c.targetRev }}） · 关联问题 {{ c.linkedCaseCount }} 个 · 修订 v{{ c.revision }}
-              · {{ c.closed ? '已完成' : '进行中' }} · 重开 {{ c.reopenCount }} 次
+              · {{ c.superseded ? '已重开（已归并至活跃纠正）' : (c.closed ? '已完成' : '进行中') }} · 重开 {{ c.reopenCount }} 次
             </p>
             <p>
               当前页面：<b>{{ displayStateLabels[c.status.currentDisplay] }}</b> ·
@@ -408,6 +409,8 @@ watch(() => props.session, () => void refresh(), { immediate: true })
             </div>
             <p v-for="cl in cs.closures" :key="cl.closureId" class="case-muted">
               第 {{ cl.cycle }} 轮：{{ closureResultLabels[cl.result] }}（{{ staff[cl.actorId] || cl.actorId }} · {{ when(cl.closedAt) }}）
+              <template v-if="cl.residualRisk"> · 残余风险：{{ cl.residualRisk }}</template>
+              <template v-if="cl.reviewCondition"> · 复查条件：{{ cl.reviewCondition }}</template>
               <template v-if="cl.reopenedAt"> → 已重开（{{ when(cl.reopenedAt) }} · {{ cl.reopenReason }}）</template>
             </p>
           </article>
