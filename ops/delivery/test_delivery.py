@@ -163,8 +163,13 @@ class ContainerDeliveryContractTest(unittest.TestCase):
             for line in svc_lines:
                 stripped = line.strip()
                 indent = len(line) - len(line.lstrip(" "))
-                if indent == 4 and stripped == "ports:":
-                    in_ports = True
+                if indent == 4 and stripped.startswith("ports:"):
+                    inline = stripped[len("ports:"):].strip()
+                    if inline:
+                        port_entries.append(inline)
+                        in_ports = False
+                    else:
+                        in_ports = True
                     continue
                 if in_ports and indent <= 4:
                     in_ports = False
@@ -179,6 +184,10 @@ class ContainerDeliveryContractTest(unittest.TestCase):
                     r"""^-\s*["']?127\.0\.0\.1:""",
                     f"App host port must bind 127.0.0.1 loopback only: {port_entries[0]}",
                 )
+
+        # Ensure non-web migration mode (--spring.main.web-application-type=none) is supported by SecurityConfiguration.
+        sec_cfg = (ROOT / "backend/src/main/java/io/github/aiops/workbench/security/SecurityConfiguration.java").read_text(encoding="utf-8")
+        self.assertIn("@ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)", sec_cfg)
 
     def test_delivery_readme_documents_runbook_migration_and_probes(self):
         text = DELIVERY_README.read_text(encoding="utf-8")
