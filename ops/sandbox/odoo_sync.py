@@ -715,6 +715,98 @@ def sync_readonly(
     )
 
 
+UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE)
+ALLOWED_WORKSPACES = frozenset({"PRODUCT", "CASE"})
+MAX_PUSH_BATCH = 500
+
+
+def _default_workbench_push_transport(
+    endpoint: str, payload: dict[str, Any], token: str, timeout: float
+) -> dict[str, Any]:
+    body = json.dumps(payload, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")
+    req = urllib.request.Request(
+        endpoint,
+        data=body,
+        method="POST",
+        headers={
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "Authorization": f"Bearer {token}",
+        },
+    )
+    opener = _build_direct_opener()
+    try:
+        with opener.open(req, timeout=timeout) as resp:
+            status = getattr(resp, "status", 200)
+            if status < 200 or status >= 300:
+                raise OdooTransportError(f"Workbench ingest returned HTTP {status}")
+            raw = resp.read(MAX_RESPONSE_BYTES + 1)
+            if len(raw) > MAX_RESPONSE_BYTES:
+                raise OdooTransportError(f"Workbench ingest response exceeded {MAX_RESPONSE_BYTES} bytes")
+    except OdooTransportError:
+        raise
+    except urllib.error.HTTPError as exc:
+        raise OdooTransportError(f"Workbench ingest HTTP error {exc.code}") from None
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        raise OdooTransportError(f"Workbench ingest transport failed: {type(exc).__name__}") from None
+
+    try:
+        parsed = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise OdooTransportError("Workbench ingest returned invalid UTF-8 JSON") from exc
+    if not isinstance(parsed, dict):
+        raise OdooTransportError("Workbench ingest response must be a JSON object")
+    return parsed
+
+
+def push_envelopes(
+    envelopes: tuple[dict[str, Any], ...] | list[dict[str, Any]],
+    *,
+    push_url: str,
+    api_token: str,
+    store_id: str,
+    workspace: str,
+    object_id: str,
+    timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+    allow_remote_https: bool = False,
+    transport: Callable[[str, dict[str, Any], str, float], dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Push validated contract v1.0 envelopes to /api/v1/connectors/ingest using a proxy-free, DNS-pinned opener."""
+    base = validate_base_url(push_url, allow_remote_https=allow_remote_https)
+    if not isinstance(api_token, str) or not api_token.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in api_token):
+        raise ValueError("api_token must be a non-empty single-line Bearer token")
+    if not isinstance(store_id, str) or not UUID_RE.fullmatch(store_id.strip()):
+        raise ValueError("store_id must be a valid UUID")
+    if not isinstance(object_id, str) or not UUID_RE.fullmatch(object_id.strip()):
+        raise ValueError("object_id must be a valid UUID")
+    if workspace not in ALLOWED_WORKSPACES:
+        raise ValueError(f"workspace must be one of {sorted(ALLOWED_WORKSPACES)}")
+    if isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, (int, float)) or not math.isfinite(timeout_seconds):
+        raise ValueError("timeout_seconds must be a finite number")
+    if timeout_seconds <= 0 or timeout_seconds > MAX_TIMEOUT_SECONDS:
+        raise ValueError(f"timeout_seconds must be in (0, {MAX_TIMEOUT_SECONDS}]")
+    items = list(envelopes)
+    if len(items) > MAX_PUSH_BATCH:
+        raise ValueError(f"Batch size {len(items)} exceeds maximum {MAX_PUSH_BATCH}")
+
+    endpoint = f"{base}/api/v1/connectors/ingest"
+    payload = {
+        "storeId": store_id.strip(),
+        "workspace": workspace,
+        "objectId": object_id.strip(),
+        "envelopes": items,
+    }
+    send = transport or _default_workbench_push_transport
+    try:
+        return send(endpoint, payload, api_token.strip(), float(timeout_seconds))
+    except OdooTransportError as exc:
+        raise OdooTransportError(_redact_secret(str(exc), api_token.strip())) from None
+    except Exception as exc:  # noqa: BLE001
+        raise OdooTransportError(
+            _redact_secret(f"Workbench ingest transport error: {type(exc).__name__}", api_token.strip())
+        ) from None
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="Read-only Odoo Community sandbox JSON-RPC envelope sync")
     parser.add_argument("--url", default="http://127.0.0.1:18069", help="Loopback Odoo URL (default http://127.0.0.1:18069)")
@@ -724,14 +816,31 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--data-class", default="SANDBOX", choices=sorted(SANDBOX_SYNC_DATA_CLASSES))
     parser.add_argument("--limit", type=int, default=200, help="Max rows per model (1..1000)")
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_SECONDS, help="RPC timeout seconds")
-    parser.add_argument("--allow-remote-https", action="store_true", help="Allow remote HTTPS Odoo endpoint")
+    parser.add_argument("--allow-remote-https", action="store_true", help="Allow remote HTTPS endpoint")
     parser.add_argument("--output", help="Optional output JSON file path (prints to stdout when omitted)")
+    parser.add_argument("--push-url", help="Optional workbench base URL to POST /api/v1/connectors/ingest")
+    parser.add_argument("--store-id", help="Target store UUID (required with --push-url)")
+    parser.add_argument("--workspace", default="PRODUCT", choices=sorted(ALLOWED_WORKSPACES))
+    parser.add_argument("--object-id", help="Target scope object UUID (required with --push-url)")
     args = parser.parse_args(argv)
 
     api_key = os.environ.get("ODOO_API_KEY", "")
     if not api_key:
         print("ODOO_API_KEY environment variable is required (never pass secrets on the command line).", file=sys.stderr)
         return 2
+
+    push_token = ""
+    if args.push_url:
+        push_token = os.environ.get("WORKBENCH_API_TOKEN", "")
+        if not push_token.strip():
+            print(
+                "WORKBENCH_API_TOKEN environment variable is required with --push-url (never pass tokens on the command line).",
+                file=sys.stderr,
+            )
+            return 2
+        if not args.store_id or not args.object_id:
+            print("--store-id and --object-id are required when --push-url is specified.", file=sys.stderr)
+            return 2
 
     try:
         client = OdooJsonRpcClient(
@@ -755,7 +864,7 @@ def main(argv: list[str]) -> int:
     encoded = json.dumps(list(result.envelopes), indent=2, ensure_ascii=False, allow_nan=False)
     if args.output:
         Path(args.output).write_text(encoded + "\n", encoding="utf-8")
-    else:
+    elif not args.push_url:
         print(encoded)
 
     for model, idx, msg in result.normalization_errors:
@@ -770,7 +879,28 @@ def main(argv: list[str]) -> int:
         f"rejected={result.report.rejected} skipped={len(result.normalization_errors)}",
         file=sys.stderr,
     )
-    return 0 if (not result.normalization_errors and result.report.rejected == 0 and result.report.conflicted == 0) else 1
+
+    push_failed = False
+    if args.push_url:
+        try:
+            push_report = push_envelopes(
+                result.envelopes,
+                push_url=args.push_url,
+                api_token=push_token,
+                store_id=args.store_id,
+                workspace=args.workspace,
+                object_id=args.object_id,
+                timeout_seconds=args.timeout,
+                allow_remote_https=args.allow_remote_https,
+            )
+        except (ValueError, OdooTransportError) as exc:
+            print(f"Push failed: {exc}", file=sys.stderr)
+            return 2
+        print(json.dumps(push_report, indent=2, ensure_ascii=False, allow_nan=False))
+        push_failed = bool(push_report.get("rejected", 0) or push_report.get("conflicted", 0))
+
+    has_sync_errors = bool(result.normalization_errors or result.report.rejected or result.report.conflicted)
+    return 0 if (not has_sync_errors and not push_failed) else 1
 
 
 if __name__ == "__main__":

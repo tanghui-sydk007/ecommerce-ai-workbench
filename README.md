@@ -35,9 +35,10 @@ python3 -m http.server 3000 --bind 127.0.0.1 --directory prototype
 | 商品路径 | [按店铺审定与登记供货](./docs/商品与内容.md#review)，[英日稿件逐句核对、反查和交付](./docs/商品与内容.md#copies)，[员工试问](./docs/商品与内容.md#questions)。仅使用合成资料、本地固定句式与规则。 |
 | R1B · #14 | [页面与素材核验](#display)可按位置回读交付凭据、所见现状和改版结果。当前覆盖合成文件与人工证明，位置完成记录独立于问题结案。 |
 | 里程碑 04 · 公共底座 | **已完成收口**（3/3 议题全部实现，均通过 4/4 `Workbench CI` 与独立复审）：**[#40 正式双轨认证与多店字段级 RBAC](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/40)**（`V18`、`FieldSetPruner` 及 `#/settings` 正式认证与字段授权界面）、**[#39 AI 运行时底座](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/39)**（`V19`、能力目录、分层路由、预算与幂等审计）与 **[#41 外部接入 SPI 与开源沙箱契约](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/41)**（`V20`+`V21` `SANDBOX` 分级、Java/Python 契约对等、动作键对账及零依赖只读 Odoo JSON-RPC 同步适配器 `ops/sandbox/odoo_sync.py`）。详见[顶层蓝图](./docs/顶层蓝图与公共底座.md)、[外部接入契约与沙箱](./docs/外部接入契约与沙箱.md)与[团队协作与 Git 工作流](./docs/团队协作与Git工作流.md)。 |
-| 验收进度 | [R1A 本地软件验收](./docs/商品路径验收.md) 46 项全部通过，覆盖两商家、理线架和耗材、英日两站。已复查跨零点换批、同店混发、换人重启、撤权和文件回读。生产身份源、真实模型质量、真实 Odoo 容器联调、渠道结果与商家效果未验证。 |
-| 下一步 | 推进里程碑 `03 · R1B 问题处理与核验`：完成 [#15 多次来信和客服交接](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/15)（PR #34 已通过 CI 与双独立复审，待隔离运行与浏览器验收）、[#16](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/16) 与 [#17](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/17)。 |
-| 后续核验 | 里程碑发布前复验 `Workbench CI` 全套构建与隔离测试；真实模型质量、真实 Odoo 容器联调、真实渠道和商家效果分别取证。 |
+| 里程碑 05 · 公共底座 API 与全链路 | **已完成收口**（3/3 议题全部实现，均通过 4/4 `Workbench CI` 与独立复审）：**[#54 AI 运行时 HTTP API 与面板](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/54)**（`/api/v1/ai/**`、`AiRuntimePanel`、内存共享 `sessionStore` 与跨面板 401 清理）、**[#55 外部连接器 HTTP API、Odoo 推送与面板](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/55)**（`/api/v1/connectors/**`、原始信封顶层租户伪造拒绝、`ConnectorPanel` 与 `ops/sandbox/odoo_sync.py --push-url` 免代理/DNS-pinning 推送）与 **[#56 本地联调闭环与成品 HTTP 冒烟](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/56)**（Vite `/api` 代理、仅回环 `python tools/dev.py foundation` 一键启动与 `tools/dev.py verify` 成品 JAR `/api/v1/**` 全链路冒烟，默认 JAR 仍保持全线 403 fail-closed）。 |
+| 验收进度 | [R1A 本地软件验收](./docs/商品路径验收.md) 46 项全部通过，公共底座三大 `/api/v1/**` 链路已纳入成品 JAR 自动化 HTTP 冒烟与 PostgreSQL/Redis 集成测试。生产 OIDC 身份源、真实付费模型质量与计费、真实 Docker Odoo 容器同步、真实浏览器可视化 E2E、渠道结果与商家效果未验证。 |
+| 下一步 | 推进里程碑 `03 · R1B 问题处理与核验`：完成 [#15 多次来信和客服交接](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/15)（PR #34 待对齐迁移号、隔离运行与浏览器验收）、[#16](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/16) 与 [#17](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/17)。 |
+| 后续核验 | 里程碑发布前复验 `Workbench CI` 全套构建与隔离测试；生产身份源、真实模型质量、真实 Odoo 容器联调、真实渠道和商家效果分别取证。 |
 
 <a id="coordination"></a>
 
@@ -181,7 +182,8 @@ python -I -B -X utf8 tools/dev.py dev
 | `python tools/dev.py build` | 在当前目录干净安装、检查、测试并打包成 `backend/target/workbench.jar`。无需 Docker。会重建依赖和产物，先退出当前目录的开发进程。 |
 | `python tools/dev.py run` | 完整构建后启动[同源应用](http://127.0.0.1:18080)。已有最新 JAR 时加 `--skip-build`。 |
 | `python tools/dev.py demo` | 构建并启动[本机协作演示](#demo)。需要 Docker。每次使用临时服务，支持 `--skip-build`。 |
-| `python tools/dev.py verify` | 在临时目录独立构建。用全新的 PostgreSQL、Redis 做集成测试，启动成品 JAR 验收首页、资源和接口。可和 `dev` 同时运行，结束时回收临时项目、卷和目录。不会更新开发目录的 JAR。 |
+| `python tools/dev.py foundation` | 在一次性 Docker 服务上启动仅回环的正式底座管理台（`http://127.0.0.1:18080/#/settings`，开启 `workbench.auth.mode=dual` 并输出一次性随机坐标与口令），支持 `--skip-build`，不接受 `--external`。 |
+| `python tools/dev.py verify` | 在临时目录独立构建。用全新的 PostgreSQL、Redis 做集成测试，先验默认 JAR 全线 403 fail-closed，再验正式底座 `/api/v1/**` 全链路冒烟与协作演示。可和 `dev` 同时运行，结束时回收临时项目、卷和目录。不会更新开发目录的 JAR。 |
 | `python tools/dev.py stop` | 停止本工作区的开发数据库和缓存，保留数据库卷。 |
 
 <details>

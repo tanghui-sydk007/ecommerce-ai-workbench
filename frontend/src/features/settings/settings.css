@@ -142,3 +142,49 @@
   color: var(--muted, #475467);
   font-weight: 600;
 }
+
+.access-field textarea {
+  padding: 7px 10px;
+  border: 1px solid var(--line, #d0d5dd);
+  border-radius: 8px;
+  font-size: 12px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  resize: vertical;
+}
+
+.access-field-full {
+  grid-column: 1 / -1;
+}
+
+.access-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+  padding: 6px 0;
+}
+
+.access-checks label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 13px;
+}
+
+.access-row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.access-table button.primary {
+  margin-top: 0;
+  background: #1d4ed8;
+  color: #fff;
+  border-color: #1d4ed8;
+}
+
+.access-panel button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}

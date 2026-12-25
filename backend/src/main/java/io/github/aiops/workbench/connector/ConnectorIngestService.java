@@ -100,8 +100,9 @@ public class ConnectorIngestService {
 
     @Transactional
     public Connection updateConnectionStatus(ObjectKey scopeTarget, String connectionId, ConnectionStatus newStatus) {
-        if (scopeTarget == null || connectionId == null || newStatus == null) {
-            throw new IllegalArgumentException("Target, connectionId, and status are required");
+        if (scopeTarget == null || connectionId == null || !connectionId.matches(CONNECTION_ID_REGEX)
+                || newStatus == null) {
+            throw new IllegalArgumentException("Target, valid connectionId, and status are required");
         }
         requireManageAccess(scopeTarget);
         var current = loadConnection(scopeTarget.merchantId(), scopeTarget.storeId(), connectionId);
@@ -145,8 +146,10 @@ public class ConnectorIngestService {
         Instant dbNow = jdbc.sql("select clock_timestamp()").query(OffsetDateTime.class).single().toInstant();
 
         // Fail closed immediately on missing/paused/revoked connections before exposing payload validation details.
+        // Skip SQL lookup if connectionId contains NUL bytes so EnvelopeValidator rejects it cleanly without PG 22021.
         // FOR SHARE serializes against concurrent PAUSED/REVOKED updates without hiding REVOKED rows under FOR UPDATE RLS.
-        if (envelope.connectionId() != null && !envelope.connectionId().isBlank()) {
+        if (envelope.connectionId() != null && !envelope.connectionId().isBlank()
+                && envelope.connectionId().indexOf('\u0000') < 0) {
             var conn = loadConnectionForShare(scopeTarget.merchantId(), scopeTarget.storeId(), envelope.connectionId());
             if (conn.status() != ConnectionStatus.ACTIVE) {
                 throw new AccessDeniedException("Connector connection is not ACTIVE: " + conn.status());
@@ -250,10 +253,82 @@ public class ConnectorIngestService {
         return new BatchIngestReport(accepted, deduplicated, conflicted, rejected, results);
     }
 
+    /**
+     * Ingest a batch of raw JSON envelope maps so unknown or forbidden top-level keys
+     * (such as client-supplied {@code merchantId}, {@code storeId}, or {@code apiToken})
+     * are explicitly rejected instead of silently dropped during DTO binding.
+     */
+    @Transactional(propagation = Propagation.NEVER)
+    public BatchIngestReport ingestRawBatch(ObjectKey scopeTarget, List<Map<String, Object>> rawEnvelopes) {
+        if (scopeTarget == null || rawEnvelopes == null || rawEnvelopes.size() > MAX_BATCH_SIZE) {
+            throw new IllegalArgumentException("Target and bounded envelopes list (<= " + MAX_BATCH_SIZE + ") required");
+        }
+        transaction.executeWithoutResult(tx -> requireManageAccess(scopeTarget));
+
+        int accepted = 0;
+        int deduplicated = 0;
+        int conflicted = 0;
+        int rejected = 0;
+        var results = new ArrayList<IngestResult>(rawEnvelopes.size());
+        for (Map<String, Object> raw : rawEnvelopes) {
+            if (raw == null) {
+                rejected++;
+                results.add(new IngestResult(IngestStatus.REJECTED, null, null, null,
+                        List.of(new ConnectorEnvelope.ValidationError("INVALID_ENVELOPE", "$", "Envelope must not be null"))));
+                continue;
+            }
+            IngestResult item = transaction.execute(tx -> ingestRaw(scopeTarget, raw));
+            if (item == null) throw new IllegalStateException("Unexpected null ingest result");
+            results.add(item);
+            switch (item.status()) {
+                case ACCEPTED -> accepted++;
+                case DEDUPLICATED -> deduplicated++;
+                case CONFLICTED -> conflicted++;
+                case REJECTED -> rejected++;
+            }
+        }
+        return new BatchIngestReport(accepted, deduplicated, conflicted, rejected, results);
+    }
+
+    @SuppressWarnings("unchecked")
+    private IngestResult ingestRaw(ObjectKey scopeTarget, Map<String, Object> raw) {
+        requireManageAccess(scopeTarget);
+        Instant dbNow = jdbc.sql("select clock_timestamp()").query(OffsetDateTime.class).single().toInstant();
+
+        if (raw.get("connectionId") instanceof String cid && !cid.isBlank() && cid.indexOf('\u0000') < 0) {
+            var conn = loadConnectionForShare(scopeTarget.merchantId(), scopeTarget.storeId(), cid);
+            if (conn.status() != ConnectionStatus.ACTIVE) {
+                throw new AccessDeniedException("Connector connection is not ACTIVE: " + conn.status());
+            }
+            if (raw.get("sourceSystem") instanceof String ss && !conn.sourceSystem().equals(ss)) {
+                throw new AccessDeniedException("Envelope sourceSystem does not match registered connection");
+            }
+        }
+
+        var rawErrors = EnvelopeValidator.validateRawMap(raw, dbNow);
+        if (!rawErrors.isEmpty()) {
+            return new IngestResult(IngestStatus.REJECTED, null, null, null, rawErrors);
+        }
+
+        var env = new ConnectorEnvelope(
+                (String) raw.get("contractVersion"),
+                (String) raw.get("recordType"),
+                (String) raw.get("sourceSystem"),
+                (String) raw.get("connectionId"),
+                (String) raw.get("sourceEventId"),
+                (String) raw.get("sourceRevision"),
+                (String) raw.get("observedAt"),
+                (String) raw.get("receivedAt"),
+                (String) raw.get("dataClass"),
+                (String) raw.get("locator"),
+                (Map<String, Object>) raw.get("payload"));
+        return ingest(scopeTarget, env);
+    }
+
     @Transactional(readOnly = true)
     public List<StoredEnvelope> listEnvelopes(ObjectKey scopeTarget, String connectionId) {
-        if (scopeTarget == null || connectionId == null) {
-            throw new IllegalArgumentException("Target and connectionId are required");
+        if (scopeTarget == null || connectionId == null || !connectionId.matches(CONNECTION_ID_REGEX)) {
+            throw new IllegalArgumentException("Target and valid connectionId are required");
         }
         access.require(scopeTarget, Field.SUMMARY, Action.READ);
         access.require(scopeTarget, Field.ORIGINAL, Action.READ);
@@ -282,8 +357,8 @@ public class ConnectorIngestService {
 
     @Transactional(readOnly = true)
     public List<ConflictRecord> listConflicts(ObjectKey scopeTarget, String connectionId) {
-        if (scopeTarget == null || connectionId == null) {
-            throw new IllegalArgumentException("Target and connectionId are required");
+        if (scopeTarget == null || connectionId == null || !connectionId.matches(CONNECTION_ID_REGEX)) {
+            throw new IllegalArgumentException("Target and valid connectionId are required");
         }
         access.require(scopeTarget, Field.SUMMARY, Action.READ);
         access.require(scopeTarget, Field.ORIGINAL, Action.READ);
@@ -355,7 +430,8 @@ public class ConnectorIngestService {
     @Transactional
     public ActionRecord settleAction(ObjectKey scopeTarget, String actionKey,
                                      String expectedRequestDigest, String receiptRef) {
-        if (scopeTarget == null || actionKey == null || expectedRequestDigest == null
+        if (scopeTarget == null || actionKey == null || !actionKey.matches(ACTION_KEY_REGEX)
+                || expectedRequestDigest == null
                 || receiptRef == null || receiptRef.isBlank() || receiptRef.length() > 256
                 || receiptRef.indexOf('\u0000') >= 0) {
             throw new IllegalArgumentException("Valid target, actionKey, digest, and receiptRef are required");
@@ -373,9 +449,10 @@ public class ConnectorIngestService {
     /** Mark a timed-out or lost-receipt RESERVED action as UNKNOWN to block blind retries until reconciled. */
     @Transactional
     public ActionRecord markActionUnknown(ObjectKey scopeTarget, String actionKey, String detail) {
-        if (scopeTarget == null || actionKey == null || detail == null || detail.isBlank()
+        if (scopeTarget == null || actionKey == null || !actionKey.matches(ACTION_KEY_REGEX)
+                || detail == null || detail.isBlank()
                 || detail.length() > 512 || detail.indexOf('\u0000') >= 0) {
-            throw new IllegalArgumentException("Target, actionKey, and bounded detail are required");
+            throw new IllegalArgumentException("Target, valid actionKey, and bounded detail are required");
         }
         access.require(scopeTarget, Field.SUMMARY, Action.EDIT);
         var current = loadAction(scopeTarget.merchantId(), scopeTarget.storeId(), actionKey);
@@ -393,8 +470,9 @@ public class ConnectorIngestService {
     @Transactional
     public ActionRecord reconcileAction(ObjectKey scopeTarget, String actionKey, String expectedRequestDigest,
                                         boolean upstreamSucceeded, String receiptRef, String detail) {
-        if (scopeTarget == null || actionKey == null || expectedRequestDigest == null) {
-            throw new IllegalArgumentException("Target, actionKey, and expectedRequestDigest are required");
+        if (scopeTarget == null || actionKey == null || !actionKey.matches(ACTION_KEY_REGEX)
+                || expectedRequestDigest == null) {
+            throw new IllegalArgumentException("Target, valid actionKey, and expectedRequestDigest are required");
         }
         if (upstreamSucceeded) {
             if (receiptRef == null || receiptRef.isBlank() || receiptRef.length() > 256
@@ -433,8 +511,8 @@ public class ConnectorIngestService {
 
     @Transactional(readOnly = true)
     public ActionRecord getAction(ObjectKey scopeTarget, String actionKey) {
-        if (scopeTarget == null || actionKey == null) {
-            throw new IllegalArgumentException("Target and actionKey are required");
+        if (scopeTarget == null || actionKey == null || !actionKey.matches(ACTION_KEY_REGEX)) {
+            throw new IllegalArgumentException("Target and valid actionKey are required");
         }
         access.require(scopeTarget, Field.SUMMARY, Action.READ);
         var record = loadAction(scopeTarget.merchantId(), scopeTarget.storeId(), actionKey);
@@ -451,6 +529,9 @@ public class ConnectorIngestService {
     }
 
     private Connection loadConnection(UUID merchantId, UUID storeId, String connectionId) {
+        if (connectionId == null || connectionId.indexOf('\u0000') >= 0) {
+            throw new AccessDeniedException("Connector connection unavailable");
+        }
         return jdbc.sql("""
                 select store_id, connection_id, source_system, adapter_kind, status, created_by, created_at, updated_at
                 from connector_connection
@@ -460,6 +541,9 @@ public class ConnectorIngestService {
     }
 
     private Connection loadConnectionForShare(UUID merchantId, UUID storeId, String connectionId) {
+        if (connectionId == null || connectionId.indexOf('\u0000') >= 0) {
+            throw new AccessDeniedException("Connector connection unavailable");
+        }
         return jdbc.sql("""
                 select store_id, connection_id, source_system, adapter_kind, status, created_by, created_at, updated_at
                 from connector_connection
@@ -470,6 +554,9 @@ public class ConnectorIngestService {
     }
 
     private ActionRecord loadAction(UUID merchantId, UUID storeId, String actionKey) {
+        if (actionKey == null || actionKey.indexOf('\u0000') >= 0) {
+            throw new AccessDeniedException("Action record unavailable");
+        }
         return jdbc.sql("""
                 select store_id, workspace, object_id, action_key, action_kind, request_digest,
                        status, actor_id, receipt_ref, error_detail, created_at, updated_at

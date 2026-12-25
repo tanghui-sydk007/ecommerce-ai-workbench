@@ -40,6 +40,41 @@ class LauncherTest(unittest.TestCase):
             connect.assert_not_called()
             show.assert_not_called()
 
+    def test_foundation_requires_disposable_services_and_distinct_random_credentials(self):
+        with patch.object(dev.toolchain, "environment", return_value={}), patch.object(dev.toolchain, "check"), \
+                patch.object(dev, "check_jar"), patch.object(dev, "child") as child, \
+                patch.object(dev.services, "connection") as connect, patch.object(dev, "wait_for_exit"), \
+                patch.object(dev, "require_free"), patch.object(dev.smoke, "_wait_for_readiness"), \
+                patch.object(dev.smoke, "_get") as probe, patch.object(dev.foundation, "instructions") as show:
+            connect.return_value.__enter__.return_value = {}
+            dev.main(["foundation", "--skip-build"])
+            connect.assert_called_once_with({}, verify=True, external=False)
+            command, runtime, _ = child.call_args.args
+            probe.assert_called_once_with(int(runtime["SERVER_PORT"]), "/api/v1/auth/me", expected=401)
+            show.assert_called_once_with(runtime)
+            self.assertEqual("127.0.0.1", runtime["SERVER_ADDRESS"])
+            self.assertEqual("foundation", runtime["SPRING_PROFILES_ACTIVE"])
+            self.assertEqual("dual", runtime["WORKBENCH_AUTH_MODE"])
+            self.assertNotEqual(runtime["WORKBENCH_FOUNDATION_ADMIN_ID"], runtime["WORKBENCH_FOUNDATION_OPERATOR_ID"])
+            pw_admin = runtime["WORKBENCH_FOUNDATION_ADMIN_PASSWORD"]
+            pw_op = runtime["WORKBENCH_FOUNDATION_OPERATOR_PASSWORD"]
+            self.assertNotEqual(pw_admin, pw_op)
+            self.assertEqual(32, len(pw_admin))
+            self.assertEqual(32, len(pw_op))
+            self.assertNotIn(pw_admin, str(command))
+            self.assertNotIn(pw_op, str(command))
+        with patch("sys.stderr"), self.assertRaises(SystemExit):
+            dev.parse_args(["foundation", "--external"])
+
+    def test_foundation_stops_before_showing_credentials_on_occupied_port(self):
+        with patch.object(dev.toolchain, "check"), patch.object(dev.socket, "socket", side_effect=OSError), \
+                patch.object(dev.services, "connection") as connect, \
+                patch.object(dev.foundation, "instructions") as show:
+            with self.assertRaisesRegex(RuntimeError, "SERVER_PORT"):
+                dev.main(["foundation", "--skip-build"])
+            connect.assert_not_called()
+            show.assert_not_called()
+
     def test_jar_interrupt_terminates_child(self):
         peer = Mock()
         peer.poll.return_value = None
