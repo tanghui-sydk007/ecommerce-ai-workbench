@@ -521,9 +521,11 @@ async function handleIngestBatch() {
         修订冲突 <code>{{ lastReport.conflicted }}</code> ·
         拒绝 <code>{{ lastReport.rejected }}</code>
         <template v-for="(item, idx) in lastReport.results" :key="idx">
-          <div v-if="item.status === 'REJECTED' && item.errors.length">
-            第 {{ idx + 1 }} 条被拒绝：<code>{{ item.errors[0].code }}</code>（<code>{{ item.errors[0].field }}</code>：{{ item.errors[0].message }}）
-          </div>
+          <template v-if="item.status === 'REJECTED'">
+            <div v-for="(errItem, errIdx) in item.errors.slice(0, 1)" :key="errIdx">
+              第 {{ idx + 1 }} 条被拒绝：<code>{{ errItem.code }}</code>（<code>{{ errItem.field }}</code>：{{ errItem.message }}）
+            </div>
+          </template>
         </template>
       </div>
 
