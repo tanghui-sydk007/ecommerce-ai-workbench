@@ -18,7 +18,7 @@ flowchart LR
     PR --> CI["5. Workbench CI\n(Linux 隔离全量 verify +\n按需 Windows build)"]
     CI --> RV["6. 全新上下文独立审查\n(Poteto 单/双审 PASS)"]
     RV --> M1["7. 锁 SHA Squash 合入 develop\n并自动删除任务分支"]
-    M1 --> REL["8. 里程碑收口发布 PR\n(develop -> main + 双端全绿)"]
+    M1 --> REL["8. 里程碑收口发布 PR\n(release/* 或 develop -> main + 双端全绿)"]
     REL --> TAG["9. 经授权打语义化标签\nvX.Y.Z"]
     TAG --> CD["10. Workbench Release CD\n(JAR + SHA256SUMS +\n不可变 OCI 镜像推 GHCR)"]
 ```
@@ -39,7 +39,7 @@ flowchart LR
 | --- | --- | --- | --- |
 | **纯文档改动**（仅根目录或 `docs/**/*.md`） | `scope=docs` | `Offline checks` + `Workbench CI result` | 秒级反馈，不浪费构建与容器分钟数 |
 | **日常业务 PR（合入 `develop`）** | `scope=full`, `run_windows=false` | `Offline checks` + `verify on ubuntu-latest` + `Workbench CI result` | 跑全套 ESLint / `vue-tsc` / Vitest / Spring Modulith / 真 PostgreSQL+Redis 集成测试 / 成品 JAR 3 段黑盒冒烟（默认 403 + 正式 `/api/v1/**` + 协作演示）+ Python 契约测试，同时省去 2x 计费的 Windows Runner |
-| **发布与跨平台门禁** | `main` 推送、`develop -> main` PR、手动触发、或改了 `tools/**` / `mvnw.cmd` / `pom.xml` / `package*.json` / `ci.yml` | 以上全部 + **`build on windows-latest`** | 在发布主线和触碰构建/启动脚本时强制验证 Windows 合包 |
+| **发布与跨平台门禁** | `main` 推送、合入 `main` 的发布 PR（如 `release/* -> main` / `develop -> main`）、手动触发、或改了 `tools/**` / `mvnw.cmd` / `pom.xml` / `package*.json` / `ci.yml` | 以上全部 + **`build on windows-latest`** | 在发布主线和触碰构建/启动脚本时强制验证 Windows 合包 |
 
 ### 关键工程规范（由 `tools/test_ci_workflows.py` 自动守护）
 1. **供应链锁定**：工作流内所有 `uses:` Action 必须锁定 40 位完整 Commit SHA（支持子路径如 `github/codeql-action/init@<40-sha>`，禁止 `@v4` / `@main` 漂移标签）。
@@ -115,6 +115,7 @@ flowchart LR
 ---
 
 ### 本标准文档当前未测边界（如实记录）
-- 尚未经人工显式授权向远端推送正式 `vX.Y.Z` 标签或发布 GHCR 公开镜像与 GitHub Release（`release.yml` 仅以 `publish=false` 执行干跑验证）；
+- 尚未实际执行 `docker build .` 完整构像与 `Workbench Release CD`（`publish=false` 干跑），待本发布分支合入 `main` 后在 GitHub Actions 真实 Docker 守护进程上首次实测验证；
+- 尚未经人工显式授权向远端推送正式 `vX.Y.Z` 标签或发布 GHCR 公开镜像与 GitHub Release；
 - 尚未在真实云主机执行 `compose.prod.yaml` 生产运行与反向代理 TLS 验收；
 - 真实线上部署前的外部 OIDC IdP、真实付费大模型评测与监控告警需按目标云环境另行验收。

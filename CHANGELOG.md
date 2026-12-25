@@ -15,7 +15,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   - 新增 `tools/coverage_summary.py` 与 `tools/dev.py verify --report-dir`，在 CI 中自动输出 Markdown 覆盖率汇总并上传 `coverage-reports` 产物。
   - 新增 `.github/workflows/pr-lint.yml`：零 `checkout`、零写权限校验 PR 标题符合 Conventional Commits 规范。
   - 在 GitHub 仓库启用 `Protect main and develop` Branch Ruleset（禁强推、禁删分支、强制 PR、强制 `Workbench CI result` 严格状态检查与评论解决）、`staging` / `production` Environments（生产环境绑定人工审批），以及 Secret Scanning、Push Protection 与 Dependabot 安全更新。
-  - 新增本 `CHANGELOG.md` 并执行标准 GitFlow `release/v0.1 -> main` 发布分支与 `main -> develop` 回步演练。
+  - 新增本 `CHANGELOG.md` 并发起标准 GitFlow `release/v0.1 -> main` 发布 PR（合入 `main` 后将通过受保护 PR 同步回 `develop` 并在 `main` 执行 `release.yml` `publish=false` 容器构建干跑）。
 - **Milestone 06 · 团队级 CI/CD、容器交付与工程安全标准** ([#62](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/62), [#63](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/63), [#64](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/64)):
   - 新增三阶段生产 `Dockerfile`、`.dockerignore` 与加固编排 `compose.prod.yaml`（非 root `10001:10001`、只读根文件系统、`cap_drop: [ALL]`、独立 `--profile migrate` 迁移服务、`internal: true` 内部网络隔离）、非 Web 迁移模式修复及 `ops/delivery/test_delivery.py` 契约测试。
   - 升级 `.github/workflows/ci.yml` 三档智能分流与五维结果真值表，新增受控发版流水线 `.github/workflows/release.yml`、`.github/dependabot.yml`、`.github/CODEOWNERS`、`SECURITY.md` 与 `tools/test_ci_workflows.py`。
