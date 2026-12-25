@@ -50,6 +50,41 @@ class R1bAcceptanceTest(unittest.TestCase):
             self.assertEqual(data["phase_counts"]["R1A"]["通过"], 1)
             self.assertEqual(data["phase_counts"]["R1B"]["失败"], 1)
 
+    def test_integration_parses_r1a_and_r1b_reports_and_rejects_duplicates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            reports = root / "backend/target/failsafe-reports"
+            reports.mkdir(parents=True)
+            (reports / "TEST-io.github.aiops.workbench.R1aFactsIT.xml").write_text(
+                '<testsuite>'
+                '<testcase classname="io.github.aiops.workbench.R1aFactsIT" name="e01Pass"/>'
+                '<testcase classname="io.github.aiops.workbench.R1aFactsIT" name="e02Skip"><skipped/></testcase>'
+                '</testsuite>',
+                encoding="utf-8",
+            )
+            (reports / "TEST-io.github.aiops.workbench.R1bAcceptanceIT.xml").write_text(
+                '<testsuite>'
+                '<testcase classname="io.github.aiops.workbench.R1bAcceptanceIT" name="f08Pass"/>'
+                '<testcase classname="io.github.aiops.workbench.R1bAcceptanceIT" name="f09Fail"><failure/></testcase>'
+                '</testsuite>',
+                encoding="utf-8",
+            )
+            observed = r1b.integration(root)
+            self.assertEqual(observed, {
+                "R1aFactsIT.e01Pass": "通过",
+                "R1aFactsIT.e02Skip": "受阻",
+                "R1bAcceptanceIT.f08Pass": "通过",
+                "R1bAcceptanceIT.f09Fail": "失败",
+            })
+            (reports / "TEST-io.github.aiops.workbench.R1bDupIT.xml").write_text(
+                '<testsuite>'
+                '<testcase classname="io.github.aiops.workbench.R1bAcceptanceIT" name="f08Pass"/>'
+                '</testsuite>',
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError):
+                r1b.integration(root)
+
 
 if __name__ == "__main__":
     unittest.main()

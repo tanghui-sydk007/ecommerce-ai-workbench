@@ -148,7 +148,7 @@ def _psql(project, merchant: str, actor: UUID, statement: str):
     )
 
 
-def run_benchmark(jar: Path, chromium: str, env: dict, output: Path) -> dict:
+def run_benchmark(jar: Path, chromium: str | None, env: dict, output: Path) -> dict:
     """Measure 1,000 content items + 200 cases (3 warmup + 30 measured reads per view) and cold handoff."""
     sys.path.insert(0, str(ROOT / "validation"))
     from collaboration import demo, expect, login, services, smoke, sync_playwright, toolchain
@@ -156,8 +156,8 @@ def run_benchmark(jar: Path, chromium: str, env: dict, output: Path) -> dict:
 
     settings = demo.settings()
     users = {key: settings["WORKBENCH_DEMO_" + key] for key in demo.USERS}
-    east_tenant = settings["SPRING_FLYWAY_PLACEHOLDERS_EAST"]
-    west_tenant = settings["SPRING_FLYWAY_PLACEHOLDERS_WEST"]
+    east_tenant = str(UUID(settings["SPRING_FLYWAY_PLACEHOLDERS_EAST"]))
+    west_tenant = str(UUID(settings["SPRING_FLYWAY_PLACEHOLDERS_WEST"]))
 
     with services.local_project(env, temporary=True) as (project, db):
         assert project.temporary
@@ -176,8 +176,8 @@ def run_benchmark(jar: Path, chromium: str, env: dict, output: Path) -> dict:
                 "required": True, "correctionId": corr["id"],
             })
 
-            # 2. Seed 198 extra cases (total 200) + 1,000 copy_action content versions (EAST)
-            #    + 1,000 display_record slots on US-203 L-JP (WEST).
+            # 2. Seed 198 extra cases (total 200) + 1,000 copy_action content versions (EAST, co-resident DB load)
+            #    + 1,000 display_record slots on US-203 L-JP (WEST, measured 1,000-slot read endpoint).
             seeded = _psql(project, east_tenant, OP, f"""
                 CREATE TEMP TABLE extra ON COMMIT DROP AS
                     SELECT gen_random_uuid() AS id, i::text AS ref FROM generate_series(1,198) i;
@@ -215,10 +215,18 @@ def run_benchmark(jar: Path, chromium: str, env: dict, output: Path) -> dict:
         # 3. Cold Handoff: restart JAR (close all in-memory state/chat), then second authorized user (EASTOP)
         #    reads and verifies persisted state directly from PostgreSQL + runs 30-iteration benchmarks!
         with smoke.running(jar, toolchain.java(env), runtime) as port:
-            # Verify cold handoff: EASTOP sees EASTCS's shared correction and 200 cases after restart.
+            # Verify cold handoff: EASTOP sees EASTCS's shared correction, J1's img-v2 requirement, linkedCaseCount=1, and 200 cases.
             handoff_board = demo.request(port, users["EASTOP"], "cases/corrections?comparableOrders=200")
             assert len(handoff_board["cases"]) == 200, f"Expected 200 cases, got {len(handoff_board['cases'])}"
-            assert any(c["id"] == corr["id"] for c in handoff_board["corrections"])
+            corr_row = next((c for c in handoff_board["corrections"] if c["id"] == corr["id"]), None)
+            assert corr_row is not None, "Shared correction missing after restart"
+            assert corr_row["linkedCaseCount"] == 1, f"Expected linkedCaseCount=1, got {corr_row['linkedCaseCount']}"
+            j1_row = next((c for c in handoff_board["cases"] if c["caseId"] == J1), None)
+            assert j1_row is not None, "J1 case missing after restart"
+            assert any(
+                r["itemKey"] == "img-v2" and r["correctionId"] == corr["id"]
+                for r in j1_row["requirements"]
+            ), f"J1 img-v2 requirement did not persist across cold restart: {j1_row['requirements']}"
             cold_handoff_ok = True
 
             def measure_http(label: str, token: str, path: str, body_fn=None) -> dict:
@@ -252,7 +260,10 @@ def run_benchmark(jar: Path, chromium: str, env: dict, output: Path) -> dict:
 
             # Browser first-feedback and full-read under 200 cases + 1,000 content versions in real Chromium!
             with sync_playwright() as p:
-                browser = p.chromium.launch(executable_path=chromium, headless=True)
+                launch_kwargs = {"headless": True}
+                if chromium:
+                    launch_kwargs["executable_path"] = chromium
+                browser = p.chromium.launch(**launch_kwargs)
                 try:
                     page = login(browser, port, users["EASTOP"], f"cases/{J1}?panel=contacts&from=cases")
                     expect(page.locator(".case-desk")).to_contain_text("JP-J1")
@@ -294,7 +305,7 @@ def run_benchmark(jar: Path, chromium: str, env: dict, output: Path) -> dict:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--chromium", default="/usr/bin/google-chrome", help="本机 Chromium 可执行文件")
+    parser.add_argument("--chromium", default=None, help="本机 Chromium 可执行文件（省略时使用 Playwright 内置）")
     parser.add_argument("--plan-only", action="store_true", help="仅离线核对 62 项 R1A+R1B 映射，不启服务")
     parser.add_argument("--benchmark-only", action="store_true", help="复用已有合包，仅运行冷交接与 1,000 内容 / 200 问题基准")
     args = parser.parse_args()
@@ -334,7 +345,9 @@ def main():
             jar = dev.verify(root, env)
             build = sha256(jar.read_bytes()).hexdigest()
             r1a_browser.run(jar, args.chromium, output, observed)
-            # Run #16 PRD 5.4 cold handoff browser check via subprocess-free main helper or benchmark.
+            # Pre-mark failure before executing real PRD 5.4 E2E + cold handoff benchmark (mirrors r1a_browser.run).
+            observed["case_corrections.prd54_cold_handoff"] = "失败"
+            case_corrections.run(jar, args.chromium, env)
             benchmark = run_benchmark(jar, args.chromium, env, output)
             if benchmark.get("cold_handoff_passed"):
                 observed["case_corrections.prd54_cold_handoff"] = "通过"

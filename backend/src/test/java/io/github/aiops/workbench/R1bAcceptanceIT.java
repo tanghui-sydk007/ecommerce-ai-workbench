@@ -70,7 +70,6 @@ class R1bAcceptanceIT extends R1aFixture {
 
     @BeforeEach
     void setupR1b() {
-        provision(editor);
         grantCaseAccess(editor, case1, true);
         grantCaseAccess(auditor, case2, true);
     }
@@ -86,8 +85,14 @@ class R1bAcceptanceIT extends R1aFixture {
             if (withAttachment) {
                 db.sql("""
                         insert into object_access(merchant_id,subject_id,store_id,workspace,object_id,field_name,operation)
-                        values (?,?,?,'CASE',?,'ATTACHMENT','READ') on conflict do nothing
-                        """).params(actor.merchantId(), actor.subjectId(), key.storeId(), key.objectId()).update();
+                        values (?,?,?,'CASE',?,'ATTACHMENT','READ'),
+                               (?,?,?,'CASE',?,'ATTACHMENT','EXPORT'),
+                               (?,?,?,'CASE',?,'ORIGINAL','EXPORT')
+                        on conflict do nothing
+                        """).params(
+                        actor.merchantId(), actor.subjectId(), key.storeId(), key.objectId(),
+                        actor.merchantId(), actor.subjectId(), key.storeId(), key.objectId(),
+                        actor.merchantId(), actor.subjectId(), key.storeId(), key.objectId()).update();
             }
         });
     }
@@ -156,9 +161,24 @@ class R1bAcceptanceIT extends R1aFixture {
     @Test
     void f08DisplayMultiSiteOldNewEditionUnclearAndMissingStore() {
         assertEquals("F08", input("F08").required("id").asString());
+        provision(editor);
+        // Provision an extra authorized store (L-OTHER) for editor with no material provided, hidden from auditor.
+        var otherShopId = UUID.randomUUID();
+        var otherListingId = UUID.randomUUID();
+        admin(editor, db -> {
+            db.sql("""
+                    insert into object_access (merchant_id,subject_id,store_id,workspace,object_id,field_name,operation)
+                    select ?,?,?,'PRODUCT',?,'SUMMARY',op from (values ('READ'),('EDIT'),('REVIEW')) actions(op)
+                    """).params(editor.merchantId(), editor.subjectId(), otherShopId, otherListingId).update();
+            db.sql("""
+                    insert into product_listing values (?,?,'PRODUCT',?,'L-OTHER','CABLE-01','B','US',?,?)
+                    """).params(target.merchantId(), target.storeId(), target.objectId(), otherShopId, otherListingId).update();
+        });
+
         login(editor);
         var pos = new DisplaySource.Position(DisplaySource.Media.IMAGE, "image-2", "40,80,310,90");
         var unclearPos = new DisplaySource.Position(DisplaySource.Media.IMAGE, "image-unclear", "10,10,100,100");
+        var missingPos = new DisplaySource.Position(DisplaySource.Media.SUBTITLE, "demo-clip", "1500,3700");
 
         // JP B old image 45 mm -> MISMATCH
         var jpCreate = displayDesk.apply(target, new Change(UUID.randomUUID(), 0, "L-JP", CREATE, null,
@@ -200,6 +220,21 @@ class R1bAcceptanceIT extends R1aFixture {
                         "shot/a-ok.png", "H-A", "HISTORY", "en-US", "CABLE-01", "A", histPos, "v1",
                         "2026-12-12T10:00:00+09:00", "2026-12-12T10:01:00+09:00", "45 mm", DisplaySource.Coverage.CLEAR, null)));
         assertEquals(Status.MATCH, histOk.items().getFirst().finding().display());
+
+        // Authorized store L-OTHER with target created and NO material provided -> flagged as missing.
+        displayDesk.apply(target, new Change(UUID.randomUUID(), 0, "L-OTHER", CREATE, null,
+                new DisplaySource.Target(missingPos, "en-US", "v1", "35 mm", "B1", DisplaySource.Goal.CURRENT, null, null), null));
+        var coverage = displayDesk.read(target, "L-JP").coverage();
+        assertEquals(1, coverage.stream().mapToInt(DisplayDesk.CoverageRow::mismatch).sum());
+        assertEquals(2, coverage.stream().mapToInt(DisplayDesk.CoverageRow::match).sum());
+        assertEquals(1, coverage.stream().mapToInt(DisplayDesk.CoverageRow::pending).sum());
+        assertEquals(List.of("L-OTHER"), coverage.stream().filter(r -> r.missing() > 0)
+                .map(r -> r.listing().mapping()).toList());
+
+        // Unauthorized colleague (auditor) does not see L-OTHER in coverage.
+        login(auditor);
+        assertTrue(displayDesk.read(target, "L-JP").coverage().stream()
+                .noneMatch(r -> "L-OTHER".equals(r.listing().mapping())));
     }
 
     @Test
@@ -236,13 +271,36 @@ class R1bAcceptanceIT extends R1aFixture {
         var feed = jpFeed(true, "buyer-2", "J2");
         syncBoth(feed);
 
+        // Positive controls for editor on case1: physical proof B, current page 45 mm mismatch,
+        // purchase-day page still unverified, plus download / export / extract all authorized.
         login(editor);
         var d1 = caseDesk.detail(feed, case1, target, null);
         assertEquals("B", d1.label().edition());
         assertNotNull(d1.advice().page());
         assertEquals("45 mm", d1.advice().page().image());
-        // Editor cannot access Case 2's attachment (belongs to another customer without ATTACHMENT grant).
+        assertTrue(d1.advice().next().contains("购买时页面"), "Expected purchase-day page warning, got: " + d1.advice().next());
+        assertEquals("att1.txt", caseDesk.download(feed, case1).filename());
+        assertTrue(caseDesk.export(case1).contains("JP-J1"));
+        assertTrue(caseDesk.extract(feed, case1).missing().isEmpty());
+
+        // Negative controls: editor cannot access case2 (detail, download, export, extract).
+        assertThrows(AccessDeniedException.class, () -> caseDesk.detail(feed, case2, target, null));
         assertThrows(AccessDeniedException.class, () -> caseDesk.download(feed, case2));
+        assertThrows(AccessDeniedException.class, () -> caseDesk.export(case2));
+        assertThrows(AccessDeniedException.class, () -> caseDesk.extract(feed, case2));
+
+        // Positive & negative controls for auditor on case2 vs case1.
+        login(auditor);
+        assertEquals("att2.txt", caseDesk.download(feed, case2).filename());
+        assertThrows(AccessDeniedException.class, () -> caseDesk.download(feed, case1));
+
+        // Even when editor is granted SUMMARY/ORIGINAL READ on case2 WITHOUT ATTACHMENT/EXPORT grant,
+        // editor can read detail but is still blocked at ATTACHMENT/EXPORT layer (not merely store.read).
+        grantCaseAccess(editor, case2, false);
+        login(editor);
+        assertEquals("JP-J2", caseDesk.detail(feed, case2, target, null).item().ticket());
+        assertThrows(AccessDeniedException.class, () -> caseDesk.download(feed, case2));
+        assertThrows(AccessDeniedException.class, () -> caseDesk.export(case2));
     }
 
     @Test
@@ -316,6 +374,7 @@ class R1bAcceptanceIT extends R1aFixture {
     @Test
     void f13WrongVariantAndMissingTimeRejectedUntilValidMatch() {
         assertEquals("F13", input("F13").required("id").asString());
+        provision(editor);
         login(editor);
         var pos = new DisplaySource.Position(DisplaySource.Media.IMAGE, "image-2", "40,80,310,90");
         var created = displayDesk.apply(target, new Change(UUID.randomUUID(), 0, "L-JP", CREATE, null,
@@ -360,24 +419,43 @@ class R1bAcceptanceIT extends R1aFixture {
         var b1 = ledger.candidates().stream().filter(r -> "B1".equals(r.recordKey())).findFirst().orElseThrow();
         var b2 = ledger.candidates().stream().filter(r -> "B2".equals(r.recordKey())).findFirst().orElseThrow();
 
-        // Approve B1 for L-JP LOT-1, then record B2 for new LOT-2 and CORRECT old LOT-1 explicitly.
+        // Independent reviewer (auditor) approves B1 for L-JP LOT-1, then records B2 for new LOT-2 and CORRECTs old LOT-1.
+        login(auditor);
         var r1 = reviews.decide(target, new FactReviews.Change(UUID.randomUUID(), 0, ledger.version(), b1.id(),
                 "L-JP", "LOT-1", ActionType.APPROVE, Part.FULL, List.of(Purpose.CONTENT, Purpose.ANSWER),
                 DEC_01, null, "首批B1核定", null));
         var d1 = r1.decisions().getFirst();
         assertEquals(b1.id(), d1.rowId());
+        assertEquals("LOT-1", d1.lot());
+        assertEquals("[15,35]", d1.value());
+        assertFalse(d1.selfReview());
 
-        // New-lot-only approval (LOT-2) preserves LOT-1 decision intact.
+        // New-lot-only approval (LOT-2) preserves LOT-1 decision intact on persisted readback.
         var r2 = reviews.decide(target, new FactReviews.Change(UUID.randomUUID(), r1.version(), ledger.version(), b2.id(),
                 "L-JP", "LOT-2", ActionType.APPROVE, Part.FULL, List.of(Purpose.CONTENT, Purpose.ANSWER),
                 DEC_10, null, "仅覆盖新批LOT-2", null));
-        assertEquals(2, r2.decisions().size());
+        var readAfterR2 = reviews.read(target, "L-JP");
+        assertEquals(2, readAfterR2.decisions().size());
+        var lot1AfterR2 = readAfterR2.decisions().stream().filter(d -> "LOT-1".equals(d.lot())).toList();
+        var lot2AfterR2 = readAfterR2.decisions().stream().filter(d -> "LOT-2".equals(d.lot())).toList();
+        assertEquals(1, lot1AfterR2.size());
+        assertEquals("[15,35]", lot1AfterR2.getFirst().value());
+        assertEquals(ActionType.APPROVE, lot1AfterR2.getFirst().action());
+        assertEquals(1, lot2AfterR2.size());
+        assertEquals("[15,32]", lot2AfterR2.getFirst().value());
 
-        // Explicit retro correction of misrecorded LOT-1 links predecessorId = d1.id().
+        // Explicit retro correction of misrecorded LOT-1 links predecessorId = d1.id() and updates value to [15,32].
         var r3 = reviews.decide(target, new FactReviews.Change(UUID.randomUUID(), r2.version(), ledger.version(), b2.id(),
                 "L-JP", "LOT-1", ActionType.CORRECT, Part.FULL, List.of(Purpose.CONTENT, Purpose.ANSWER),
                 DEC_01, null, "更正曾录错的旧批LOT-1", d1.id()));
-        assertEquals(3, r3.decisions().size());
+        var readAfterR3 = reviews.read(target, "L-JP");
+        assertEquals(3, readAfterR3.decisions().size());
+        var retro = readAfterR3.decisions().stream()
+                .filter(d -> d.action() == ActionType.CORRECT && "LOT-1".equals(d.lot()))
+                .findFirst().orElseThrow();
+        assertEquals(d1.id(), retro.predecessorId());
+        assertEquals("[15,32]", retro.value());
+        assertEquals(b2.id(), retro.rowId());
 
         // Unknown scope (missing effective time `from` or blank reason) is rejected cleanly.
         assertThrows(IllegalArgumentException.class, () -> reviews.decide(target,
@@ -503,6 +581,7 @@ class R1bAcceptanceIT extends R1aFixture {
         assertEquals(3, caseDesk.detail(feed, case1, target, null).item().messages());
 
         // Concurrent dispatch by editor & auditor converges onto ONE shared correction.
+        UUID corrId;
         var barrier = new CyclicBarrier(2);
         var pool = Executors.newFixedThreadPool(2);
         try {
@@ -522,9 +601,39 @@ class R1bAcceptanceIT extends R1aFixture {
             var r2 = f2.get(15, TimeUnit.SECONDS);
             assertEquals(r1.id(), r2.id());
             assertTrue(r1.reused() ^ r2.reused());
+            corrId = r1.id();
         } finally {
             pool.shutdownNow();
         }
+
+        // Attach both cases to the shared correction, then prove case2 is MISSHIP and unlink/close case2 independently.
+        login(editor);
+        correctionDesk.addRequirement(jpShop, case1.objectId(), new RequirementRequest(
+                UUID.randomUUID(), "img-v2", ProofKind.DISPLAY_CHANGE, true, corrId, null, null, T12));
+
+        endComm(feed, auditor, case2);
+        login(auditor);
+        var c2 = correctionDesk.addRequirement(jpShop, case2.objectId(), new RequirementRequest(
+                UUID.randomUUID(), "img-curr", ProofKind.DISPLAY_CURRENT, true, corrId, null, null, T12));
+        UUID imgReqId = c2.requirements().getFirst().requirementId();
+        correctionDesk.excludeRequirement(jpShop, case2.objectId(), imgReqId,
+                new ExcludeRequest(UUID.randomUUID(), "第二单实物复核证实错发，解除共享改图关联"));
+        var withMis = correctionDesk.addRequirement(jpShop, case2.objectId(), new RequirementRequest(
+                UUID.randomUUID(), "misship", ProofKind.MISSHIP, true, null, null, null, T12));
+        UUID misId = withMis.requirements().stream()
+                .filter(r -> "misship".equals(r.itemKey())).findFirst().orElseThrow().requirementId();
+        correctionDesk.verifyMisship(jpShop, case2.objectId(), misId,
+                new VerifyMisshipRequest(UUID.randomUUID(), "仓库确认第二单错发附件 #SHIP-32"));
+        var closed2 = correctionDesk.closeCase(jpShop, case2.objectId(),
+                new CloseRequest(UUID.randomUUID(), ClosureResult.RESOLVED, "第二单错发独立结案", null, null));
+        assertTrue(closed2.closed());
+
+        // Shared image correction stays open with linkedCaseCount == 1 (case1 only).
+        login(editor);
+        var shared = correctionDesk.board(jpShop, null).corrections().stream()
+                .filter(c -> c.id().equals(corrId)).findFirst().orElseThrow();
+        assertFalse(shared.closed());
+        assertEquals(1, shared.linkedCaseCount());
     }
 
     @Test
@@ -610,11 +719,18 @@ class R1bAcceptanceIT extends R1aFixture {
         assertEquals(2, counts.orders(), "Two distinct orders must count as 2 orders");
         assertEquals(1, counts.buyers(), "Same buyer across two orders must count as 1 distinct buyer");
 
-        // Revoke sole handler (editor) on case1 -> editor loses access; grant replacement (auditor) -> auditor claims.
+        // Revoke sole handler (editor) on case1 -> intermediate state: NO authorized handler can view or claim case1.
         revokeCaseAccess(editor, case1);
         login(editor);
         assertThrows(AccessDeniedException.class, () -> caseDesk.detail(feed, case1, target, null));
+        assertTrue(caseDesk.queue(feed, editor.merchantId(), jpShop).items().stream()
+                .noneMatch(i -> "JP-J1".equals(i.ticket())));
 
+        login(auditor);
+        assertThrows(AccessDeniedException.class, () -> caseDesk.detail(feed, case1, target, null));
+        assertThrows(AccessDeniedException.class, () -> assignments.get(case1));
+
+        // Grant replacement (auditor) -> auditor sees case1 as claimable and takes over cleanly.
         grantCaseAccess(auditor, case1, false);
         login(auditor);
         var task = assignments.get(case1);

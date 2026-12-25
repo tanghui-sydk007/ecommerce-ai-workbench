@@ -17,7 +17,7 @@
 
 ## 2. 复跑入口
 
-在仓库根目录备好 Java 21、Node 22、Docker 与 Chromium 后执行：
+在仓库根目录备好 Java 21、Node 24.15+、Docker 与 Chromium 后执行：
 
 ```sh
 # 1. 离线核对（校验验收包 14 项完整性、62 项 R1A+R1B 一一映射、三方案局部逻辑回放）
@@ -45,11 +45,11 @@ python3 -I -B -X utf8 validation/r1b.py --chromium /usr/bin/google-chrome
 ### 3.1 冷交接实测（关掉对话与重启合包）
 
 - **操作路径**：第一轮由 `EASTCS` 同步日店来信并派发 `L-JP / image-2 / img2-35mm` 共享纠正，为 `JP-J1` 绑定必需证明项 `img-v2`；随后**完全停止并重启 Java 合包进程**（清空全部内存会话与对话上下文），由第二位获权同事 `EASTOP` 登录并直接从 PostgreSQL 读取持久化记录。
-- **结果**：**通过（补问次数 = 0，遗漏项 = 0）**。`EASTOP` 直接回读全部 200 笔获权问题、共享纠正目标及关联状态；在 [`validation/case_corrections.py`](../validation/case_corrections.py) 中亦独立验证：`EASTOP` 虽无 `CASE_1` 的 `ORIGINAL READ` 权限（看板中 `CASE_1` 严格不可见），但其登记 12:00 `45 mm` 回退反证仍通过最小权限 `SECURITY DEFINER` 函数准确重开 `CASE_1` 仅 1 次，且不泄露 `CASE_1` 任何标识，同时已拆分为错发的 `CASE_2` 保持关闭（`reopen_count = 0`）。
+- **结果**：**通过（补问次数 = 0，遗漏项 = 0）**。`EASTOP` 直接回读全部 200 笔获权问题、共享纠正目标（`linkedCaseCount = 1`）及 `JP-J1` 持久化的 `img-v2` 证明项；在 [`validation/case_corrections.py`](../validation/case_corrections.py) 中亦独立验证：`EASTOP` 虽无 `CASE_1` 的 `ORIGINAL READ` 权限（看板中 `CASE_1` 严格不可见），但其登记 12:00 `45 mm` 回退反证仍通过最小权限 `SECURITY DEFINER` 函数准确重开 `CASE_1` 仅 1 次，且不泄露 `CASE_1` 任何标识，同时已拆分为错发的 `CASE_2` 保持关闭（`reopen_count = 0`）。
 
 ### 3.2 规模读取与受理延迟基准（首次 R1B 基线）
 
-- **数据规模**：临时一次性 PostgreSQL 18.7 + Redis 7 中铺设 **200 个问题**（2 笔真实合成来信 + 198 笔批量负载问题）、**1,000 个内容草稿版本**（`copy_action`）及 **1,000 个展示核验位置**（`display_record` on `L-JP`）。
+- **数据规模**：临时一次性 PostgreSQL 18.7 + Redis 7 中铺设 **200 个问题**（2 笔真实合成来信 + 198 笔批量负载问题）、**1,000 个内容草稿版本**（`copy_action`，作为同库背景内容负载）及 **1,000 个展示核验位置**（`display_record` on `L-JP`，作为 1,000 槽位读取测量入口）。
 - **测量口径**：每个读取入口预热 **3 轮** 后连续实测 **30 轮**，P95 取排序后第 29 项（参考 [#2](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/2) / PRD 6.5 建议目标：读取 P95 ≤ 2,000 ms）。本轮为 **首次 R1B 200 问题 + 1,000 内容完整基线**（此前尚无 200 问题共享纠正看板可比基线）。
 
 | 测量项 | 轮次 | P50 (ms) | **P95 (ms)** | Max (ms) | > 2,000 ms 次数 | 对照 #2 目标 |
@@ -93,19 +93,19 @@ python3 -I -B -X utf8 validation/r1b.py --chromium /usr/bin/google-chrome
 
 | 编号 | 需求 | 状态 | 自动化检查入口 | 实测要点 |
 | --- | --- | --- | --- | --- |
-| F08 | G08、G09 | 通过 | `R1bAcceptanceIT.f08...` | 日店旧图 45 mm 判 `MISMATCH`、美店 35 mm 判 `MATCH`、历史 A 款 45 mm 独立 `MATCH`、模糊 B 图判 `UNCLEAR`。 |
+| F08 | G08、G09 | 通过 | `R1bAcceptanceIT.f08...` | 日店旧图 45 mm 判 `MISMATCH`、美店 35 mm 判 `MATCH`、历史 A 款 45 mm 独立 `MATCH`、模糊 B 图判 `UNCLEAR`，并单独标出未提供素材的授权店 `L-OTHER`（无权限同事不可见）。 |
 | F09 | I01、I02、I04、I05 | 通过 | `R1bAcceptanceIT.f09...` | 4 条来信归并 2 笔订单（不按消息计数），第二单补实物标签后 `pending` 从 1 降为 0、`verifiedB` 增至 2。 |
-| F10 | I02、I03、W06 | 通过 | `R1bAcceptanceIT.f10...` | 区分实物 B 款与当前页面 45 mm 错图，跨客户尝试下载他人附件被拒绝（`AccessDeniedException`）。 |
+| F10 | I02、I03、W06 | 通过 | `R1bAcceptanceIT.f10...` | 区分实物 B 款与当前页面 45 mm 错图且提示购买时页面待查；本人下载附件/导出/提取正常对照通过，跨客户与仅具摘要原文权无附件权者下载附件与导出均被 403 拒绝。 |
 | F11 | I03、I05、I06、G09、W08 | 通过 | `R1bAcceptanceIT.f11...` | 客户沟通结束且仅有上传 `ACCEPTED` 回执、无前台展示观察时，尝试 `RESOLVED` 结案被拒（`409 Conflict`）。 |
 | F12 | G09、I06、W05 | 通过 | `R1bAcceptanceIT.f12...` + `case_corrections.py` | 10 时提交→11 时 35 mm 核实结案→11:05 迟到 9 时旧图仅补历史不重开→12 时 45 mm 反证与同键重放仅重开 1 次。 |
 | F13 | G09、I06、W08 | 通过 | `R1bAcceptanceIT.f13...` | 错误变体 A 在边界拒绝、无观察时间截图仅作审计线索保持 `UNVERIFIED`，直到正确变体且晚于变更的观察才判 `MATCH`。 |
-| F14 | G03、I02、I04 | 通过 | `R1bAcceptanceIT.f14...` | B1 更正为 B2 时区分仅覆盖新批 `LOT-2`、显式追溯更正旧批 `LOT-1`（`predecessorId`）与缺适用范围拒绝。 |
+| F14 | G03、I02、I04 | 通过 | `R1bAcceptanceIT.f14...` | 由独立审核角色 `auditor` 审定 B1→B2 更正，回读持久化决策证实仅覆盖新批 `LOT-2` 时 `LOT-1` 仍保留 `15–35`，显式追溯更正旧批 `LOT-1` 链接 `predecessorId`，缺适用范围被拒。 |
 | F15 | I01、I04、I06 | 通过 | `R1bAcceptanceIT.f15...` | 缺分母报 `UNKNOWN`；100 笔可比较订单与 2 笔去重订单（4 条消息）算得 `2.00%`；分母为 `0` 报 `UNKNOWN` 不除零。 |
 | F16 | W01、W02、W06 | 通过 | `R1bAcceptanceIT.f16...` | 撤除原负责人日店权限后其读取立时 403，另一获权同事从待办认领接手并回读原工单。 |
 | F17 | I04、I05、I06 | 通过 | `R1bAcceptanceIT.f17...` | 两笔相似投诉拆分：第 2 单核实错发并排除错图关联后独立结案，第 1 单共享改图纠正保持活跃不受破坏。 |
 | F18 | W02、W08、I06 | 通过 | `R1bAcceptanceIT.f18...` | 时区不明的外部通知被拒绝同步；补入 `Asia/Tokyo` 后入库，逾期无平台结论时保持未结案绝不自动关闭。 |
-| F32 | I01、I04、I05、W05 | 通过 | `R1bAcceptanceIT.f32...` + `case_corrections.py` | 两名客服并发派发同一日店图二纠正收敛为唯一进行中记录（`duplicate=0`），重复同步首信幂等。 |
+| F32 | I01、I04、I05、W05 | 通过 | `R1bAcceptanceIT.f32...` + `case_corrections.py` | 两名客服并发派发同一日店图二纠正收敛为唯一进行中记录（`duplicate=0`），重复同步首信幂等，且第二单证实为错发后解除关联独立结案而不影响第一单共享纠正。 |
 | F33 | I03、I05、I06、G09、W08 | 通过 | `R1bAcceptanceIT.f33...` | 仅核实当前页面相符无提交凭据时，仅需 `DISPLAY_CURRENT` 的案件可结案，同时要求 `SUBMISSION` 的案件被拦截（409）。 |
 | F34 | G09、I06、W05、W08 | 通过 | `R1bAcceptanceIT.f34...` | 同一位置两次改版间旧观察因 `target_revision` 升级仅补历史、重放幂等；同刻相反观察判 `CONFLICT`（`latestValue=null`）。 |
-| F35 | I01、I03、I05、W01、W02、W06 | 通过 | `R1bAcceptanceIT.f35...` | 撤除唯一处理人权限后授权替代同事认领接手；同一客户两笔不同订单按 2 笔订单、1 名已核客户准确统计。 |
+| F35 | I01、I03、I05、W01、W02、W06 | 通过 | `R1bAcceptanceIT.f35...` | 撤除唯一处理人权限后核实中间「无人可接」隔离状态，再授权替代同事认领接手；同一客户两笔不同订单按 2 笔订单、1 名已核客户准确统计。 |
 | F36 | I02、I06、W02 | 通过 | `R1bAcceptanceIT.f36...` | 12 月 1 日下单、12 月 12 日申请对照 12 月 10 日分界规则：`ORDER` 命中 `v1`、`APPLICATION` 命中 `v2`、`UNKNOWN` 不猜测；原截止改期保留原始期限凭据。 |
