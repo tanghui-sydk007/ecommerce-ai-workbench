@@ -18,7 +18,7 @@ class CorrectionRulesTest {
     private static final Instant T12 = Instant.parse("2026-12-12T03:00:00Z"); // 12:00 +09:00
 
     private static TargetSpec jpImage2() {
-        return new TargetSpec("L-JP", "image-2", "thickness-max-35mm", "35 mm", "V2", "change-1", T10);
+        return new TargetSpec("L-JP", "image-2", "img2-35mm", "35 mm", "V2", "change-1", T10);
     }
 
     @Test
@@ -154,5 +154,36 @@ class CorrectionRulesTest {
         assertTrue(candidates.getFirst().candidateOnly());
         assertEquals(2, candidates.getFirst().distinctOrders());
         assertEquals(List.of(c1, c2), candidates.getFirst().caseIds());
+
+        // Duplicate signal for the same caseId must not produce a candidate group.
+        var dupOnly = CorrectionRules.suggestCommonCauses(List.of(
+                new CaseSignal(c1, "J1", "L-JP", "B", true),
+                new CaseSignal(c1, "J1", "L-JP", "B", true)
+        ));
+        assertTrue(dupOnly.isEmpty());
+    }
+
+    @Test
+    void targetRevisionUpdateInvalidatesPreUpdateEvidenceAndDisputedConflictEmitsNonHistoryTimelineNote() {
+        var v2Target = new TargetSpec("L-JP", "image-2", "img2-35mm", "35 mm", "V2", "change-1", T10, 2L);
+        var oldObs = new EvidenceRecord(UUID.randomUUID(), EvidenceKind.OBSERVATION, "manual", "obs-11", "1",
+                false, "35 mm", "V2", "change-1", Coverage.CLEAR, "ref/obs-11", T11, T11.plusSeconds(5), T11.plusSeconds(5), 1L);
+        var status = CorrectionRules.evaluateCorrection(v2Target, List.of(oldObs));
+        assertFalse(status.currentVerified());
+        assertFalse(status.changeVerified());
+        assertEquals(DisplayState.UNVERIFIED, status.targetDisplay());
+        assertTrue(status.timeline().getFirst().historyOnly());
+
+        // Disputed earlier-timestamp record sharing (source, eventKey, sourceRev) with active proof
+        // must flip state to CONFLICT and emit a non-history conflict note (never "仅补历史").
+        var v1Target = new TargetSpec("L-JP", "image-2", "img2-35mm", "35 mm", "V2", "change-1", T10, 1L);
+        var activeObs = new EvidenceRecord(UUID.randomUUID(), EvidenceKind.OBSERVATION, "manual", "obs-11", "1",
+                false, "35 mm", "V2", "change-1", Coverage.CLEAR, "ref/obs-11", T11, T11.plusSeconds(5), T11.plusSeconds(5), 1L);
+        var earlierDisputed = new EvidenceRecord(UUID.randomUUID(), EvidenceKind.OBSERVATION, "manual", "obs-11", "1",
+                true, "45 mm", "V2", "change-1", Coverage.CLEAR, "ref/obs-11-alt", T09, T11_05, T11_05, 1L);
+        var conflictStatus = CorrectionRules.evaluateCorrection(v1Target, List.of(activeObs, earlierDisputed));
+        assertEquals(DisplayState.CONFLICT, conflictStatus.currentDisplay());
+        assertFalse(conflictStatus.timeline().getLast().historyOnly());
+        assertTrue(conflictStatus.timeline().getLast().note().contains("同源异文冲突"));
     }
 }

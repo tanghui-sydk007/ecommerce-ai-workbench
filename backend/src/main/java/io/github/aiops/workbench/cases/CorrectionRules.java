@@ -26,12 +26,25 @@ public final class CorrectionRules {
     public enum ClosureResult { RESOLVED, EXCLUDED, UNRESOLVED_STOPPED }
 
     public record TargetSpec(String mapping, String slotKey, String goalKey, String expectedValue,
-                             String targetRev, String operationRef, Instant changedAt) {}
+                             String targetRev, String operationRef, Instant changedAt, long targetRevision) {
+        public TargetSpec(String mapping, String slotKey, String goalKey, String expectedValue,
+                          String targetRev, String operationRef, Instant changedAt) {
+            this(mapping, slotKey, goalKey, expectedValue, targetRev, operationRef, changedAt, 1L);
+        }
+    }
 
     public record EvidenceRecord(UUID id, EvidenceKind kind, String source, String eventKey, String sourceRev,
                                  boolean disputed, String observedValue, String observedRev, String operationRef,
                                  Coverage coverage, String evidenceRef, Instant observedAt, Instant receivedAt,
-                                 Instant recordedAt) {}
+                                 Instant recordedAt, long targetRevision) {
+        public EvidenceRecord(UUID id, EvidenceKind kind, String source, String eventKey, String sourceRev,
+                              boolean disputed, String observedValue, String observedRev, String operationRef,
+                              Coverage coverage, String evidenceRef, Instant observedAt, Instant receivedAt,
+                              Instant recordedAt) {
+            this(id, kind, source, eventKey, sourceRev, disputed, observedValue, observedRev, operationRef,
+                    coverage, evidenceRef, observedAt, receivedAt, recordedAt, 1L);
+        }
+    }
 
     public record EvidenceEvaluation(UUID evidenceId, boolean historyOnly, String note) {}
 
@@ -85,23 +98,39 @@ public final class CorrectionRules {
 
         var timeline = new ArrayList<EvidenceEvaluation>();
         for (var rec : ordered) {
+            if (rec.targetRevision() < target.targetRevision()) {
+                timeline.add(new EvidenceEvaluation(rec.id(), true,
+                        "早于当前目标修订 v" + target.targetRevision() + "，仅补历史，须按新目标重新核验"));
+                continue;
+            }
             String key = rec.source() + "|" + rec.eventKey() + "|" + rec.sourceRev();
-            if (rec.kind() == EvidenceKind.ACCEPTED) {
-                if (rec.disputed() && receiptKeys.contains(key)) {
+            boolean invalidatedActive = false;
+            if (rec.disputed()) {
+                if (receiptKeys.contains(key)) {
                     receiptConflict = true;
+                    invalidatedActive = true;
                 }
+                if (obsKeys.contains(key)) {
+                    obsConflict = true;
+                    invalidatedActive = true;
+                }
+            }
+            if (rec.kind() == EvidenceKind.ACCEPTED) {
                 if (rec.observedAt().isBefore(target.changedAt())) {
-                    timeline.add(new EvidenceEvaluation(rec.id(), true, "早于本次变更的受理回执，仅补历史"));
+                    timeline.add(new EvidenceEvaluation(rec.id(), !invalidatedActive,
+                            invalidatedActive ? "同源异文冲突，推翻当前核验结论，待复核" : "早于本次变更的受理回执，仅补历史"));
                     continue;
                 }
                 if (target.operationRef() != null && !target.operationRef().isBlank()
                         && !target.operationRef().equals(rec.operationRef())) {
-                    timeline.add(new EvidenceEvaluation(rec.id(), true, "操作号与目标不匹配，不计入本次受理"));
+                    timeline.add(new EvidenceEvaluation(rec.id(), !invalidatedActive,
+                            invalidatedActive ? "同源异文冲突，推翻当前核验结论，待复核" : "操作号与目标不匹配，不计入本次受理"));
                     continue;
                 }
                 int cmp = latestReceipt == null ? 1 : rec.observedAt().compareTo(latestReceipt.observedAt());
                 if (cmp < 0) {
-                    timeline.add(new EvidenceEvaluation(rec.id(), true, "较早回执，仅补历史"));
+                    timeline.add(new EvidenceEvaluation(rec.id(), !invalidatedActive,
+                            invalidatedActive ? "同源异文冲突，推翻当前核验结论，待复核" : "较早回执，仅补历史"));
                     continue;
                 }
                 if (cmp > 0) {
@@ -117,21 +146,21 @@ public final class CorrectionRules {
             }
 
             // OBSERVATION
-            if (rec.disputed() && obsKeys.contains(key)) {
-                obsConflict = true;
-            }
             if (!rec.observedAt().isAfter(target.changedAt())) {
-                timeline.add(new EvidenceEvaluation(rec.id(), true, "观察时间未晚于本次变更，仅补历史"));
+                timeline.add(new EvidenceEvaluation(rec.id(), !invalidatedActive,
+                        invalidatedActive ? "同源异文冲突，推翻当前核验结论，待复核" : "观察时间未晚于本次变更，仅补历史"));
                 continue;
             }
             if (rec.coverage() != Coverage.CLEAR || rec.observedValue() == null || rec.observedValue().isBlank()) {
                 unclear = true;
-                timeline.add(new EvidenceEvaluation(rec.id(), false, "覆盖范围不清或缺失数值，需人工复核"));
+                timeline.add(new EvidenceEvaluation(rec.id(), false,
+                        invalidatedActive ? "同源异文冲突，推翻当前核验结论，待复核" : "覆盖范围不清或缺失数值，需人工复核"));
                 continue;
             }
             int cmp = latestObs == null ? 1 : rec.observedAt().compareTo(latestObs.observedAt());
             if (cmp < 0) {
-                timeline.add(new EvidenceEvaluation(rec.id(), true, "较早观察截图，仅补历史，不回退较新结论"));
+                timeline.add(new EvidenceEvaluation(rec.id(), !invalidatedActive,
+                        invalidatedActive ? "同源异文冲突，推翻当前核验结论，待复核" : "较早观察截图，仅补历史，不回退较新结论"));
                 continue;
             }
             if (cmp > 0) {
@@ -301,7 +330,8 @@ public final class CorrectionRules {
         var out = new ArrayList<CommonCauseCandidate>();
         for (var entry : groups.entrySet()) {
             var members = entry.getValue();
-            if (members.size() < 2) continue;
+            var distinctCaseIds = members.stream().map(CaseSignal::caseId).distinct().toList();
+            if (distinctCaseIds.size() < 2) continue;
             var first = members.getFirst();
             long distinctOrders = members.stream()
                     .map(CaseSignal::orderRef)
@@ -312,7 +342,7 @@ public final class CorrectionRules {
                     first.mapping(),
                     first.edition(),
                     normalizeGoalKey(first.mapping() + "-" + first.edition() + "-image-thickness"),
-                    members.stream().map(CaseSignal::caseId).distinct().toList(),
+                    distinctCaseIds,
                     (int) distinctOrders,
                     true,
                     "候选共因线索（仅辅助归类，须主责人核实拆合，不得自动派单或结案）"

@@ -53,7 +53,7 @@ def main():
             payload = {
                 "mapping": "L-JP",
                 "slotKey": "image-2",
-                "goalKey": "thickness-max-35mm",
+                "goalKey": "img2-35mm",
                 "expectedValue": "35 mm",
                 "targetRev": "V2",
                 "operationRef": "change-1",
@@ -84,6 +84,17 @@ def main():
                     assert "403" in str(err), f"Expected 403 for cross-merchant {bad_path}, got {err}"
                 else:
                     raise AssertionError(f"Cross-merchant WESTOP was allowed to call {bad_path}!")
+
+            # 2c. Non-owner EASTOP cannot mutate Case 1 (owned by EASTCS) -> 403
+            try:
+                demo.request(port, op_token, f"cases/corrections/cases/{CASE_1}/requirements", {
+                    "requestId": str(uuid4()), "itemKey": "hijack", "proofKind": "COMMUNICATION",
+                    "required": True, "correctionId": None,
+                })
+            except RuntimeError as err:
+                assert "403" in str(err), f"Expected 403 for non-owner EASTOP on CASE_1, got {err}"
+            else:
+                raise AssertionError("Non-owner EASTOP was allowed to mutate CASE_1!")
 
             # 3. Attach per-case requirements on Case 1 (CS) and Case 2 (OP)
             for item_key, kind, cid in [
@@ -178,27 +189,53 @@ def main():
         # 9. Restart JAR and verify persisted state & UI in real Chrome/Playwright browser!
         with start_app(jar, runtime, port) as restarted:
             smoke._wait_for_readiness(restarted, port)
-            board = demo.request(port, cs_token, "cases/corrections?comparableOrders=100")
-            c1_row = next(c for c in board["cases"] if c["caseId"] == CASE_1)
-            c2_row = next(c for c in board["cases"] if c["caseId"] == CASE_2)
+            cs_board = demo.request(port, cs_token, "cases/corrections?comparableOrders=100")
+            op_board = demo.request(port, op_token, "cases/corrections?comparableOrders=100")
+            c1_row = next(c for c in cs_board["cases"] if c["caseId"] == CASE_1)
+            c2_row = next(c for c in op_board["cases"] if c["caseId"] == CASE_2)
             assert c1_row["closed"] is False and c1_row["reopenCount"] == 1 and c1_row["communicationEnded"] is True
             assert c2_row["closed"] is True and c2_row["reopenCount"] == 0
-            assert board["feedbackRate"]["observedOrders"] == 2
-            assert float(board["feedbackRate"]["ratePercent"]) == 2.0
+            # Strict ORIGINAL READ scoping: EASTCS sees only CASE_1, EASTOP sees only CASE_2.
+            # Yet EASTOP's 12:00 regression STILL reopened CASE_1 via SECURITY DEFINER without leaking CASE_1 to EASTOP!
+            assert [c["caseId"] for c in cs_board["cases"]] == [CASE_1]
+            assert [c["caseId"] for c in op_board["cases"]] == [CASE_2]
+            assert cs_board["feedbackRate"]["observedOrders"] == 1
+            assert float(cs_board["feedbackRate"]["ratePercent"]) == 1.0
+            assert op_board["feedbackRate"]["observedOrders"] == 1
+            assert float(op_board["feedbackRate"]["ratePercent"]) == 1.0
 
             with sync_playwright() as p:
                 browser = p.chromium.launch(executable_path=args.chromium, headless=True)
                 try:
-                    page = login(browser, port, cs_token, "cases/japan?panel=contacts&from=cases")
+                    # Verify individual case route loads BOTH CaseDetail AND CorrectionPanel without abort race.
+                    page = login(browser, port, cs_token, f"cases/{CASE_1}?panel=contacts&from=cases")
+                    expect(page.locator(".case-desk")).to_contain_text("JP-J1")
+                    expect(page.locator(".case-desk")).to_contain_text("天板は40 mmです。")
                     panel = page.locator(".correction-panel")
                     expect(panel).to_be_visible()
                     expect(panel).to_contain_text("分母未知（仅报去重订单数）")
                     expect(panel).to_contain_text("重开 1 次")
-                    expect(panel).to_contain_text("已解决")
                     expect(panel).to_contain_text("[仅历史]")
+                    # Invalid denominator (0) shows inline validation without signing out.
+                    panel.locator("input[type=number]").fill("0")
+                    panel.get_by_role("button", name="刷新核验看板").click()
+                    expect(panel).to_contain_text("不小于已观察订单数")
+                    # Valid denominator computes 1.00% for EASTCS (1 authorized observed order / 100).
                     panel.locator("input[type=number]").fill("100")
                     panel.get_by_role("button", name="刷新核验看板").click()
-                    expect(panel).to_contain_text("2.00%")
+                    expect(panel).to_contain_text("1.00%")
+                    page.close()
+
+                    # Login as EASTOP: verify CASE_2 stayed closed (MISSHIP) and CaseDetail + CorrectionPanel load cleanly.
+                    op_page = login(browser, port, op_token, f"cases/{CASE_2}?panel=contacts&from=cases")
+                    expect(op_page.locator(".case-desk")).to_contain_text("JP-J2")
+                    op_panel = op_page.locator(".correction-panel")
+                    expect(op_panel).to_be_visible()
+                    expect(op_panel).to_contain_text("已解决")
+                    op_panel.locator("input[type=number]").fill("100")
+                    op_panel.get_by_role("button", name="刷新核验看板").click()
+                    expect(op_panel).to_contain_text("1.00%")
+                    op_page.close()
                 finally:
                     browser.close()
     print("PRD 5.4 isolated runtime + Chrome/Playwright E2E acceptance PASSED (duplicate=0, wrong_close=0, missed_reopen=0, reopen_count=1).", flush=True)

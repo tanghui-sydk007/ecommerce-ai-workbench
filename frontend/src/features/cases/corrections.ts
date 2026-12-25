@@ -151,6 +151,12 @@ export const displayStateLabels: Record<DisplayState, string> = {
   CONFLICT: '同刻冲突',
 }
 
+export const submissionStateLabels: Record<SubmissionState, string> = {
+  UNKNOWN: '待受理',
+  ACCEPTED: '已受理（不代替前台展示核验）',
+  CONFLICT: '回执冲突',
+}
+
 export const closureResultLabels: Record<ClosureResult, string> = {
   RESOLVED: '已解决',
   EXCLUDED: '有据排除',

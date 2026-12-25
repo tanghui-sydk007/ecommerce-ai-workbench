@@ -16,6 +16,7 @@ CREATE TABLE case_correction (
     verifier_id uuid NOT NULL,
     due_at timestamptz,
     revision bigint NOT NULL DEFAULT 1 CHECK (revision >= 1),
+    target_revision bigint NOT NULL DEFAULT 1 CHECK (target_revision >= 1),
     closed_at timestamptz,
     created_by uuid NOT NULL,
     created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
@@ -32,6 +33,7 @@ CREATE TABLE case_correction_event (
     store_id uuid NOT NULL,
     correction_id uuid NOT NULL,
     revision bigint NOT NULL CHECK (revision >= 1),
+    operation text NOT NULL DEFAULT 'DISPATCH' CHECK (operation IN ('DISPATCH', 'UPDATE_TARGET')),
     actor_id uuid NOT NULL,
     request_id uuid NOT NULL,
     reason text NOT NULL CHECK (length(trim(reason)) > 0),
@@ -42,7 +44,7 @@ CREATE TABLE case_correction_event (
     changed_at timestamptz NOT NULL,
     created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     PRIMARY KEY (merchant_id, store_id, correction_id, revision),
-    UNIQUE (merchant_id, store_id, correction_id, actor_id, request_id),
+    UNIQUE (merchant_id, store_id, correction_id, actor_id, operation, request_id),
     FOREIGN KEY (merchant_id, store_id, correction_id)
         REFERENCES case_correction (merchant_id, store_id, correction_id)
 );
@@ -70,7 +72,7 @@ CREATE TABLE case_requirement (
     request_id uuid NOT NULL,
     created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     PRIMARY KEY (merchant_id, store_id, object_id, requirement_id),
-    UNIQUE (merchant_id, store_id, object_id, item_key, rev_no),
+    UNIQUE (merchant_id, store_id, object_id, item_key),
     UNIQUE (merchant_id, store_id, object_id, actor_id, request_id),
     FOREIGN KEY (merchant_id, store_id, object_id)
         REFERENCES case_contact (merchant_id, store_id, object_id),
@@ -91,6 +93,7 @@ CREATE TABLE case_correction_evidence (
     store_id uuid NOT NULL,
     correction_id uuid NOT NULL,
     evidence_id uuid NOT NULL,
+    target_revision bigint NOT NULL DEFAULT 1 CHECK (target_revision >= 1),
     kind text NOT NULL CHECK (kind IN ('ACCEPTED','OBSERVATION')),
     source text NOT NULL CHECK (length(trim(source)) > 0),
     event_key text NOT NULL CHECK (length(trim(event_key)) > 0),
@@ -136,7 +139,8 @@ CREATE TABLE case_closure (
     review_condition text,
     closed_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     PRIMARY KEY (merchant_id, store_id, closure_id),
-    UNIQUE (merchant_id, store_id, actor_id, request_id),
+    UNIQUE (merchant_id, store_id, subject_kind, actor_id, request_id),
+    UNIQUE (merchant_id, store_id, closure_id, case_object_id),
     FOREIGN KEY (merchant_id, store_id, case_object_id)
         REFERENCES case_contact (merchant_id, store_id, object_id),
     FOREIGN KEY (merchant_id, store_id, correction_id)
@@ -168,13 +172,15 @@ CREATE TABLE case_closure_basis (
     object_id uuid NOT NULL,
     requirement_id uuid NOT NULL,
     correction_id uuid,
-    proof_kind text NOT NULL,
+    proof_kind text NOT NULL CHECK (proof_kind IN ('COMMUNICATION','DISPLAY_CURRENT','DISPLAY_CHANGE','SUBMISSION','MISSHIP')),
     requirement_status text NOT NULL CHECK (requirement_status IN ('VERIFIED','EXCLUDED','OPEN')),
     PRIMARY KEY (merchant_id, store_id, closure_id, requirement_id),
-    FOREIGN KEY (merchant_id, store_id, closure_id)
-        REFERENCES case_closure (merchant_id, store_id, closure_id),
+    FOREIGN KEY (merchant_id, store_id, closure_id, object_id)
+        REFERENCES case_closure (merchant_id, store_id, closure_id, case_object_id),
     FOREIGN KEY (merchant_id, store_id, object_id, requirement_id)
-        REFERENCES case_requirement (merchant_id, store_id, object_id, requirement_id)
+        REFERENCES case_requirement (merchant_id, store_id, object_id, requirement_id),
+    FOREIGN KEY (merchant_id, store_id, correction_id)
+        REFERENCES case_correction (merchant_id, store_id, correction_id)
 );
 
 CREATE INDEX case_closure_basis_by_correction
@@ -187,13 +193,15 @@ CREATE TABLE case_reopening (
     store_id uuid NOT NULL,
     closure_id uuid NOT NULL,
     correction_id uuid NOT NULL,
-    evidence_id uuid NOT NULL,
+    evidence_id uuid,
     reopened_by uuid NOT NULL,
     reason text NOT NULL CHECK (length(trim(reason)) > 0),
     reopened_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     PRIMARY KEY (merchant_id, store_id, closure_id),
     FOREIGN KEY (merchant_id, store_id, closure_id)
         REFERENCES case_closure (merchant_id, store_id, closure_id),
+    FOREIGN KEY (merchant_id, store_id, correction_id)
+        REFERENCES case_correction (merchant_id, store_id, correction_id),
     FOREIGN KEY (merchant_id, store_id, correction_id, evidence_id)
         REFERENCES case_correction_evidence (merchant_id, store_id, correction_id, evidence_id)
 );
@@ -259,7 +267,17 @@ CREATE POLICY correction_event_scope ON case_correction_event USING (
     )
 );
 CREATE POLICY correction_event_actor ON case_correction_event AS RESTRICTIVE FOR INSERT
-    WITH CHECK (actor_id = nullif(current_setting('workbench.subject', true), '')::uuid);
+    WITH CHECK (
+        actor_id = nullif(current_setting('workbench.subject', true), '')::uuid
+        AND EXISTS (
+            SELECT 1 FROM object_access g
+            WHERE g.merchant_id = case_correction_event.merchant_id
+              AND g.store_id = case_correction_event.store_id
+              AND g.workspace IN ('CASE', 'PRODUCT')
+              AND g.field_name = 'SUMMARY'
+              AND g.operation = 'EDIT'
+        )
+    );
 
 ALTER TABLE case_requirement ENABLE ROW LEVEL SECURITY;
 ALTER TABLE case_requirement FORCE ROW LEVEL SECURITY;
@@ -281,6 +299,14 @@ CREATE POLICY requirement_actor ON case_requirement AS RESTRICTIVE FOR INSERT
               AND g.field_name = 'SUMMARY'
               AND g.operation = 'EDIT'
         )
+        AND EXISTS (
+            SELECT 1 FROM object_access g
+            WHERE g.workspace = 'CASE'
+              AND (g.merchant_id, g.store_id, g.object_id) =
+                  (case_requirement.merchant_id, case_requirement.store_id, case_requirement.object_id)
+              AND g.field_name = 'ORIGINAL'
+              AND g.operation = 'READ'
+        )
     );
 CREATE POLICY requirement_editor ON case_requirement AS RESTRICTIVE FOR UPDATE
     USING (
@@ -291,6 +317,14 @@ CREATE POLICY requirement_editor ON case_requirement AS RESTRICTIVE FOR UPDATE
                   (case_requirement.merchant_id, case_requirement.store_id, case_requirement.object_id)
               AND g.field_name = 'SUMMARY'
               AND g.operation = 'EDIT'
+        )
+        AND EXISTS (
+            SELECT 1 FROM object_access g
+            WHERE g.workspace = 'CASE'
+              AND (g.merchant_id, g.store_id, g.object_id) =
+                  (case_requirement.merchant_id, case_requirement.store_id, case_requirement.object_id)
+              AND g.field_name = 'ORIGINAL'
+              AND g.operation = 'READ'
         )
     );
 
@@ -304,7 +338,17 @@ CREATE POLICY correction_evidence_scope ON case_correction_evidence USING (
     )
 );
 CREATE POLICY correction_evidence_actor ON case_correction_evidence AS RESTRICTIVE FOR INSERT
-    WITH CHECK (actor_id = nullif(current_setting('workbench.subject', true), '')::uuid);
+    WITH CHECK (
+        actor_id = nullif(current_setting('workbench.subject', true), '')::uuid
+        AND EXISTS (
+            SELECT 1 FROM object_access g
+            WHERE g.merchant_id = case_correction_evidence.merchant_id
+              AND g.store_id = case_correction_evidence.store_id
+              AND g.workspace IN ('CASE', 'PRODUCT')
+              AND g.field_name = 'SUMMARY'
+              AND g.operation = 'EDIT'
+        )
+    );
 
 ALTER TABLE case_closure ENABLE ROW LEVEL SECURITY;
 ALTER TABLE case_closure FORCE ROW LEVEL SECURITY;
@@ -323,8 +367,40 @@ CREATE POLICY closure_scope ON case_closure USING (
         ))
     )
 );
+-- Strictly for the table-owner SECURITY DEFINER selective-reopen function; never matches runtimeRole.
+CREATE POLICY closure_definer_read ON case_closure FOR SELECT USING (
+    current_user <> '${runtimeRole}'
+    AND merchant_id = nullif(current_setting('workbench.merchant', true), '')::uuid
+);
 CREATE POLICY closure_actor ON case_closure AS RESTRICTIVE FOR INSERT
-    WITH CHECK (actor_id = nullif(current_setting('workbench.subject', true), '')::uuid);
+    WITH CHECK (
+        actor_id = nullif(current_setting('workbench.subject', true), '')::uuid
+        AND (
+            (subject_kind = 'CORRECTION' AND EXISTS (
+                SELECT 1 FROM object_access g
+                WHERE g.merchant_id = case_closure.merchant_id
+                  AND g.store_id = case_closure.store_id
+                  AND g.workspace IN ('CASE', 'PRODUCT')
+                  AND g.field_name = 'SUMMARY'
+                  AND g.operation = 'EDIT'
+            ))
+            OR (subject_kind = 'CASE' AND EXISTS (
+                SELECT 1 FROM object_access g
+                WHERE g.workspace = 'CASE'
+                  AND (g.merchant_id, g.store_id, g.object_id) =
+                      (case_closure.merchant_id, case_closure.store_id, case_closure.case_object_id)
+                  AND g.field_name = 'SUMMARY'
+                  AND g.operation = 'EDIT'
+            ) AND EXISTS (
+                SELECT 1 FROM object_access g
+                WHERE g.workspace = 'CASE'
+                  AND (g.merchant_id, g.store_id, g.object_id) =
+                      (case_closure.merchant_id, case_closure.store_id, case_closure.case_object_id)
+                  AND g.field_name = 'ORIGINAL'
+                  AND g.operation = 'READ'
+            ))
+        )
+    );
 
 ALTER TABLE case_closure_basis ENABLE ROW LEVEL SECURITY;
 ALTER TABLE case_closure_basis FORCE ROW LEVEL SECURITY;
@@ -335,6 +411,25 @@ CREATE POLICY closure_basis_scope ON case_closure_basis USING (
               (case_closure_basis.merchant_id, case_closure_basis.store_id, case_closure_basis.closure_id)
     )
 );
+CREATE POLICY closure_basis_actor ON case_closure_basis AS RESTRICTIVE FOR INSERT
+    WITH CHECK (
+        EXISTS (
+            SELECT 1 FROM object_access g
+            WHERE g.workspace = 'CASE'
+              AND (g.merchant_id, g.store_id, g.object_id) =
+                  (case_closure_basis.merchant_id, case_closure_basis.store_id, case_closure_basis.object_id)
+              AND g.field_name = 'SUMMARY'
+              AND g.operation = 'EDIT'
+        )
+        AND EXISTS (
+            SELECT 1 FROM object_access g
+            WHERE g.workspace = 'CASE'
+              AND (g.merchant_id, g.store_id, g.object_id) =
+                  (case_closure_basis.merchant_id, case_closure_basis.store_id, case_closure_basis.object_id)
+              AND g.field_name = 'ORIGINAL'
+              AND g.operation = 'READ'
+        )
+    );
 
 ALTER TABLE case_reopening ENABLE ROW LEVEL SECURITY;
 ALTER TABLE case_reopening FORCE ROW LEVEL SECURITY;
@@ -346,14 +441,165 @@ CREATE POLICY reopening_scope ON case_reopening USING (
     )
 );
 CREATE POLICY reopening_actor ON case_reopening AS RESTRICTIVE FOR INSERT
-    WITH CHECK (reopened_by = nullif(current_setting('workbench.subject', true), '')::uuid);
+    WITH CHECK (
+        reopened_by = nullif(current_setting('workbench.subject', true), '')::uuid
+        AND EXISTS (
+            SELECT 1 FROM object_access g
+            WHERE g.merchant_id = case_reopening.merchant_id
+              AND g.store_id = case_reopening.store_id
+              AND g.workspace IN ('CASE', 'PRODUCT')
+              AND g.field_name = 'SUMMARY'
+              AND g.operation = 'EDIT'
+        )
+    );
 
 ALTER TABLE case_correction_request ENABLE ROW LEVEL SECURITY;
 ALTER TABLE case_correction_request FORCE ROW LEVEL SECURITY;
 CREATE POLICY correction_request_scope ON case_correction_request USING (
     merchant_id = nullif(current_setting('workbench.merchant', true), '')::uuid
     AND actor_id = nullif(current_setting('workbench.subject', true), '')::uuid
+    AND EXISTS (
+        SELECT 1 FROM object_access g
+        WHERE g.merchant_id = case_correction_request.merchant_id
+          AND g.store_id = case_correction_request.store_id
+          AND g.workspace IN ('CASE', 'PRODUCT')
+          AND g.field_name = 'SUMMARY'
+          AND g.operation = 'EDIT'
+    )
 );
+
+-- Tightly scoped SECURITY DEFINER helper so a PRODUCT/operations actor who holds store-level
+-- correction EDIT authority (but no CASE grants) still triggers selective reopening of dependent
+-- closed cases in the same (merchant_id, store_id) without disclosing any unauthorized case IDs.
+CREATE FUNCTION reopen_invalidated_case_closures(
+    p_store uuid,
+    p_correction uuid,
+    p_evidence uuid,
+    p_current_valid boolean,
+    p_change_valid boolean,
+    p_submission_valid boolean,
+    p_reason text
+)
+RETURNS integer
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $$
+DECLARE
+    caller_merchant uuid := nullif(current_setting('workbench.merchant', true), '')::uuid;
+    caller_subject uuid := nullif(current_setting('workbench.subject', true), '')::uuid;
+    affected integer := 0;
+BEGIN
+    IF caller_merchant IS NULL OR caller_subject IS NULL OR p_store IS NULL OR p_correction IS NULL
+       OR p_reason IS NULL OR length(trim(p_reason)) = 0 THEN
+        RAISE EXCEPTION 'Access denied';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM public.object_access g
+         WHERE g.merchant_id = caller_merchant
+           AND g.store_id = p_store
+           AND g.workspace IN ('CASE', 'PRODUCT')
+           AND g.field_name = 'SUMMARY'
+           AND g.operation = 'EDIT'
+    ) THEN
+        RAISE EXCEPTION 'Access denied';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM public.case_correction c
+         WHERE c.merchant_id = caller_merchant
+           AND c.store_id = p_store
+           AND c.correction_id = p_correction
+    ) THEN
+        RAISE EXCEPTION 'Access denied';
+    END IF;
+    IF p_evidence IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM public.case_correction_evidence e
+         WHERE e.merchant_id = caller_merchant
+           AND e.store_id = p_store
+           AND e.correction_id = p_correction
+           AND e.evidence_id = p_evidence
+    ) THEN
+        RAISE EXCEPTION 'Access denied';
+    END IF;
+
+    INSERT INTO public.case_reopening (
+        merchant_id, store_id, closure_id, correction_id, evidence_id, reopened_by, reason
+    )
+    SELECT DISTINCT
+        c.merchant_id, c.store_id, c.closure_id, p_correction, p_evidence, caller_subject, trim(p_reason)
+      FROM public.case_closure c
+      JOIN public.case_closure_basis b
+        ON (b.merchant_id, b.store_id, b.closure_id) = (c.merchant_id, c.store_id, c.closure_id)
+      LEFT JOIN public.case_reopening r
+        ON (r.merchant_id, r.store_id, r.closure_id) = (c.merchant_id, c.store_id, c.closure_id)
+     WHERE c.merchant_id = caller_merchant
+       AND c.store_id = p_store
+       AND c.subject_kind = 'CASE'
+       AND c.result = 'RESOLVED'
+       AND r.closure_id IS NULL
+       AND b.correction_id = p_correction
+       AND b.requirement_status = 'VERIFIED'
+       AND (
+           (b.proof_kind = 'DISPLAY_CURRENT' AND NOT p_current_valid)
+           OR (b.proof_kind = 'DISPLAY_CHANGE' AND NOT p_change_valid)
+           OR (b.proof_kind = 'SUBMISSION' AND NOT p_submission_valid)
+       )
+    ON CONFLICT (merchant_id, store_id, closure_id) DO NOTHING;
+
+    GET DIAGNOSTICS affected = ROW_COUNT;
+    RETURN affected;
+END;
+$$;
+
+-- Verify that an explicitly nominated owner/verifier belongs to the same merchant and holds
+-- at least SUMMARY READ in the target store without exposing other users' grants.
+CREATE FUNCTION correction_subject_eligible(p_store uuid, p_subject uuid)
+RETURNS boolean
+LANGUAGE plpgsql STRICT SECURITY INVOKER
+SET search_path = pg_catalog, public
+AS $$
+DECLARE
+    caller_merchant uuid := nullif(current_setting('workbench.merchant', true), '')::uuid;
+    caller_subject text := nullif(current_setting('workbench.subject', true), '');
+    eligible boolean := false;
+BEGIN
+    IF caller_merchant IS NULL OR caller_subject IS NULL THEN
+        RETURN false;
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM public.object_access g
+         WHERE g.merchant_id = caller_merchant
+           AND g.store_id = p_store
+           AND g.workspace IN ('CASE', 'PRODUCT')
+           AND g.field_name = 'SUMMARY'
+           AND g.operation = 'READ'
+    ) THEN
+        RETURN false;
+    END IF;
+    BEGIN
+        PERFORM set_config('workbench.subject', p_subject::text, true);
+        SELECT EXISTS (
+            SELECT 1 FROM public.object_access g
+             WHERE g.merchant_id = caller_merchant
+               AND g.subject_id = p_subject
+               AND g.store_id = p_store
+               AND g.workspace IN ('CASE', 'PRODUCT')
+               AND g.field_name = 'SUMMARY'
+               AND g.operation = 'READ'
+        ) INTO eligible;
+        PERFORM set_config('workbench.subject', caller_subject, true);
+    EXCEPTION WHEN OTHERS THEN
+        PERFORM set_config('workbench.subject', caller_subject, true);
+        RAISE;
+    END;
+    RETURN eligible;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION reopen_invalidated_case_closures(uuid, uuid, uuid, boolean, boolean, boolean, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION reopen_invalidated_case_closures(uuid, uuid, uuid, boolean, boolean, boolean, text) TO "${runtimeRole}";
+
+REVOKE ALL ON FUNCTION correction_subject_eligible(uuid, uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION correction_subject_eligible(uuid, uuid) TO "${runtimeRole}";
 
 GRANT SELECT, INSERT ON
     case_correction,
@@ -368,7 +614,7 @@ TO "${runtimeRole}";
 
 GRANT UPDATE (
     goal_key, expected_value, target_rev, operation_ref, changed_at,
-    owner_id, verifier_id, due_at, revision, closed_at
+    owner_id, verifier_id, due_at, revision, target_revision, closed_at
 ) ON case_correction TO "${runtimeRole}";
 
 GRANT UPDATE (
