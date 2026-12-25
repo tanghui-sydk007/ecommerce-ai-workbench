@@ -73,10 +73,10 @@ flowchart LR
 | 加固维度 | 本仓库落地方式 | 解决的真实风险 |
 | --- | --- | --- |
 | **多阶段构建** | `frontend-build`（Node 24.15）→ `backend-build`（JDK 21）→ `runtime`（JRE 21 Alpine） | 生产镜像不含源码、npm/Maven 缓存与编译器，缩小体积与攻击面 |
-| **严格排除构建上下文** | `.dockerignore` 排除 `.git`、`.local`、`*.env`、`validation/` 与 `AI运营工作台-验收样例.zip` | 绝不把本地密钥或评分答案包误打进镜像 |
-| **非 root + 只读根文件系统** | `USER 10001:10001`、`read_only: true`、`cap_drop: [ALL]`、`no-new-privileges:true`、`/tmp` 挂载受限 `tmpfs` | 即使应用出现漏洞也无法提权或篡改容器内 JAR/系统文件 |
+| **严格排除构建上下文** | `.dockerignore` 排除 `.git`、`.local`、`local-only`、`review/`、`dist-release/`、嵌套 `**/*.env*`、私钥文件、`validation/` 与 `AI运营工作台-验收样例.zip` | 绝不把本地密钥或评分答案包误打进镜像 |
+| **非 root + 只读根文件系统** | `app` 以 `USER 10001:10001` 运行、`/app/workbench.jar` 为 `root:root` `0444`；`redis` 以 `USER 999:1000` 匹配 `/data` `tmpfs`；均启用 `read_only: true`、`cap_drop: [ALL]`、`no-new-privileges:true` | 即使应用出现漏洞也无法提权或篡改容器内 JAR/系统文件，且 `redis` 在 `cap_drop: [ALL]` 下稳定运行 |
 | **网络零直曝** | `compose.prod.yaml` 将 `postgres` 与 `redis` 隔离在 `internal: true` 内部网络，宿主机仅绑定 `127.0.0.1:18080` | 数据库与缓存不暴露公网端口；由前置 Nginx/Caddy/云 LB 统一做 TLS |
-| **外部化密钥与最小数据库角色** | `${WORKBENCH_DB_PASSWORD:?}`、`${WORKBENCH_MIGRATION_PASSWORD:?}`、`${WORKBENCH_REDIS_PASSWORD:?}` 无默认弱口令；运行账号 `workbench` 与迁移账号 `workbench_migrator` 分离，默认 `SPRING_FLYWAY_ENABLED=false` | 符合 12-Factor；避免多副本并发启动竞争迁移或运行态拥有建表/绕过 RLS 权限 |
+| **外部化密钥与最小数据库角色** | `${WORKBENCH_DB_PASSWORD:?}`、`${WORKBENCH_MIGRATION_PASSWORD:?}`、`${WORKBENCH_REDIS_PASSWORD:?}` 无默认弱口令；常驻 `app` 固定 `SPRING_FLYWAY_ENABLED=false` 且**不注入**迁移密码，迁移统一走独立 `--profile migrate` 一次性任务 | 符合 12-Factor；常驻进程绝不持有高权迁移凭据，避免多副本并发竞争迁移 |
 | **健康探针分离** | `HEALTHCHECK` 探 `/actuator/health/liveness`，反向代理/K8s 就绪探 `/actuator/health/readiness` | 区分“进程僵死重启”与“依赖抖动摘流” |
 
 ---
@@ -85,7 +85,7 @@ flowchart LR
 
 ## 5　DevSecOps 与 Poteto AI 审查协作
 
-1. **自动化依赖治理（`.github/dependabot.yml`）**：每周一按组为 `maven`、`npm`、`github-actions`、`docker` 四个生态开安全/版本更新 PR，目标分支统一指向 `develop`，必须通过 CI 与审查才能进入主线。
+1. **自动化依赖治理（`.github/dependabot.yml`）**：每周一为 `maven`、`npm`、`github-actions`、`docker` 四个生态自动发起依赖与安全更新 PR（其中 `maven` 与 `npm` 的 minor/patch 按组聚合，`github-actions` 与 `docker` 限制并行 PR 上限），目标分支统一指向 `develop`，必须通过 CI 与审查才能进入主线。
 2. **关键路径代码所有权（`.github/CODEOWNERS`）**：对 `.github/`、`AGENTS.md`、`SECURITY.md`、`Dockerfile`、`compose*.yaml`、`ops/`、`tools/`、`security/` 与 `db/migration/` 显式绑定责任人。
 3. **安全漏洞披露规范（`SECURITY.md`）**：明确私密报告通道（GitHub Security Advisories），禁止公开 Issue 泄露可利用细节与凭据。
 4. **Poteto 独立多角色审查**：在 CI 绿灯之后，由统筹按最高风险分级派发全新上下文、只读的独立审查者（高风险双审并行）核查业务结果、跨租户/权限边界与隐蔽漏洞，修完补回归测试并由全新复审者放行，再锁精确 SHA 合并。
