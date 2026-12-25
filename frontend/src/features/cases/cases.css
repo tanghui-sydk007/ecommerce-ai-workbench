@@ -36,8 +36,16 @@
 .case-reply label { display: block; margin: 8px 0; color: var(--secondary); }
 .case-reply textarea { width: 100%; resize: vertical; font: inherit; font-size: 15px; color: #143f3a; margin: 6px 0 0; padding: 10px; border: 1px solid #93bbb4; border-radius: 7px; }
 .case-reply [role=alert] { color: #9a4013; }
+.correction-panel { margin-top: 28px; padding-top: 20px; border-top: 1px solid var(--line); }
+.correction-grid { margin-top: 16px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
+.correction-card { margin-top: 12px; padding: 14px; border: 1px solid var(--line); border-radius: 9px; background: #fff; }
+.correction-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; margin: 10px 0 16px; }
+.correction-form label { display: grid; gap: 3px; font-size: 12px; color: var(--secondary); }
+.correction-form input, .correction-form select { padding: 5px 8px; border: 1px solid #bedad6; border-radius: 6px; font: inherit; }
+.correction-candidates { margin-top: 12px; padding: 12px 16px; border-radius: 8px; background: #fff7e8; color: #784310; }
 @media (max-width: 960px) {
   .case-layout { grid-template-columns: minmax(0, 1fr); gap: 18px; }
+  .correction-grid { grid-template-columns: minmax(0, 1fr); }
   .case-desk .case-back { display: inline-flex; color: var(--brand); margin-bottom: 10px; }
   .case-layout.selected aside { display: none; }
   .case-detail .case-mail { grid-template-columns: 1fr; gap: 0; }

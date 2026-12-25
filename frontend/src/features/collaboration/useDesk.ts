@@ -77,8 +77,14 @@ export function useDesk() {
   const busy = ref(false)
   const notice = ref('')
   let credential = ''
-  let latest: AbortController | undefined
+  const controllers = new Map<string, AbortController>()
+  let activeCount = 0
   let writing = false
+
+  function abortAll() {
+    for (const c of controllers.values()) c.abort()
+    controllers.clear()
+  }
 
   function remember(value: string) {
     credential = value
@@ -89,8 +95,8 @@ export function useDesk() {
   }
 
   function signOut(message = '') {
-    latest?.abort()
-    latest = undefined
+    abortAll()
+    activeCount = 0
     writing = false
     busy.value = false
     desk.value = undefined
@@ -98,12 +104,15 @@ export function useDesk() {
     remember('')
   }
 
-  // Reads may supersede reads. A pending write must settle before another request.
+  // Reads may supersede reads within their own scope. A pending write must settle before another request.
   async function request<T>(path: string, accept: (data: T) => void, body?: object,
-                            readFile?: (response: Response) => Promise<T>): Promise<boolean> {
+                            readFile?: (response: Response) => Promise<T>,
+                            scope: 'main' | 'corrections' = 'main'): Promise<boolean> {
     if (!enabled || !credential || writing || (body && busy.value)) return false
-    latest?.abort()
-    const controller = latest = new AbortController()
+    controllers.get(scope)?.abort()
+    const controller = new AbortController()
+    controllers.set(scope, controller)
+    activeCount++
     busy.value = true
     writing = !!body
     const timeout = window.setTimeout(() => controller.abort(), 15000)
@@ -117,7 +126,7 @@ export function useDesk() {
         credentials: 'omit', cache: 'no-store', redirect: 'error', mode: 'same-origin',
         signal: controller.signal, body: body && JSON.stringify(body),
       })
-      if (latest !== controller) return false
+      if (controllers.get(scope) !== controller) return false
       if (response.status === 401) {
         signOut('临时口令无效或已过期，请重新输入。')
         return false
@@ -125,6 +134,10 @@ export function useDesk() {
       // A denied or expired file does not invalidate the session. ContentDesk rechecks the
       // listing after each download attempt. Its ordinary read still clears the view on denial.
       if (readFile && [403, 409].includes(response.status)) return false
+      if (!body && response.status === 400) {
+        notice.value = '查询参数无效，请检查输入。'
+        return false
+      }
       if (body && [400, 403, 409].includes(response.status)) {
         notice.value = response.status === 403 ? '办理权限已变更，请核对当前授权。'
           : response.status === 409 && path === '/api/demo/cases/sync' ? '同步遇到来源冲突，冲突工单未改动。请核对其余工单的最新记录。'
@@ -139,20 +152,22 @@ export function useDesk() {
       }
       if (!response.ok) throw new Error()
       const result: T = readFile ? await readFile(response) : await response.json()
-      if (latest !== controller) return false
+      if (controllers.get(scope) !== controller) return false
       accept(result)
       return true
     } catch {
-      if (latest === controller) {
+      if (controllers.get(scope) === controller) {
         signOut(body ? '本次提交结果未知。请重新进入并核对记录，勿重复提交。' : '无法读取协作记录，请确认本机演示服务已启动。')
       }
       return false
     } finally {
       clearTimeout(timeout)
-      if (latest === controller) {
-        busy.value = false
-        writing = false
+      if (controllers.get(scope) === controller) {
+        controllers.delete(scope)
       }
+      activeCount = Math.max(0, activeCount - 1)
+      if (body) writing = false
+      busy.value = activeCount > 0 || writing
     }
   }
 
@@ -191,12 +206,15 @@ export function useDesk() {
     return saveFile(path, name)
   }
 
-  async function caseResource<T>(parts: string[], body?: object) {
+  async function caseResource<T>(parts: string[], body?: object, query?: Record<string, string>) {
     if (!desk.value) return
     if (body) notice.value = ''
     let result: T | undefined
-    const path = ['/api/demo/cases', ...parts.map(encodeURIComponent)].join('/')
-    await request<T>(path, data => { result = data }, body)
+    const base = ['/api/demo/cases', ...parts.map(encodeURIComponent)].join('/')
+    const search = query ? new URLSearchParams(query).toString() : ''
+    const path = search ? base + '?' + search : base
+    const scope = parts[0] === 'corrections' ? 'corrections' : 'main'
+    await request<T>(path, data => { result = data }, body, undefined, scope)
     return result
   }
 
@@ -241,8 +259,7 @@ export function useDesk() {
     })
     onUnmounted(() => {
       window.removeEventListener('focus', resume)
-      latest?.abort()
-      latest = undefined
+      abortAll()
     })
   }
   return { enabled, desk, busy, notice, signIn, signOut, reload, submit, resource, downloadFile, caseResource, caseFile }
