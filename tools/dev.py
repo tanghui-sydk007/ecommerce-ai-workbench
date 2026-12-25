@@ -14,10 +14,11 @@ from zipfile import BadZipFile, ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))  # python -I 不会把脚本目录加入搜索路径。
+import demo
+import foundation
 import services
 import smoke
 import toolchain
-import demo
 
 HOST = "127.0.0.1"
 JAR = Path("backend/target/workbench.jar")
@@ -35,6 +36,9 @@ def parse_args(argv):
     local = commands.add_parser("demo", help="在一次性数据库中演示交接、固定响应和手工处理")
     local.add_argument("--skip-build", action="store_true", help="使用已构建的同源 JAR")
     local.set_defaults(external=False)
+    base = commands.add_parser("foundation", help="在一次性数据库中启动正式认证与三大底座（仅本机回环）")
+    base.add_argument("--skip-build", action="store_true", help="使用已构建的同源 JAR")
+    base.set_defaults(external=False)
     verify = commands.add_parser("verify", help="独立构建、集成测试并启动成品 JAR 验收")
     commands.add_parser("stop", help="停止本工作区的开发数据库和缓存，保留数据")
     for cmd in (run, dev, verify):
@@ -167,6 +171,7 @@ def verify(root, env, *, external=False):
         jar = build(root, env, db)
         smoke.verify(jar, toolchain.java(env), env | db)
         if not external:
+            foundation.verify(jar, toolchain.java(env), env | db)
             demo.verify(jar, toolchain.java(env), env | db)
     return jar
 
@@ -187,7 +192,7 @@ def main(argv=None):
         build(ROOT, env)
         return
 
-    skip = args.command in ("run", "demo") and args.skip_build
+    skip = args.command in ("run", "demo", "foundation") and args.skip_build
     toolchain.check(env, docker=not args.external, runtime_only=skip)
     if args.command == "verify":
         with tempfile.TemporaryDirectory(prefix="workbench-verify-") as tmp:
@@ -196,7 +201,7 @@ def main(argv=None):
         return
 
     port = services.port("SERVER_PORT", "18080")
-    if args.command == "demo":
+    if args.command in ("demo", "foundation"):
         require_free("SERVER_PORT", port)
     if args.command == "dev":
         web = services.port("WORKBENCH_WEB_PORT", "5173")
@@ -210,7 +215,7 @@ def main(argv=None):
         check_jar(ROOT / JAR)
     else:
         build(ROOT, env)
-    with services.connection(env, verify=args.command == "demo", external=args.external) as db:
+    with services.connection(env, verify=args.command in ("demo", "foundation"), external=args.external) as db:
         runtime = env | db | {"SERVER_ADDRESS": HOST, "SERVER_PORT": port}
         if args.command == "dev":
             develop(env, runtime, classpath, web)
@@ -220,6 +225,13 @@ def main(argv=None):
                 smoke._wait_for_readiness(app, int(port))
                 smoke._get(int(port), "/api/demo/desk", expected=401)
                 demo.instructions(runtime)
+                wait_for_exit(("应用", app))
+        elif args.command == "foundation":
+            runtime.update(foundation.settings())
+            with child([toolchain.java(env), "-jar", str(ROOT / JAR)], runtime, ROOT) as app:
+                smoke._wait_for_readiness(app, int(port))
+                smoke._get(int(port), "/api/v1/auth/me", expected=401)
+                foundation.instructions(runtime)
                 wait_for_exit(("应用", app))
         else:
             launch(ROOT / JAR, runtime)
