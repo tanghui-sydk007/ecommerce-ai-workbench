@@ -33,6 +33,7 @@ jobs:
         uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_ENABLE_COMMENTS: 'false'
 
   trivy:
     name: Dependency CVE, IaC & SBOM (Trivy)
@@ -46,14 +47,28 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Set up JDK 21 for Maven dependency resolution
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+          cache-dependency-path: backend/pom.xml
+
+      - name: Package backend JAR for full Java dependency resolution
+        working-directory: backend
+        run: ./mvnw -B -DskipTests package
+
       - name: Scan dependencies for HIGH/CRITICAL CVEs (SARIF)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: fs
           scan-ref: .
+          scanners: vuln
           format: sarif
           output: trivy-fs.sarif
           severity: HIGH,CRITICAL
+          limit-severities-for-sarif: true
           ignore-unfixed: true
           exit-code: '0'
 
@@ -63,7 +78,7 @@ jobs:
           sarif_file: trivy-fs.sarif
           category: trivy-fs
 
-      - name: Scan Dockerfile and Compose IaC misconfigurations (SARIF)
+      - name: Scan Dockerfile IaC misconfigurations (SARIF)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: config
@@ -71,7 +86,10 @@ jobs:
           format: sarif
           output: trivy-config.sarif
           severity: HIGH,CRITICAL
+          limit-severities-for-sarif: true
           exit-code: '0'
+          cache: false
+          skip-setup-trivy: true
 
       - name: Upload IaC misconfiguration SARIF to GitHub Security
         uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
@@ -87,6 +105,8 @@ jobs:
           format: cyclonedx
           output: sbom-cyclonedx.json
           exit-code: '0'
+          cache: false
+          skip-setup-trivy: true
 
       - name: Upload CycloneDX SBOM artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -100,10 +120,13 @@ jobs:
         with:
           scan-type: fs
           scan-ref: .
+          scanners: vuln
           format: table
           severity: CRITICAL
           ignore-unfixed: true
           exit-code: '1'
+          cache: false
+          skip-setup-trivy: true
 
   codeql:
     name: CodeQL SAST (${{ matrix.language }})

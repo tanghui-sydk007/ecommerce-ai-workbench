@@ -116,33 +116,81 @@ class CiCdWorkflowSecurityTest(unittest.TestCase):
         for needle in ("fail-closed", "FORCE ROW LEVEL SECURITY", "Security Advisories", "Revert PR"):
             self.assertIn(needle, sec)
 
+    @staticmethod
+    def _split_jobs(wf_text: str) -> tuple[str, dict[str, str]]:
+        top, jobs_body = wf_text.split("\njobs:\n", 1)
+        matches = list(re.finditer(r"(?m)^  ([A-Za-z0-9_-]+):\s*$", jobs_body))
+        jobs: dict[str, str] = {}
+        for idx, match in enumerate(matches):
+            start = match.start()
+            end = matches[idx + 1].start() if idx + 1 < len(matches) else len(jobs_body)
+            jobs[match.group(1)] = jobs_body[start:end]
+        return top, jobs
+
+    @staticmethod
+    def _split_steps(job_text: str) -> list[str]:
+        _, steps_body = job_text.split("\n    steps:\n", 1)
+        matches = list(re.finditer(r"(?m)^      - ", steps_body))
+        return [
+            steps_body[m.start() : (matches[i + 1].start() if i + 1 < len(matches) else len(steps_body))]
+            for i, m in enumerate(matches)
+        ]
+
     def test_security_workflow_covers_gitleaks_trivy_sbom_and_codeql_with_least_privilege(self):
         sec_wf = (WORKFLOWS_DIR / "security.yml").read_text(encoding="utf-8")
-        top_section = sec_wf.split("\njobs:\n", 1)[0]
-        self.assertNotIn(
-            "security-events: write",
-            top_section,
-            "security-events: write must be scoped to specific jobs, not top-level permissions",
+        top_section, jobs = self._split_jobs(sec_wf)
+
+        self.assertNotIn(": write", top_section, "Top-level security.yml permissions must be read-only")
+        self.assertIn("contents: read", top_section)
+        self.assertEqual(set(jobs.keys()), {"gitleaks", "trivy", "codeql"})
+
+        gitleaks = jobs["gitleaks"]
+        self.assertNotIn(": write", gitleaks, "gitleaks job must remain strictly read-only")
+        self.assertIn("fetch-depth: 0", gitleaks)
+        self.assertIn("gitleaks/gitleaks-action@", gitleaks)
+        self.assertIn("GITLEAKS_ENABLE_COMMENTS: 'false'", gitleaks)
+
+        trivy = jobs["trivy"]
+        trivy_steps = self._split_steps(trivy)
+        pkg_idx = next(
+            (i for i, step in enumerate(trivy_steps) if "./mvnw -B -DskipTests package" in step),
+            None,
         )
-        for required in (
-            "gitleaks/gitleaks-action@",
-            "aquasecurity/trivy-action@",
-            "scan-type: fs",
-            "scan-type: config",
-            "format: cyclonedx",
-            "sbom-cyclonedx.json",
-            "category: trivy-fs",
-            "category: trivy-config",
-            "severity: CRITICAL",
-            "exit-code: '1'",
-            "github/codeql-action/init@",
-            "github/codeql-action/analyze@",
-            "github/codeql-action/upload-sarif@",
+        first_trivy_idx = next(
+            (i for i, step in enumerate(trivy_steps) if "aquasecurity/trivy-action@" in step),
+            None,
+        )
+        self.assertIsNotNone(pkg_idx, "trivy job must package backend JAR before scanning Java dependencies")
+        self.assertIsNotNone(first_trivy_idx)
+        self.assertLess(pkg_idx, first_trivy_idx, "Backend JAR packaging must run before Trivy scans")
+
+        trivy_action_steps = [s for s in trivy_steps if "aquasecurity/trivy-action@" in s]
+        self.assertEqual(len(trivy_action_steps), 4)
+        fs_sarif, cfg_sarif, sbom_step, crit_gate = trivy_action_steps
+        for token in ("scan-type: fs", "scanners: vuln", "format: sarif", "limit-severities-for-sarif: true", "exit-code: '0'"):
+            self.assertIn(token, fs_sarif)
+        for token in ("scan-type: config", "format: sarif", "limit-severities-for-sarif: true", "exit-code: '0'", "cache: false", "skip-setup-trivy: true"):
+            self.assertIn(token, cfg_sarif)
+        for token in ("scan-type: fs", "format: cyclonedx", "output: sbom-cyclonedx.json", "cache: false", "skip-setup-trivy: true"):
+            self.assertIn(token, sbom_step)
+        for token in ("scan-type: fs", "scanners: vuln", "severity: CRITICAL", "ignore-unfixed: true", "exit-code: '1'", "cache: false", "skip-setup-trivy: true"):
+            self.assertIn(token, crit_gate)
+        self.assertIn("category: trivy-fs", trivy)
+        self.assertIn("category: trivy-config", trivy)
+        self.assertIn("actions/upload-artifact@", trivy)
+
+        codeql = jobs["codeql"]
+        for token in (
             "java-kotlin",
             "javascript-typescript",
+            "build-mode: manual",
             "queries: security-extended",
+            "./mvnw -B -DskipTests compile",
+            'category: "/language:${{ matrix.language }}"',
+            "github/codeql-action/init@",
+            "github/codeql-action/analyze@",
         ):
-            self.assertIn(required, sec_wf)
+            self.assertIn(token, codeql)
 
 
 if __name__ == "__main__":
