@@ -49,6 +49,7 @@ export interface Desk {
   merchant: string
   actor: Operator
   tasks: Ticket[]
+  hasCaseInbox?: boolean
 }
 
 export type Command =
@@ -126,6 +127,7 @@ export function useDesk() {
       if (readFile && [403, 409].includes(response.status)) return false
       if (body && [400, 403, 409].includes(response.status)) {
         notice.value = response.status === 403 ? '办理权限已变更，请核对当前授权。'
+          : response.status === 409 && path === '/api/demo/cases/sync' ? '同步遇到来源冲突，冲突工单未改动。请核对其余工单的最新记录。'
           : response.status === 409 ? '事项已变更或有调用待核实，请核对最新记录。' : '本次操作未保存，请检查输入。'
         writing = false
         await reload()
@@ -186,6 +188,24 @@ export function useDesk() {
     notice.value = ''
     const path = '/api/demo/tasks/' + encodeURIComponent(task.id) + '/copies/' +
       encodeURIComponent(mapping) + '/files/' + encodeURIComponent(id)
+    return saveFile(path, name)
+  }
+
+  async function caseResource<T>(parts: string[], body?: object) {
+    if (!desk.value) return
+    if (body) notice.value = ''
+    let result: T | undefined
+    const path = ['/api/demo/cases', ...parts.map(encodeURIComponent)].join('/')
+    await request<T>(path, data => { result = data }, body)
+    return result
+  }
+
+  async function caseFile(id: string, type: 'attachment' | 'export', name: string) {
+    if (busy.value || !desk.value) return false
+    return saveFile('/api/demo/cases/' + encodeURIComponent(id) + '/' + type, name)
+  }
+
+  function saveFile(path: string, name: string) {
     return request<Blob>(path, file => {
       const link = document.createElement('a')
       const url = URL.createObjectURL(file)
@@ -225,5 +245,5 @@ export function useDesk() {
       latest = undefined
     })
   }
-  return { enabled, desk, busy, notice, signIn, signOut, reload, submit, resource, downloadFile }
+  return { enabled, desk, busy, notice, signIn, signOut, reload, submit, resource, downloadFile, caseResource, caseFile }
 }

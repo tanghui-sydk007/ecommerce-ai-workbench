@@ -82,6 +82,71 @@ python3 -m http.server 3000 --bind 127.0.0.1 --directory prototype
 
 执行 `python -I -B -X utf8 tools/dev.py verify` 检查成品默认拒绝访问和隔离演示下的两条交接路径。外部测试库跳过演示专用迁移和演示 HTTP 场景。对照 `57fb098` 尚无可比的交接或生成耗时。查找 `Assignment list + detail P95`、`Generation P95` 查看服务实测，固定响应无法评估真实模型质量、耗时或费用。
 
+### 日店客服问题与交接（#15）
+
+按[本机协作演示](#demo)启动。海岬家居的陈默、林夏在两个标签页分别从「我的待办」或「问题处理」打开「日店客服待办」，各点一次「同步获准来信」。林夏在这里兼办第二单。刷新后核对四信两单，只有本人的获权工单和附件可打开。再同步不增加计数。日店使用单独的 [cases 模块](./backend/src/main/java/io/github/aiops/workbench/cases)与[问题详情](./frontend/src/features/cases)，共享原有身份、待办和已审商品依据。
+
+- 第一单先确认实物 B 款。使用 [US-103 的核对流程](./docs/商品与内容.md#review)导入理线架 B 款 LOT-1 的厚度 15–35 mm，给日本站 L-JP 审批「对外答复」用途，刷新后查看已核答复。未批准时继续待核。
+- 第二单先索取实物标签。用「核对本单补充标签」回读合成来源，核对两单已核 B。对外拟答允许改写问候与落款。分别查看采纳、原工单发送凭据和沟通结束记录。第二单没有发送凭据。
+- 「同步原工单改期」只在有较新的同票凭据时显示。改期原因和期限一起回读，旧凭据不会撤销新提醒。人员变动后从原待办认领，回读当时的缺项、原因和证据。授权调整只在专项测试的一次性数据库中执行。没有获权人时，岗位维护者仅见配置提示。
+- 客户、订单、订单行或市场与原票冲突时，先核对来源。暂停引用政策、采纳拟答与登记新凭据，其他获准工单仍可同步。日期更正未经核实时，暂停引用依赖该时点的政策。实物标签与原凭据不符时，详情、统计和交接均待核。
+- 同市场的不同店铺不能借用对方的刊登依据。只审上限时，低于上限仍须补核完整范围和边界。买家撤回测量或安装咨询，暂停旧稿并保留具体交接缺项。沟通结束后收到新来信，历史凭据仍可查，另核本轮发送。
+- 「历史快照」只反映标注时点的图文。当前展示、购买时页面和责任要分别核实。已审的安装条件可用于拟答，退回时仍保留页面和责任待查。政策缺少覆盖版本时保留已知事件和时间。
+- 只有日店工单权限时，也可从「我的待办」或「问题处理」认领。工单行和逐封来信分开核对，分批补齐后才引用该行的证据。改问另一张桌子时须重新核实厚度和单位。
+- 同一客户同一订单可在同一工单中咨询多行商品。没有统一行号时按原消息保留各行，详情逐行显示，暂停套用单行标签和读数。迟到的旧信按来信时间核对沟通状态。
+- 问候与落款可以组合。保存后可放弃，采纳后保留采纳结果。来信、发送和沟通结束按来源时间核对到微秒。重开后若暂无本轮结束凭据，页面保留历史并提示缺项。
+
+<a id="cases-check"></a>
+
+### 复跑日店专项（#15）
+
+在仓库根目录使用下方共用骨架相同的 Docker、Playwright 与 Chromium 环境。先构建当前工作区合包，再跑[浏览器与接口回放](./validation/cases.py)。已有系统 Chromium 时在末行追加 `--chromium /usr/bin/chromium`。去掉 `--load` 可跳过负载测量。
+
+```sh
+python3 -I -B -X utf8 validation/check.py
+python3 -I -B -X utf8 tools/dev.py verify
+python3 -I -B -X utf8 tools/dev.py build
+python3 -I -B -X utf8 validation/cases.py --load
+```
+
+[日店专项记录](./docs/日店客服验收.md)列出基线、反例、界面截图和未测项。`verify` 覆盖逐信补行、混批冲突、并发详情、标签与市场核对、共享待办期限、跨期取证及未来凭证。浏览器脚本实操两单四信，核对图文观测、日文撤回、未测、转题、更正和旧稿失效，补证重启后回读交接缺项。这里只使用合成来信、只读来源与本地固定响应。共因改图、结案与重开仍需另行核验。
+
+[凭据、交接和来信复验](./docs/日店客服验收.md#凭据交接和来信复验)还可核对首同步及补到的实物标签、初始期限、缺少附件或政策起点等情况。审批前退回的工单保留当时待审事项。若买家说明数字来自图片，或已解决安装问题并提出其他诉求，工作台暂停旧稿，转人工核实。
+
+[量值来源与当前诉求复验](./docs/日店客服验收.md#量值来源与当前诉求复验)分开核对两类交接。读数来自目录或估算、实物尚未测量时，交接保留厚度和单位缺项。买家已转题时，交接保留当前诉求待核。补发安装照片不会恢复安装拟答。构建后运行以下命令，第二条单独观察同键并发、持锁超时和回读后重试。
+
+```sh
+python3 -I -B -X utf8 validation/case_followups.py --chromium /usr/bin/chromium
+python3 -I -B -X utf8 validation/case_followups.py --replay
+```
+
+[补证、来源与页面时点复验](./docs/日店客服验收.md#补证来源与页面时点复验)包括标签错单后补证、已补行的重放、量错尺寸、改问其他事项、缺少覆盖版本和待核事项交接。只复跑本轮来信时，在浏览器命令末尾加 `--sample width guess resolved exclusive`。另运行以下命令核对客服证据。在包含 #33 的组合版本末尾追加 `--display`，同时核对获准的较新图文观测。
+
+```sh
+python3 -I -B -X utf8 validation/case_evidence.py --chromium /usr/bin/chromium
+```
+
+[工单归属、发送轮次与同步复验](./docs/日店客服验收.md#工单归属发送轮次与同步复验)列出十组反例、正常对照与同视口截图。以下第二条是上方完整来信脚本的子集，已跑完整脚本可跳过。
+
+```sh
+python3 -I -B -X utf8 validation/case_rounds.py --chromium /usr/bin/chromium
+python3 -I -B -X utf8 validation/case_followups.py --chromium /usr/bin/chromium --sample dimension approx negated quoted manual withdrawn
+```
+
+[补行、入口与拟答复验](./docs/日店客服验收.md#补行入口与拟答复验)包含全量和增量重放、复合争议、异常票隔离、微秒先后、日店单独授权、草稿操作与重启。第二条只复跑本轮新增的三组来信，已跑完整脚本可跳过。
+
+```sh
+python3 -I -B -X utf8 validation/case_lifecycle.py --chromium /usr/bin/chromium
+python3 -I -B -X utf8 validation/case_followups.py --chromium /usr/bin/chromium --sample another meaning denial
+```
+
+[同单多行与来信复验](./docs/日店客服验收.md#同单多行与来信复验)覆盖五信三行的全量与增量同步、图片数值后声明未测、停止安装咨询后撤下索标签稿。以下命令在构建后的合包核对刷新、交接与重启。第二条已包含在完整来信回放中。
+
+```sh
+python3 -I -B -X utf8 validation/case_sources.py --chromium /usr/bin/chromium
+python3 -I -B -X utf8 validation/case_followups.py --chromium /usr/bin/chromium --sample indirect
+```
+
 ### 复跑共用骨架验收（#8）
 
 查看[两条路径的连续截图、计时和边界](./docs/共用骨架验收.md)。以下专项需要 Docker、Python Playwright 和 Chromium。已安装浏览器时，可跳过第二行并在最后一行加 `--chromium /usr/bin/chromium`，按本机实际路径调整。使用同一个 Python 虚拟环境运行所有命令。
