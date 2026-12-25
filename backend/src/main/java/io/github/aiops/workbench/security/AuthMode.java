@@ -16,7 +16,7 @@ public enum AuthMode {
 
     static final String PROPERTY = "workbench.auth.mode";
 
-    static AuthMode resolve(Environment env) {
+    public static AuthMode resolve(Environment env) {
         String raw = env == null ? null : env.getProperty(PROPERTY);
         if (raw == null) return DISABLED;
         String normalized = raw.trim().toLowerCase(Locale.ROOT);
@@ -29,11 +29,11 @@ public enum AuthMode {
         };
     }
 
-    boolean allowsLocal() {
+    public boolean allowsLocal() {
         return this == LOCAL || this == DUAL;
     }
 
-    boolean allowsOidc() {
+    public boolean allowsOidc() {
         return this == OIDC || this == DUAL;
     }
 
