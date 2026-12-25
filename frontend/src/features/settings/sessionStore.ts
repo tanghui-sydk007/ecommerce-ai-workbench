@@ -8,12 +8,12 @@ export const sessionNotice = ref('')
 
 export function setFormalSession(next: FormalSession) {
   sessionNotice.value = ''
-  sessionEpoch.value += 1
   formalSession.value = next
+  sessionEpoch.value += 1
 }
 
 export function clearFormalSession(notice = '') {
   sessionNotice.value = notice
-  sessionEpoch.value += 1
   formalSession.value = null
+  sessionEpoch.value += 1
 }
