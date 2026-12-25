@@ -48,10 +48,20 @@ class CiCdWorkflowSecurityTest(unittest.TestCase):
             for lineno, line in enumerate(lines, start=1):
                 stripped = line.lstrip(" ")
                 indent = len(line) - len(stripped)
-                if not stripped or stripped.startswith("#"):
+                if not stripped:
                     continue
-                if in_run and indent <= run_indent:
-                    in_run = False
+                if in_run:
+                    if indent <= run_indent:
+                        in_run = False
+                    else:
+                        self.assertNotIn(
+                            "${{",
+                            line,
+                            f"{wf.name}:{lineno} untrusted expression interpolation inside run block",
+                        )
+                        continue
+                if stripped.startswith("#"):
+                    continue
                 if re.match(r"^(?:-\s+)?run:\s*[|>]-?\s*$", stripped):
                     in_run = True
                     run_indent = indent
@@ -61,13 +71,6 @@ class CiCdWorkflowSecurityTest(unittest.TestCase):
                         "${{",
                         stripped,
                         f"{wf.name}:{lineno} inline expression inside single-line run:",
-                    )
-                    continue
-                if in_run:
-                    self.assertNotIn(
-                        "${{",
-                        line,
-                        f"{wf.name}:{lineno} untrusted expression interpolation inside run block",
                     )
 
     def test_ci_workflow_gates_windows_smartly_and_enforces_complete_result_truth_table(self):

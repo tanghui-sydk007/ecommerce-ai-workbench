@@ -126,12 +126,22 @@ jobs:
       - name: Publish OCI image to GHCR and create GitHub Release
         if: env.SHOULD_PUBLISH == 'true'
         env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
           GH_TOKEN: ${{ github.token }}
           REGISTRY_ACTOR: ${{ github.actor }}
           COMMIT_SHA: ${{ github.sha }}
         shell: bash
         run: |
           set -euo pipefail
+          if [[ "$EVENT_NAME" == "workflow_dispatch" && "$REF_NAME" != "main" ]]; then
+            echo "Manual publish is restricted to main branch (got $REF_NAME)" >&2
+            exit 1
+          fi
+          if gh release view "$RELEASE_VERSION" >/dev/null 2>&1; then
+            echo "Release ${RELEASE_VERSION} already exists; refusing to overwrite immutable tag" >&2
+            exit 1
+          fi
           printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$REGISTRY_ACTOR" --password-stdin
           docker push "${IMAGE_REPO}:${RELEASE_VERSION}"
           docker push "${IMAGE_REPO}:sha-${COMMIT_SHA:0:12}"
