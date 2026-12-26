@@ -2,6 +2,10 @@
 
 from pathlib import Path
 import re
+import shutil
+import subprocess
+import tempfile
+import textwrap
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -93,6 +97,46 @@ class CiCdWorkflowSecurityTest(unittest.TestCase):
             "docs/false/success/skipped/skipped|full/false/success/success/skipped|full/true/success/success/success",
         ):
             self.assertIn(required, ci_text)
+
+    @unittest.skipUnless(shutil.which("bash"), "The browser step runs on Linux")
+    def test_trial_requires_both_inputs_and_both_viewports(self):
+        workflow = (WORKFLOWS_DIR / "ci.yml").read_text(encoding="utf-8")
+        step = workflow.split("name: Verify trial cost in an offline browser", 1)[1]
+        command = textwrap.dedent(step.split("run: |", 1)[1].split("\n\n", 1)[0])
+        # Run the actual gate with deterministic output, no installs or browser.
+        stubs = """
+        google-chrome() { :; }
+        python() {
+          if [[ "$2" = "-m" ]]; then return 0; fi
+          printf '%s\\n' "$OUTPUT"
+          return "$STATUS"
+        }
+        """
+        desktop = "1280px 离线核对通过"
+        mobile = "390px 离线核对通过"
+        both = desktop + "\n" + mobile
+        with tempfile.TemporaryDirectory() as temp:
+            page = Path(temp, "review/trial-cost.html")
+            script = Path(temp, "validation/trial_cost.py")
+            page.parent.mkdir()
+            script.parent.mkdir()
+            for html, code, output, status, expected in (
+                (None, "test", both, 0, False), ("", "test", both, 0, False),
+                ("html", None, both, 0, False), ("html", "", both, 0, False),
+                ("html", "test", "", 0, False), ("html", "test", desktop, 0, False),
+                ("html", "test", mobile, 0, False), ("html", "test", both, 1, False),
+                ("html", "test", both, 0, True),
+            ):
+                with self.subTest(html=html, code=code, output=output, status=status):
+                    for path, value in ((page, html), (script, code)):
+                        if value is None:
+                            path.unlink(missing_ok=True)
+                        else:
+                            path.write_text(value, encoding="utf-8")
+                    result = subprocess.run(["bash", "-eo", "pipefail", "-c",
+                                             stubs + 'OUTPUT=$1; STATUS=$2\n' + command, "ci", output, str(status)],
+                                            cwd=temp, capture_output=True)
+                    self.assertEqual(result.returncode == 0, expected)
 
     def test_release_workflow_is_tag_gated_dry_run_safe_and_generates_checksums(self):
         rel_text = (WORKFLOWS_DIR / "release.yml").read_text(encoding="utf-8")

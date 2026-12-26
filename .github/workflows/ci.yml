@@ -42,9 +42,22 @@ jobs:
         if: steps.changes.outputs.run_trial == 'true'
         shell: bash
         run: |
+          for file in review/trial-cost.html validation/trial_cost.py; do
+            if [[ ! -f "$file" || ! -s "$file" ]]; then
+              echo "::error::Missing or empty trial input $file"
+              exit 1
+            fi
+          done
           python -I -m pip install --disable-pip-version-check playwright==1.62.0
           browser=$(command -v google-chrome || command -v chromium)
-          python -I -B -X utf8 validation/trial_cost.py --chromium "$browser"
+          report=$(python -I -B -X utf8 validation/trial_cost.py --chromium "$browser")
+          printf '%s\n' "$report"
+          for width in 1280 390; do
+            if ! grep -Fxq "${width}px 离线核对通过" <<< "$report"; then
+              echo "::error::Missing trial result for ${width}px"
+              exit 1
+            fi
+          done
 
   verify-linux:
     name: verify on ubuntu-latest
