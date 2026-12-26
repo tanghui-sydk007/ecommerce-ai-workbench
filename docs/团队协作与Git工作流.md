@@ -23,11 +23,9 @@
 
 ## 2　按任务选择流程
 
-[本项目的五条主线](../.agents/skills/workbench-poteto/SKILL.md)将调研或方案、新交互、开发、排错和评审归在一个入口，参考了 Poteto 的 [pstack 分流方式](https://github.com/cursor/plugins/blob/3f7f415a493a0d5d42c8a178469f0146e8e7f6a1/pstack/skills/poteto-mode/SKILL.md)。分类、分支和审查人数由本项目决定。调研止于建议或约定的文档。开发者在原 PR 交验，统筹按分级复核。
+从 [Poteto 入口](../.agents/skills/workbench-poteto/SKILL.md#选一条主线)选当前任务，遇到值得保留的教训再按 [Reflect](../.agents/skills/workbench-poteto/SKILL.md#复盘)筛选。独立的 Codex 对话可以隔离历史，同模型仍可能漏掉相同问题。
 
-**按需使用原文**。排错按 [Bug fix](https://github.com/cursor/plugins/blob/3f7f415a493a0d5d42c8a178469f0146e8e7f6a1/pstack/skills/poteto-mode/playbooks/bug-fix.md) 复现，适合先写回归时读 [TDD](../.agents/skills/workbench-poteto/references/tdd.md)。设计边界用 [Architect](../.agents/skills/workbench-architect/SKILL.md)，比较并合成方案用 [Arena](../.agents/skills/workbench-arena/SKILL.md)，多对话实测找反例用 [Interrogate](../.agents/skills/workbench-interrogate/SKILL.md)。后面三项通过项目入口显式选用。独立对话能隔离历史，同模型仍可能漏掉相同问题。
-
-四份原文与 [MIT 许可](../.agents/skills/workbench-poteto/references/LICENSE)来自 [pstack 0.15.51](https://github.com/cursor/plugins/tree/3f7f415a493a0d5d42c8a178469f0146e8e7f6a1/pstack)，按需参考。更新时从同一上游版本核对原文与许可。Codex 只按项目入口使用对应方法。原文中的 Cursor 工具、模型名单和工作区路径不适用于本项目，不据此安装、调用、付费或扩大权限。
+**原文与适配**。参考文件及 [MIT 许可](../.agents/skills/workbench-poteto/references/LICENSE)固定取自 [pstack 0.15.51](https://github.com/cursor/plugins/tree/3f7f415a493a0d5d42c8a178469f0146e8e7f6a1/pstack)。更新时逐份核对同一版本的 `skills/poteto-mode/playbooks/*.md`、`skills/<名称>/SKILL.md` 与许可。原文只作参考，项目差异写在入口。其余[上游流程](https://github.com/cursor/plugins/tree/3f7f415a493a0d5d42c8a178469f0146e8e7f6a1/pstack/skills/poteto-mode/playbooks)按需查阅。开发、评估、现场诊断、视觉对照、技能编写、分段和接手按实际授权选方法。开 PR、跟进和合入走[本项目交付约定](#pr)，不启用上游自动托管或清理。
 
 **技能入口验收**。项目入口用顶层单行的 `name` 和 `description`，歧义文字用引号。离线测试检查项目格式、重复键、缺失、空值和本地链接。它只覆盖常见文本写法。交验时另用官方 Codex 的 `skills/list` 核对实际目录、加载错误和默认提示。客户端能自动修复的其他 YAML 写法不自动成为项目约定。
 
