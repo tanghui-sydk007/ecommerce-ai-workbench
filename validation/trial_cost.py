@@ -31,7 +31,18 @@ def check(page):
         fits()
 
     page.locator("#product").click()
-    fill(total=3, pending=1, first=0, second=0, hourly=60, minutes=30,
+    # A new position has no evidence. Expanding the scope cannot create a pass.
+    fill(total=25)
+    read("#planA", "通过 21")
+    read("#planA", "待核 2")
+    read("#planA .price", "¥2.52")
+    read("#planB", "待核 3")
+    read("#planC", "待核 2")
+    fill(passed=22)
+    read("#planA", "通过 22")
+    read("#planA", "待核 1")
+    read("#planA .price", "¥2.41")
+    fill(total=3, passed=2, first=0, second=0, hourly=60, minutes=30,
          wait=40, subscription=10, calls=20, redo=15, upkeep=25)
     read("#planA", "通过 2")
     read("#planA", "待核 1")
@@ -39,15 +50,15 @@ def check(page):
     read("#detail", "¥100.00")
     fill(wait=600)
     read("#planA .price", "¥50.00")
-    fill(first=2)
+    fill(passed=0, first=2)
     read("#planA", "失败成本")
     read("#planA", "¥100.00")
     assert "/项" not in page.locator("#planA").inner_text()
-    fill(second=1)
+    fill(second=2)
     read("#planA", "超出")
     assert "¥" not in page.locator("#planA").inner_text()
     fill(second=0, first=0)
-    for key, bad in (("minutes", "-1"), ("pending", "0.5"), ("calls", "1.234"),
+    for key, bad in (("minutes", "-1"), ("passed", "0.5"), ("calls", "1.234"),
                      ("calls", "1e2"), ("calls", ""), ("total", "0"), ("wait", "9999999999")):
         field = page.locator("#" + key)
         old = field.input_value()
@@ -55,7 +66,7 @@ def check(page):
         assert field.get_attribute("aria-invalid") == "true", (key, bad)
         assert "¥" not in page.locator("#planA").inner_text()
         field.fill(old)
-    fill(total=2, pending=0, hourly="0.30", minutes=1, subscription=0, calls=0, redo=0, upkeep=0)
+    fill(total=2, passed=2, hourly="0.30", minutes=1, subscription=0, calls=0, redo=0, upkeep=0)
     read("#detail", "¥0.01")
     read("#planA .price", "¥0.01")
     fill(hourly=0)

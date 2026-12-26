@@ -169,26 +169,26 @@ const letters = ["A", "B", "C"];
 const scenes = {
   product: {
     example: "美店换批 8 处，保护旧批与日店各 8 处。",
-    rule: "每个位置只记一次。没有页面证据时填待核。",
+    rule: "仅填已核实的结果，每个位置只计一次。剩余位置自动列为待核。",
     issues: ["漏改", "误伤"],
     total: 24,
-    rows: [[1, 1, 1, 32, 20, 12, 2, 6, 1], [2, 0, 0, 46, 12, 0, 3, 0, 4], [1, 1, 0, 28, 18, 0, 5, 3, 9]]
+    rows: [[21, 1, 1, 32, 20, 12, 2, 6, 1], [22, 0, 0, 46, 12, 0, 3, 0, 4], [22, 1, 0, 28, 18, 0, 5, 3, 9]]
   },
   service: {
     example: "5 笔相似投诉，分别核查承诺和结案，共 10 项。",
-    rule: "同一笔投诉的承诺和结案分开核查。每个核验点只记一次。",
+    rule: "承诺和结案分开核查，每个核验点只计一次。剩余项自动列为待核。",
     issues: ["误承诺", "错关闭"],
     total: 10,
-    rows: [[0, 1, 1, 44, 90, 10, 2, 6, 2], [1, 0, 0, 38, 60, 2, 4, 2, 8], [2, 0, 0, 20, 85, 0, 6, 2, 12]]
+    rows: [[8, 1, 1, 44, 90, 10, 2, 6, 2], [9, 0, 0, 38, 60, 2, 4, 2, 8], [8, 0, 0, 20, 85, 0, 6, 2, 12]]
   }
 };
 const fields = {
   common: { total: "核验总项数", hourly: "统一时薪（元）" },
-  quality: { pending: "待核", first: "", second: "" },
+  quality: { passed: "核实通过", first: "", second: "" },
   time: { minutes: "人工操作", wait: "外部等待" },
   fees: { subscription: "增量订阅", calls: "调用费", redo: "额外返工", upkeep: "维护摊销" }
 };
-const keys = ["pending", "first", "second", "minutes", "wait", "subscription", "calls", "redo", "upkeep"];
+const keys = [...Object.keys(fields.quality), ...Object.keys(fields.time), ...Object.keys(fields.fees)];
 const money = new Set(["hourly", ...Object.keys(fields.fees)]);
 const integer = new Intl.NumberFormat("zh-CN", {minimumFractionDigits: 2, maximumFractionDigits: 2});
 const yuan = cents => "¥" + integer.format(cents / 100);
@@ -224,17 +224,17 @@ function calculate(group, row) {
     if (parsed.error) errors[key] = parsed.error;
     else values[key] = parsed.value;
   }
-  const { total, pending, first, second, minutes, hourly, subscription, calls, redo, upkeep } = values;
-  const passed = total - pending - first - second;
-  if (passed < 0) {
+  const { total, passed, first, second, minutes, hourly, subscription, calls, redo, upkeep } = values;
+  const pending = total - passed - first - second;
+  if (pending < 0) {
     for (const key of Object.keys(fields.quality)) errors[key] = "合计超出总数";
   }
-  if (Object.keys(errors).length) return { errors, exceeded: passed < 0 };
+  if (Object.keys(errors).length) return { errors, exceeded: pending < 0 };
   const labor = Math.floor((minutes * hourly + 30) / 60);
   const extra = subscription + calls + redo + upkeep;
   const cost = labor + extra;
   const each = passed ? Math.floor((2 * cost + passed) / (2 * passed)) : null;
-  return { values, passed, labor, extra, cost, each };
+  return { values, pending, labor, extra, cost, each };
 }
 
 function addInputs() {
@@ -266,11 +266,11 @@ function metric(label, value, color) {
 
 function card(result) {
   if (result.errors) {
-    const msg = result.exceeded ? "待核与错误项合计超出总数" : "请补齐或修正输入";
+    const msg = result.exceeded ? "通过与错误项合计超出总数" : "请补齐或修正输入";
     return '<div class="metrics alert">' + msg + '</div>';
   }
-  const { passed, values, cost, each } = result;
-  const { pending, first, second, total, minutes, wait } = values;
+  const { pending, values, cost, each } = result;
+  const { passed, first, second, total, minutes, wait } = values;
   const [one, two] = scenes[active].issues;
   const numbers = [passed, pending, first, second];
   const stats = [metric("通过", passed, "pass"), metric("待核", pending, pending ? "alert" : ""),
@@ -301,18 +301,18 @@ function render() {
   });
   $("guidance").textContent = results.some(r => r.errors)
     ? "有方案数据不完整，请核对后再比较。"
-    : results.some(r => r.values.pending)
+    : results.some(r => r.pending)
       ? "仍有待核项。当前单价只按已核实通过的成果计算，补齐证据后请重算。"
       : "请先对照错误项。外部等待与人工时间分开，不计入人工费用。";
   const detail = $("detail");
   detail.classList.toggle("invalid", Boolean(current.errors));
   if (current.errors) {
     detail.textContent = current.exceeded
-      ? "待核与错误数之和不能大于总数。请检查是否重复计数。"
+      ? "通过与错误数之和不能大于总数。请检查是否重复计数。"
       : "填写完整后显示计算明细。没有发生的费用或次数填 0。";
     return;
   }
-  const { passed, labor, extra, cost, each } = current;
+  const { values: { passed }, labor, extra, cost, each } = current;
   const breakdown = "人工 " + yuan(labor) + " ＋ 费用 " + yuan(extra) + " ＝ " + yuan(cost);
   const per = passed ? "总成本 " + yuan(cost) + " ÷ " + passed + " 项 ＝ " + yuan(each) + " /项"
                      : "通过 0 项 · 失败成本 " + yuan(cost) + "，不算单价";
