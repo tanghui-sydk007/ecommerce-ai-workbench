@@ -17,7 +17,7 @@ jobs:
   offline:
     name: Offline checks
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     outputs:
       scope: ${{ steps.changes.outputs.scope }}
       run_windows: ${{ steps.changes.outputs.run_windows }}
@@ -27,46 +27,24 @@ jobs:
           persist-credentials: false
           # PRs check out a merge commit. A push may contain several commits.
           fetch-depth: ${{ github.event_name == 'push' && '0' || '2' }}
-      - name: Select docs, Linux verify, or full cross-OS checks
-        id: changes
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          REF_NAME: ${{ github.ref_name }}
-          BASE_REF: ${{ github.base_ref }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
-        shell: bash
-        run: |
-          scope=full
-          if [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] &&
-             base_tree=$(git rev-parse --verify --quiet "$BASE_SHA^{tree}") &&
-             [[ "$base_tree" != "$(git rev-parse HEAD^{tree})" ]] &&
-             git diff --quiet --no-renames "$BASE_SHA" HEAD -- ':(exclude,glob)*.md' ':(exclude,glob)docs/**/*.md'; then
-            scope=docs
-          fi
-
-          # Run 2x-cost Windows build on main pushes, release PRs targeting main, manual dispatch,
-          # or whenever launcher/wrapper/build manifests change. Routine feature PRs run full Linux verify.
-          run_windows=false
-          if [[ "$scope" != "docs" ]]; then
-            if [[ "$EVENT_NAME" == "workflow_dispatch" ]] ||
-               [[ "$EVENT_NAME" == "push" && "$REF_NAME" == "main" ]] ||
-               [[ "$EVENT_NAME" == "pull_request" && "$BASE_REF" == "main" ]]; then
-              run_windows=true
-            elif [[ ! "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] || ! git rev-parse --verify --quiet "$BASE_SHA^{tree}" >/dev/null; then
-              run_windows=true
-            elif ! git diff --quiet --no-renames "$BASE_SHA" HEAD -- \
-              'tools/**' 'backend/mvnw.cmd' 'backend/pom.xml' \
-              'frontend/package.json' 'frontend/package-lock.json' '.github/workflows/ci.yml'; then
-              run_windows=true
-            fi
-          fi
-          echo "scope=$scope" >> "$GITHUB_OUTPUT"
-          echo "run_windows=$run_windows" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
+      - name: Select checks from the actual tree diff
+        id: changes
+        env:
+          TARGET_BRANCH: ${{ github.base_ref || github.ref_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: python -I -B -X utf8 tools/ci_scope.py >> "$GITHUB_OUTPUT"
       - name: Check offline fixtures
         run: python -I -B -X utf8 validation/check.py
+      - name: Verify trial cost in an offline browser
+        if: steps.changes.outputs.run_trial == 'true'
+        shell: bash
+        run: |
+          python -I -m pip install --disable-pip-version-check playwright==1.62.0
+          browser=$(command -v google-chrome || command -v chromium)
+          python -I -B -X utf8 tools/ci_trial.py --chromium "$browser"
 
   verify-linux:
     name: verify on ubuntu-latest

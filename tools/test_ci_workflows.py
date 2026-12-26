@@ -2,7 +2,13 @@
 
 from pathlib import Path
 import re
+import sys
+import tempfile
+from types import SimpleNamespace
 import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import ci_trial
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS_DIR = ROOT / ".github" / "workflows"
@@ -81,6 +87,10 @@ class CiCdWorkflowSecurityTest(unittest.TestCase):
             "name: build on windows-latest",
             "name: Workbench CI result",
             "validation/check.py",
+            "tools/ci_scope.py",
+            "if: steps.changes.outputs.run_trial == 'true'",
+            "Verify trial cost in an offline browser",
+            "tools/ci_trial.py --chromium",
             "-m unittest discover -s tools",
             "-m unittest discover -s ops/sandbox",
             "ops/delivery",
@@ -89,6 +99,80 @@ class CiCdWorkflowSecurityTest(unittest.TestCase):
             "docs/false/success/skipped/skipped|full/false/success/success/skipped|full/true/success/success/success",
         ):
             self.assertIn(required, ci_text)
+
+    def test_trial_requires_both_inputs_and_both_viewports(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for name in ci_trial.INPUTS:
+                path = root / name
+                with self.assertRaises(ValueError):
+                    ci_trial.require_inputs(root)
+                path.parent.mkdir()
+                path.touch()
+                with self.assertRaises(ValueError):
+                    ci_trial.require_inputs(root)
+                path.write_bytes(b"test")
+            ci_trial.require_inputs(root)
+
+        suite = SimpleNamespace(PAGE=None)
+
+        def main():
+            for width in widths:
+                page = SimpleNamespace(viewport_size={"width": width}, evaluate=lambda _: False,
+                                       goto=lambda _: None)
+                suite.check(page)
+            if failed:
+                raise RuntimeError("aborted after checks")
+            if explicit_exit:
+                raise SystemExit(status)
+            return status
+
+        def check(page):
+            if suite.PAGE is None:
+                if bad_page:
+                    raise AssertionError("real regression")
+            elif not noop:
+                if unrelated:
+                    raise AssertionError("another failure")
+                raise AssertionError(("#planA .price", "¥2.52", "¥3.48 /项"))
+
+        suite.main, suite.check = main, check
+        status, explicit_exit = None, False
+        widths = (1280, 390)
+        noop = unrelated = failed = bad_page = False
+        ci_trial.verify(suite)
+        self.assertIs(suite.check, check)
+        self.assertIsNone(suite.PAGE)
+        for explicit_exit in (False, True):
+            for status in (None, 0, 23, "failed"):
+                with self.subTest(status=status, explicit_exit=explicit_exit):
+                    if status in (None, 0):
+                        ci_trial.verify(suite)
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, "Trial script failed"):
+                            ci_trial.verify(suite)
+        status, explicit_exit = 0, True
+        widths = (1280, 768, 390)
+        ci_trial.verify(suite)
+        for widths in ((), (390,), (1280,), (1280, 1280), (768, 390)):
+            with self.subTest(widths=widths), self.assertRaisesRegex(RuntimeError, "Missing trial"):
+                ci_trial.verify(suite)
+        widths = (1280, 390)
+        noop = True
+        with self.assertRaisesRegex(RuntimeError, "incorrect price"):
+            ci_trial.verify(suite)
+        noop = False
+        unrelated = True
+        with self.assertRaisesRegex(AssertionError, "another failure"):
+            ci_trial.verify(suite)
+        unrelated = False
+        failed = True
+        with self.assertRaisesRegex(RuntimeError, "aborted"):
+            ci_trial.verify(suite)
+        failed = False
+        bad_page = True
+        with self.assertRaisesRegex(AssertionError, "real regression"):
+            ci_trial.verify(suite)
 
     def test_release_workflow_is_tag_gated_dry_run_safe_and_generates_checksums(self):
         rel_text = (WORKFLOWS_DIR / "release.yml").read_text(encoding="utf-8")
