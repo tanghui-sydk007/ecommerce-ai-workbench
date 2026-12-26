@@ -115,6 +115,7 @@ class CiCdWorkflowSecurityTest(unittest.TestCase):
             ci_trial.require_inputs(root)
 
         suite = SimpleNamespace(PAGE=None)
+
         def main():
             for width in widths:
                 page = SimpleNamespace(viewport_size={"width": width}, evaluate=lambda _: False,
@@ -122,6 +123,9 @@ class CiCdWorkflowSecurityTest(unittest.TestCase):
                 suite.check(page)
             if failed:
                 raise RuntimeError("aborted after checks")
+            if explicit_exit:
+                raise SystemExit(status)
+            return status
 
         def check(page):
             if suite.PAGE is None:
@@ -133,12 +137,24 @@ class CiCdWorkflowSecurityTest(unittest.TestCase):
                 raise AssertionError(("#planA .price", "¥2.52", "¥3.48 /项"))
 
         suite.main, suite.check = main, check
+        status, explicit_exit = None, False
         widths = (1280, 390)
         noop = unrelated = failed = bad_page = False
         ci_trial.verify(suite)
         self.assertIs(suite.check, check)
         self.assertIsNone(suite.PAGE)
-        for widths in ((), (390,), (1280,), (1280, 1280)):
+        for explicit_exit in (False, True):
+            for status in (None, 0, 23, "failed"):
+                with self.subTest(status=status, explicit_exit=explicit_exit):
+                    if status in (None, 0):
+                        ci_trial.verify(suite)
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, "Trial script failed"):
+                            ci_trial.verify(suite)
+        status, explicit_exit = 0, True
+        widths = (1280, 768, 390)
+        ci_trial.verify(suite)
+        for widths in ((), (390,), (1280,), (1280, 1280), (768, 390)):
             with self.subTest(widths=widths), self.assertRaisesRegex(RuntimeError, "Missing trial"):
                 ci_trial.verify(suite)
         widths = (1280, 390)

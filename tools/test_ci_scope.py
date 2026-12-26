@@ -35,6 +35,14 @@ class ScopeTest(unittest.TestCase):
             self.assertEqual(select(paths, "develop", trial_present=True), Scope("full", True, True))
             self.assertEqual(select(paths, "develop"), Scope("full", True, False))
 
+    def test_trial_runner_change_uses_the_checked_out_inputs(self):
+        for path in ("tools/ci_trial.py", "tools/ci_scope.py", ".github/workflows/ci.yml"):
+            with self.subTest(path=path):
+                self.assertEqual(select({path}, "develop", trial_present=True), Scope("full", True, True))
+                self.assertEqual(select({path}, "develop", trial_present=False), Scope("full", True, False))
+        self.assertFalse(select({"tools/dev.py"}, "develop", trial_present=True).run_trial)
+        self.assertTrue(select({"validation/trial_cost.py"}, "develop", trial_present=False).run_trial)
+
     def test_read_actual_trees_including_deleted_paths_and_renames(self):
         with tempfile.TemporaryDirectory() as folder:
             def git(*args):

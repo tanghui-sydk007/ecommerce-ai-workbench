@@ -6,6 +6,7 @@ import subprocess
 from typing import NamedTuple
 
 TRIAL = {"review/trial-cost.html", "validation/trial_cost.py"}
+TRIAL_RUNNERS = {"tools/ci_trial.py", "tools/ci_scope.py", ".github/workflows/ci.yml"}
 WINDOWS_FILES = {
     "backend/mvnw", "backend/mvnw.cmd", "backend/pom.xml",
     "frontend/package.json", "frontend/package-lock.json", ".github/workflows/ci.yml",
@@ -38,7 +39,8 @@ def select(paths: set[str] | None, target: str, *, trial_present: bool = False) 
         return Scope("docs", False, False)
     windows = (target != "develop" or bool(paths & WINDOWS_FILES)
                or any(p.startswith(("tools/", "backend/.mvn/wrapper/")) for p in paths))
-    return Scope("full", windows, bool(paths & TRIAL))
+    browser = bool(paths & TRIAL) or (trial_present and bool(paths & TRIAL_RUNNERS))
+    return Scope("full", windows, browser)
 
 
 if __name__ == "__main__":

@@ -29,7 +29,7 @@ def verify(suite):
             width = page.viewport_size["width"]
             if page.evaluate("navigator.onLine"):
                 raise RuntimeError("Trial page is online")
-            original(page)
+            result = original(page)
             # A no-op or an unrelated assertion must not pass the negative control.
             page.goto("about:blank")
             with patch.object(suite, "PAGE", control):
@@ -41,10 +41,18 @@ def verify(suite):
                 else:
                     raise RuntimeError("Trial check accepted an incorrect price")
             checked.add(width)
+            return result
 
         with patch.object(suite, "check", observed):
-            suite.main()
-    if checked != {1280, 390}:
+            try:
+                status = suite.main()
+            except SystemExit as exit_signal:
+                status = exit_signal.code
+            # Match the exit semantics of sys.exit(main()) without skipping
+            # the independent viewport check on a successful early exit.
+            if status is not None and not (isinstance(status, int) and status == 0):
+                raise RuntimeError(f"Trial script failed with status {status!r}")
+    if not {1280, 390}.issubset(checked):
         raise RuntimeError(f"Missing trial checks, observed widths {sorted(checked)}")
 
 
@@ -53,6 +61,6 @@ if __name__ == "__main__":
     sys.path.insert(0, str(ROOT / "validation"))
     try:
         import trial_cost
-        verify(trial_cost)
     except SystemExit as error:
         raise RuntimeError("Trial script exited before verification completed") from error
+    verify(trial_cost)
