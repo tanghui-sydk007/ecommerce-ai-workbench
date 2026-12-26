@@ -33,13 +33,15 @@ flowchart LR
 
 ## 2　CI 门禁与成本治理（`.github/workflows/ci.yml`）
 
-真实团队里，CI 不仅要“测得严”，还要“跑得省、不阻塞研发节奏”。本仓库的 `Workbench CI` 按改动范围自动分流为三档：
+[检查选择器](../tools/ci_scope.py)对比实际目标与待验收文件树。删除和移动按旧路径也检查。基准缺失、比较失败或差异为空时，保守执行跨平台检查。下表的跨平台要求适用于非纯文档变更。
 
 | 改动类型 | 触发范围 | 执行任务 | 目的 |
 | --- | --- | --- | --- |
 | **纯文档改动**（仅根目录或 `docs/**/*.md`） | `scope=docs` | `Offline checks` + `Workbench CI result` | 秒级反馈，不浪费构建与容器分钟数 |
 | **日常业务 PR（合入 `develop`）** | `scope=full`, `run_windows=false` | `Offline checks` + `verify on ubuntu-latest` + `Workbench CI result` | 跑全套 ESLint / `vue-tsc` / Vitest / Spring Modulith / 真 PostgreSQL+Redis 集成测试 / 成品 JAR 3 段黑盒冒烟（默认 403 + 正式 `/api/v1/**` + 协作演示）+ Python 契约测试，同时省去 2x 计费的 Windows Runner |
-| **发布与跨平台门禁** | `main` 推送、合入 `main` 的发布 PR（如 `release/* -> main` / `develop -> main`）、手动触发、或改了 `tools/**` / `mvnw.cmd` / `pom.xml` / `package*.json` / `ci.yml` | 以上全部 + **`build on windows-latest`** | 在发布主线和触碰构建/启动脚本时强制验证 Windows 合包 |
+| **发布与跨平台门禁** | `main` 推送、面向 `main` 的 PR、手动触发、改动工具目录、Maven Wrapper、POM、前端清单或锁文件、CI 入口 | 以上全部 + **`build on windows-latest`** | 验证 Windows 合包 |
+
+变更试用成本页或其回归脚本时，`Offline checks` 还要运行断网浏览器回归。变更浏览器检查入口、选择器、CI 工作流或比较范围未知时，只要检出任一相关文件就执行。页面和脚本必须是非空文件。[检查入口](../tools/ci_trial.py)要求 `main()` 正常完成，至少实测 1280 和 390 像素，逐个视口确认 `check(page)` 在断网状态通过正常页面、并按预期拒绝错误价格对照。变更样例或断言接口时一同复核对照。核对版本时区分 PR 候选、目标分支实时提交与 CI 检出的试合并双亲。
 
 ### 关键工程规范（由 `tools/test_ci_workflows.py` 自动守护）
 1. **供应链锁定**：工作流内所有 `uses:` Action 必须锁定 40 位完整 Commit SHA（支持子路径如 `github/codeql-action/init@<40-sha>`，禁止 `@v4` / `@main` 漂移标签）。
@@ -97,11 +99,8 @@ flowchart LR
    - **Gitleaks**：全历史 / PR 密钥泄露扫描（只读权限，关闭 PR 评论噪声）；
    - **Trivy**：先以 JDK 21 + Maven 解析完整 Spring Boot BOM 与传递依赖，执行 `scanners: vuln` 依赖 CVE 扫描（`limit-severities-for-sarif: true` 上传 `trivy-fs` SARIF，并对可修复 `CRITICAL` 漏洞执行阻断门禁）、Dockerfile IaC 审计（`trivy-config` SARIF）及 CycloneDX 1.6 SBOM 产物上传（`sbom-cyclonedx`）；
    - **CodeQL SAST**：覆盖 `java-kotlin`（显式 Maven 编译提取）与 `javascript-typescript`，启用 `security-extended` 规则集。
-2. **GitHub 仓库级硬保护（已启用）**：
-   - [Protect main and develop](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/rules/30490321) 同时保护两条长期分支。禁止强推和删除，变更须走 PR，解决全部评审讨论，并在最新基准通过 `Workbench CI result` 和 `Validate PR title (Conventional Commits)`。独立验证要求见[团队手册](./团队协作与Git工作流.md#pr)。
-   - **Deployment Environments**：已建 `staging`（仅限 `develop` 与 `release/*`）与 `production`（仅限 `main` 与 `v*.*.*` 标签，并绑定人工审核人）；
-   - **平台原生安全**：已开启 Secret Scanning、Push Protection、Dependabot Vulnerability Alerts 与 Automated Security Updates。
-3. **自动化依赖治理（`.github/dependabot.yml`）**：每周一为 `maven`、`npm`、`github-actions`、`docker` 四个生态自动发起依赖与安全更新 PR，目标分支统一指向 `develop`。
+2. **仓库设置核对**。从 GitHub 读取实际可见性和目标分支生效的规则。项目要求 `main` 和 `develop` 禁止强推和删除，变更走 PR，解决讨论并在最新基准通过 `Workbench CI result` 和 `Validate PR title (Conventional Commits)`。独立验证见[团队手册](./团队协作与Git工作流.md#pr)。在涉及部署或平台检查时分别核实环境、允许的引用、审核人和已启用的功能。未取得证据时标为待核。
+3. **依赖更新**。以 [Dependabot 配置](../.github/dependabot.yml)和实际开放 PR 为准。仅对同仓的 Dependabot 更新单独分组，核对清单差异、目标分支与实际 CI。先定位失败，主版本或运行时切换需单独验证兼容性。其余按重叠清单或锁文件逐个复核，前一个合入后重新核对下一项。分组不授权自动合并。
 4. **关键路径代码所有权与披露规范（`.github/CODEOWNERS`、`SECURITY.md`）**：对 `.github/`、`AGENTS.md`、`SECURITY.md`、`Dockerfile`、`compose*.yaml`、`ops/`、`tools/`、`security/` 与 `db/migration/` 显式绑定责任人，并规定私密安全披露通道。
 5. **本仓库的独立审查**。适用 CI 通过后，统筹按[实际风险分级](../AGENTS.md#code-review-rules)安排全新上下文的只读审查与必要的隔离验收。高风险由两人分查业务结果和数据权限等边界，另做独立验收。修复补回归并按新候选复验。满足[交验与合入条件](./团队协作与Git工作流.md#pr)才可锁定候选 SHA 合入。
 
