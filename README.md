@@ -304,7 +304,7 @@ Linux 将 `python` 换成 `python3`。默认检查用标准库核对核心文件
 
 在[拉取请求](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/pulls)的 **Checks** 里看最新提交的 **Workbench CI result**。失败时打开对应任务的日志。在同一分支推送修复，GitHub 会取消该 PR 过时的运行。
 
-[工作流](./.github/workflows/ci.yml)在创建或更新 PR、推送到 `main`/`develop` 和手动运行时执行。每次都检查离线样例。仅修改根目录或 `docs/` 下的 Markdown 时可以跳过构建；其余改动均在 Linux 执行全量 `verify` 并运行启动工具与契约单测，在推送 `main`、面向 `main` 的发布 PR、手动触发或改动构建/启动器清单时同步执行 Windows `build`（详见 [CI/CD 与容器交付标准](./docs/CICD与容器交付标准.md)）。[运行记录](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/actions)保留各项结果。
+[工作流](./.github/workflows/ci.yml)每次检查离线样例。[检查选择器](./tools/ci_scope.py)根据文件差异决定 Linux 验收、Windows 构建和试用成本页的浏览器回归。具体条件见 [CI/CD 与容器交付标准](./docs/CICD与容器交付标准.md)。对照[运行记录](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/actions)核实实际检查版本和作业结果。
 
 ### Codex Cloud 接手
 
