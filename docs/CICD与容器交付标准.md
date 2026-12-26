@@ -19,7 +19,7 @@ flowchart LR
     CI --> RV["6. 按风险完成审查和独立验收"]
     RV --> M1["7. 锁定候选合入 develop，核对对应 push CI"]
     M1 --> REL["8. 阶段 PR 至 main，核对实际组合与 main 的 push CI"]
-    REL --> TAG["9. 经授权打语义化标签\nvX.Y.Z"]
+    REL --> TAG["9. 同时获准推标签与发布产物后推送 vX.Y.Z"]
     TAG --> CD["10. Workbench Release CD\n(JAR + SHA256SUMS +\n不可变 OCI 镜像推 GHCR)"]
 ```
 
@@ -59,8 +59,8 @@ flowchart LR
 ## 3　受控 CD 自动交付（`.github/workflows/release.yml`）
 
 - **触发条件**：仅允许两类受控入口：
-  1. 经阶段验收与人工授权后推送语义化版本标签 `vX.Y.Z`（如 `v0.1.0`）；
-  2. 手动 `workflow_dispatch`（`publish` 默认为 `false`，先走 dry-run 演练，确认无误再显式开启发布）。
+  1. 推送 `vX.Y.Z` 后，[发布流程](../.github/workflows/release.yml)直接将 `SHOULD_PUBLISH` 设为 `true`。这条路径不读取手动入口的 `publish` 开关。需事先核实阶段验收、目标提交、标签推送与产物发布的授权。
+  2. 手动 `workflow_dispatch` 的 `publish` 默认为 `false`。授权演练时显式核对该值，只有获准发布产物时才允许设为 `true`。
 - **交付产物**：
   1. 同源可执行包 `workbench-vX.Y.Z.jar`；
   2. `SHA256SUMS.txt` 与 `release-manifest.json`（记录版本、完整 Commit SHA 与构建时间）；
