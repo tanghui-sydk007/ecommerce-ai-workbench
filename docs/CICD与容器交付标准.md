@@ -41,7 +41,7 @@ flowchart LR
 | **日常业务 PR（合入 `develop`）** | `scope=full`, `run_windows=false` | `Offline checks` + `verify on ubuntu-latest` + `Workbench CI result` | 跑全套 ESLint / `vue-tsc` / Vitest / Spring Modulith / 真 PostgreSQL+Redis 集成测试 / 成品 JAR 3 段黑盒冒烟（默认 403 + 正式 `/api/v1/**` + 协作演示）+ Python 契约测试，同时省去 2x 计费的 Windows Runner |
 | **发布与跨平台门禁** | `main` 推送、面向 `main` 的 PR、手动触发、改动工具目录、Maven Wrapper、POM、前端清单或锁文件、CI 入口 | 以上全部 + **`build on windows-latest`** | 验证 Windows 合包 |
 
-变更试用成本页或其回归脚本时，`Offline checks` 还要运行断网浏览器回归。比较范围未知时，只要检出任一相关文件就执行。页面和脚本必须是非空文件，浏览器测试要成功退出，并分别打印 `1280px 离线核对通过` 和 `390px 离线核对通过`。调整视口或输出时同步修改检查和回归测试。核对版本时区分 PR 候选、目标分支实时提交与 CI 检出的试合并双亲。
+变更试用成本页或其回归脚本时，`Offline checks` 还要运行断网浏览器回归。比较范围未知时，只要检出任一相关文件就执行。页面和脚本必须是非空文件。[检查入口](../tools/ci_trial.py)通过脚本的 `main()` 实测 1280 和 390 像素，逐个视口确认 `check(page)` 在断网状态通过正常页面、并按预期拒绝错误价格对照。变更样例或断言接口时一同复核对照。核对版本时区分 PR 候选、目标分支实时提交与 CI 检出的试合并双亲。
 
 ### 关键工程规范（由 `tools/test_ci_workflows.py` 自动守护）
 1. **供应链锁定**：工作流内所有 `uses:` Action 必须锁定 40 位完整 Commit SHA（支持子路径如 `github/codeql-action/init@<40-sha>`，禁止 `@v4` / `@main` 漂移标签）。

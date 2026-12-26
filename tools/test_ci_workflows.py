@@ -1,14 +1,14 @@
 """Offline security and governance tests for GitHub Actions CI/CD and DevSecOps files."""
 
-import os
 from pathlib import Path
 import re
-import shlex
-import shutil
-import subprocess
+import sys
 import tempfile
-import textwrap
+from types import SimpleNamespace
 import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import ci_trial
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS_DIR = ROOT / ".github" / "workflows"
@@ -90,7 +90,7 @@ class CiCdWorkflowSecurityTest(unittest.TestCase):
             "tools/ci_scope.py",
             "if: steps.changes.outputs.run_trial == 'true'",
             "Verify trial cost in an offline browser",
-            "validation/trial_cost.py --chromium",
+            "tools/ci_trial.py --chromium",
             "-m unittest discover -s tools",
             "-m unittest discover -s ops/sandbox",
             "ops/delivery",
@@ -101,54 +101,62 @@ class CiCdWorkflowSecurityTest(unittest.TestCase):
             self.assertIn(required, ci_text)
 
     def test_trial_requires_both_inputs_and_both_viewports(self):
-        # On Windows the system bash launcher can point to an unconfigured WSL.
-        # Use Git's Bash and send UTF-8 over stdin on both runner platforms.
-        bash = shutil.which("bash")
-        git = shutil.which("git")
-        if os.name == "nt" and git:
-            git_bash = Path(git).resolve().parents[1] / "bin" / "bash.exe"
-            if git_bash.is_file():
-                bash = str(git_bash)
-        if not bash:
-            self.skipTest("The browser step requires Bash")
-        workflow = (WORKFLOWS_DIR / "ci.yml").read_text(encoding="utf-8")
-        step = workflow.split("name: Verify trial cost in an offline browser", 1)[1]
-        command = textwrap.dedent(step.split("run: |", 1)[1].split("\n\n", 1)[0])
-        # Run the actual gate with deterministic output, no installs or browser.
-        stubs = """
-        google-chrome() { :; }
-        python() {
-          if [[ "$2" = "-m" ]]; then return 0; fi
-          printf '%s\\n' "$OUTPUT"
-          return "$STATUS"
-        }
-        """
-        desktop = "1280px 离线核对通过"
-        mobile = "390px 离线核对通过"
-        both = desktop + "\n" + mobile
-        with tempfile.TemporaryDirectory() as temp:
-            page = Path(temp, "review/trial-cost.html")
-            script = Path(temp, "validation/trial_cost.py")
-            page.parent.mkdir()
-            script.parent.mkdir()
-            for html, code, output, status, expected in (
-                (None, "test", both, 0, False), ("", "test", both, 0, False),
-                ("html", None, both, 0, False), ("html", "", both, 0, False),
-                ("html", "test", "", 0, False), ("html", "test", desktop, 0, False),
-                ("html", "test", mobile, 0, False), ("html", "test", both, 1, False),
-                ("html", "test", both, 0, True),
-            ):
-                with self.subTest(html=html, code=code, output=output, status=status):
-                    for path, value in ((page, html), (script, code)):
-                        if value is None:
-                            path.unlink(missing_ok=True)
-                        else:
-                            path.write_text(value, encoding="utf-8")
-                    inputs = f"OUTPUT={shlex.quote(output)}\nSTATUS={status}\n"
-                    result = subprocess.run([bash, "-eo", "pipefail", "-s"],
-                                            input=(stubs + inputs + command).encode("utf-8"),
-                                            cwd=temp, capture_output=True)
-                    self.assertEqual(result.returncode == 0, expected, result.stdout + result.stderr)
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for name in ci_trial.INPUTS:
+                path = root / name
+                with self.assertRaises(ValueError):
+                    ci_trial.require_inputs(root)
+                path.parent.mkdir()
+                path.touch()
+                with self.assertRaises(ValueError):
+                    ci_trial.require_inputs(root)
+                path.write_bytes(b"test")
+            ci_trial.require_inputs(root)
+
+        suite = SimpleNamespace(PAGE=None)
+        def main():
+            for width in widths:
+                page = SimpleNamespace(viewport_size={"width": width}, evaluate=lambda _: False,
+                                       goto=lambda _: None)
+                suite.check(page)
+            if failed:
+                raise RuntimeError("aborted after checks")
+
+        def check(page):
+            if suite.PAGE is None:
+                if bad_page:
+                    raise AssertionError("real regression")
+            elif not noop:
+                if unrelated:
+                    raise AssertionError("another failure")
+                raise AssertionError(("#planA .price", "¥2.52", "¥3.48 /项"))
+
+        suite.main, suite.check = main, check
+        widths = (1280, 390)
+        noop = unrelated = failed = bad_page = False
+        ci_trial.verify(suite)
+        self.assertIs(suite.check, check)
+        self.assertIsNone(suite.PAGE)
+        for widths in ((), (390,), (1280,), (1280, 1280)):
+            with self.subTest(widths=widths), self.assertRaisesRegex(RuntimeError, "Missing trial"):
+                ci_trial.verify(suite)
+        widths = (1280, 390)
+        noop = True
+        with self.assertRaisesRegex(RuntimeError, "incorrect price"):
+            ci_trial.verify(suite)
+        noop = False
+        unrelated = True
+        with self.assertRaisesRegex(AssertionError, "another failure"):
+            ci_trial.verify(suite)
+        unrelated = False
+        failed = True
+        with self.assertRaisesRegex(RuntimeError, "aborted"):
+            ci_trial.verify(suite)
+        failed = False
+        bad_page = True
+        with self.assertRaisesRegex(AssertionError, "real regression"):
+            ci_trial.verify(suite)
 
     def test_release_workflow_is_tag_gated_dry_run_safe_and_generates_checksums(self):
         rel_text = (WORKFLOWS_DIR / "release.yml").read_text(encoding="utf-8")
