@@ -4,9 +4,17 @@ All notable changes to **AI 运营工作台 (ecommerce-ai-workbench)** are docum
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
-> 注：正式 `v0.1.0` Git Tag 与 GHCR 镜像推送需经阶段验收与人工显式授权后执行；以下条目记录截至 `release/v0.1` 的已合入主线与演练基线。
+> 注：正式 `v0.2.0` Git Tag 与 GHCR 镜像推送需经阶段验收与人工显式授权后执行；以下 `[Unreleased]` 条目记录本次 `release/v0.2`（Milestone `03 · R1B`）拟合入主线的全部内容。
 
 ## [Unreleased]
+
+### Added
+- **Milestone 03 · R1B 问题处理与核验** ([#15](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/15), [#16](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/16), [#17](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/17)):
+  - **日店客服问题台与摘要隔离（#15 / PR #34）**：新增 `V22__cases.sql`、`CaseDesk` / `CaseStore` / `CaseAdvice` / `CaseIntake` / `Policy`、`JapanInbox` 与前端 `CaseDesk.vue`；支持跨订单来信去重、待核实物标签补充、`SUMMARY` 与 `ORIGINAL`/`ATTACHMENT` 字段级权限隔离、按时间点（`ORDER` / `APPLICATION` / `UNKNOWN`）匹配规则版本、截止改期保留原始凭据与撤权接手交接。
+  - **共享整改项、分别结案门槛与双反证单次重开（#16 / PR #82）**：新增 `V23__case_corrections_and_closure.sql`（`FORCE RLS`、`RESTRICTIVE FOR INSERT`、`case_correction_active_once` 部分唯一索引、`case_reopening` 单次重开主键、`target_revision` 修订代际与最小权限 `SECURITY DEFINER` 函数 `reopen_invalidated_case_closures`）、`CorrectionDesk`（4 级无死锁锁序 DAG、锁后二次鉴权、并发派单收敛、迟到旧图仅补历史与双反证单次重开）、前端 `CorrectionPanel.vue`（作用域化 `AbortController`、无分母与去重订单反馈率）及隔离合包 + Chrome/Playwright E2E 脚本 `validation/case_corrections.py`。
+  - **R1B 62 项软件验收、1,000 内容 / 200 问题基准与验收报告（#17 / PR #83）**：新增 `R1bAcceptanceIT.java`（在真实 PostgreSQL 18.7 上完整覆盖 `F08`–`F18`、`F32`–`F36` 共 16 项 R1B 新增场景）、`validation/r1b.py`（62 项 R1A+R1B 映射、重启冷交接、3 预热 + 30 轮规模读取与 Chrome 渲染基准及 PRD 8.3 四类证据拆分输出）、`tools/test_r1b_acceptance.py` 与阶段验收报告 [docs/R1B阶段验收.md](./docs/R1B阶段验收.md)。
+
+## [0.1.0] - 2026-12-25
 
 ### Added
 - **Milestone 07 · 企业级 DevSecOps、覆盖率门禁与 GitFlow 发布演练** ([#75](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/75), [#76](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/76), [#77](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/77)):
