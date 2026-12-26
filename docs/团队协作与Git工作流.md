@@ -29,6 +29,8 @@
 
 四份原文与 [MIT 许可](../.agents/skills/workbench-poteto/references/LICENSE)来自 [pstack 0.15.51](https://github.com/cursor/plugins/tree/3f7f415a493a0d5d42c8a178469f0146e8e7f6a1/pstack)，按需参考。更新时从同一上游版本核对原文与许可。Codex 只按项目入口使用对应方法。原文中的 Cursor 工具、模型名单和工作区路径不适用于本项目，不据此安装、调用、付费或扩大权限。
 
+**技能入口验收**。项目入口用顶层单行的 `name` 和 `description`，歧义文字用引号。离线测试检查项目格式、重复键、缺失、空值和本地链接。它只覆盖常见文本写法。交验时另用官方 Codex 的 `skills/list` 核对实际目录、加载错误和默认提示。客户端能自动修复的其他 YAML 写法不自动成为项目约定。
+
 **典型示例（合成清单）**。假定新增核验项默认待核，原来已通过的 21 项必须保持不变。用同一组脱敏输入只把总数从 24 改为 25，验证新增项待核。再明确核实一项，验证通过数增至 22。按[可观察行为](https://github.com/cursor/plugins/blob/3f7f415a493a0d5d42c8a178469f0146e8e7f6a1/pstack/skills/principle-test-behavior-not-implementation/SKILL.md)判断结果，不依赖内部函数名。
 
 **多阶段工作**按[可验证的小步](https://github.com/cursor/plugins/blob/3f7f415a493a0d5d42c8a178469f0146e8e7f6a1/pstack/skills/principle-sequence-verifiable-units/SKILL.md)推进。开始前约定本段允许改什么、哪些结果必须保持、拿什么证明。每段结束用已有的 Issue、PR 或本机交接留一行[决策记录](https://github.com/cursor/plugins/blob/3f7f415a493a0d5d42c8a178469f0146e8e7f6a1/pstack/skills/show-me-your-work/SKILL.md)，写明关键选择、原因、版本与证据、结果和下一步。核实本段达标后再继续。范围扩大、前提失效、同一问题反复失败或到约定时间仍无证据时，停在当前段交给统筹核对。超时仅提示查证。阶段记录不能代替正式交验。

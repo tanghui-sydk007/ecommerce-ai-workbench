@@ -13,7 +13,8 @@ def text_value(raw: str) -> str:
     """Read one project text scalar, including an optional trailing comment."""
     raw = raw.strip()
     if raw.startswith('"'):
-        value, end = json.JSONDecoder().raw_decode(raw)
+        # SKILL.md permits literal tabs between words in quoted text.
+        value, end = json.JSONDecoder(strict=False).raw_decode(raw)
     elif raw.startswith("'"):
         quoted = re.match(r"'((?:[^']|'')*)'", raw)
         if not quoted:
@@ -22,9 +23,11 @@ def text_value(raw: str) -> str:
     else:
         # A hash inside a word (e.g. C#) is part of the text.
         value = re.split(r"[ \t]#", raw, maxsplit=1)[0].rstrip()
-        if (value in {"~", "null", "Null", "NULL"} or value.startswith(("#", "|", ">", "[", "{", "*", "&", "!"))
-                or re.match(r"[-?](?:[ \t]|$)", value) or value.endswith(":")):
-            raise ValueError("Expected inline text")
+        # Keep plain prose such as "[工作台] 核对订单" distinct from a collection.
+        if (value in {"~", "null", "Null", "NULL"} or value.endswith(":")
+                or re.match(r"^[#|>*&!,\]}%]|^[-?](?:[ \t]|$)", value)
+                or re.fullmatch(r"\[.*\]|\{.*\}", value)):
+            raise ValueError("Expected inline text. Quote ambiguous values.")
         end = len(raw)
 
     if not value.strip() or not re.fullmatch(r"(?:[ \t]*#.*)?", raw[end:]):
@@ -80,6 +83,7 @@ class WorkbenchSkillsTest(unittest.TestCase):
             "description: 甲\ndescription：乙", "description: - 只读核对交接",
             "description # 注释: 说明", '"description" # 注释: 说明',
             "description: *missing", "description: &label", "description: !tag",
+            "description: , # 备注", "description: [工作台]",
         ):
             with self.subTest(line=line), self.assertRaises(ValueError):
                 skill_fields(f"name: demo\n{line}")
@@ -99,6 +103,9 @@ class WorkbenchSkillsTest(unittest.TestCase):
             ('"description": 甲:　乙', "甲:　乙"),
             ("'description': 甲: 乙", "甲: 乙"),
             ('description: "- 只读核对交接"', "- 只读核对交接"),
+            ('description: "," # 备注', ","),
+            ("description: [工作台] 核对订单", "[工作台] 核对订单"),
+            ('description: "核对\t订单"', "核对\t订单"),
         ):
             with self.subTest(line=line):
                 fields = skill_fields(f'"name": demo\n{line}')
