@@ -16,10 +16,10 @@ flowchart LR
     B --> L["3. 本地离线自测\n(check.py + unit tests)"]
     L --> PR["4. 开 PR 至 develop\n(含基准与候选完整 SHA)"]
     PR --> CI["5. Workbench CI\n(Linux 隔离全量 verify +\n按需 Windows build)"]
-    CI --> RV["6. 全新上下文独立审查\n(Poteto 单/双审 PASS)"]
-    RV --> M1["7. 锁 SHA Squash 合入 develop\n并自动删除任务分支"]
-    M1 --> REL["8. 里程碑收口发布 PR\n(release/* 或 develop -> main + 双端全绿)"]
-    REL --> TAG["9. 经授权打语义化标签\nvX.Y.Z"]
+    CI --> RV["6. 按风险完成审查和独立验收"]
+    RV --> M1["7. 锁定候选合入 develop，核对对应 push CI"]
+    M1 --> REL["8. 阶段 PR 至 main，核对实际组合与 main 的 push CI"]
+    REL --> TAG["9. 同时获准推标签与发布产物后推送 vX.Y.Z"]
     TAG --> CD["10. Workbench Release CD\n(JAR + SHA256SUMS +\n不可变 OCI 镜像推 GHCR)"]
 ```
 
@@ -59,8 +59,11 @@ flowchart LR
 ## 3　受控 CD 自动交付（`.github/workflows/release.yml`）
 
 - **触发条件**：仅允许两类受控入口：
-  1. 经阶段验收与人工授权后推送语义化版本标签 `vX.Y.Z`（如 `v0.1.0`）；
-  2. 手动 `workflow_dispatch`（`publish` 默认为 `false`，先走 dry-run 演练，确认无误再显式开启发布）。
+  1. 推送 `vX.Y.Z` 后，[发布流程](../.github/workflows/release.yml)直接将 `SHOULD_PUBLISH` 设为 `true`。这条路径不读取手动入口的 `publish` 开关。需事先核实阶段验收、目标提交、标签推送与产物发布的授权。
+  2. 手动 `workflow_dispatch` 的 `publish` 默认为 `false`，仅演练时必须保持该值。`publish=true` 只允许从 `main` 发起，必须完成阶段验收并明确获准发布 GitHub Release 和 GHCR 镜像。`gh release create --target` 在缺少远端标签时会自动创建标签，因此没有建标签授权时必须停止。
+
+正式操作前核对获准的版本、提交完整 SHA、当前远端引用和发布记录。已有标签须解析到目标提交，指向不符或无法确认就停止。核实没有同版本的 Release、镜像或正在运行的发布，不能把查询失败视为不存在。标签推送与手动发布二选一。流程先推镜像，再创建 Release。若只完成部分步骤，先核对镜像摘要、标签与 Release，再决定如何恢复，不盲目重跑。以上是人工前置检查，工作流没有自动核实所有条件。发布成功后回读标签、实际产物及摘要，部署另行授权。
+
 - **交付产物**：
   1. 同源可执行包 `workbench-vX.Y.Z.jar`；
   2. `SHA256SUMS.txt` 与 `release-manifest.json`（记录版本、完整 Commit SHA 与构建时间）；
@@ -95,7 +98,7 @@ flowchart LR
    - **Trivy**：先以 JDK 21 + Maven 解析完整 Spring Boot BOM 与传递依赖，执行 `scanners: vuln` 依赖 CVE 扫描（`limit-severities-for-sarif: true` 上传 `trivy-fs` SARIF，并对可修复 `CRITICAL` 漏洞执行阻断门禁）、Dockerfile IaC 审计（`trivy-config` SARIF）及 CycloneDX 1.6 SBOM 产物上传（`sbom-cyclonedx`）；
    - **CodeQL SAST**：覆盖 `java-kotlin`（显式 Maven 编译提取）与 `javascript-typescript`，启用 `security-extended` 规则集。
 2. **GitHub 仓库级硬保护（已启用）**：
-   - **Branch Ruleset（`Protect main and develop`）**：对 `main` 与 `develop` 强制禁止强推、禁止删除分支、必须通过 PR 合并、必须解决全部评审对话且 `Workbench CI result` 严格通过；
+   - [Protect main and develop](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/rules/30490321) 同时保护两条长期分支。禁止强推和删除，变更须走 PR，解决全部评审讨论，并在最新基准通过 `Workbench CI result` 和 `Validate PR title (Conventional Commits)`。独立验证要求见[团队手册](./团队协作与Git工作流.md#pr)。
    - **Deployment Environments**：已建 `staging`（仅限 `develop` 与 `release/*`）与 `production`（仅限 `main` 与 `v*.*.*` 标签，并绑定人工审核人）；
    - **平台原生安全**：已开启 Secret Scanning、Push Protection、Dependabot Vulnerability Alerts 与 Automated Security Updates。
 3. **自动化依赖治理（`.github/dependabot.yml`）**：每周一为 `maven`、`npm`、`github-actions`、`docker` 四个生态自动发起依赖与安全更新 PR，目标分支统一指向 `develop`。
@@ -108,14 +111,14 @@ flowchart LR
 
 ## 6　事故回滚 Runbook
 
-1. **运行态快速止损（秒级）**：在部署编排（`compose.prod.yaml` 或 K8s）中将 `WORKBENCH_IMAGE` 切回上一已验证版本的不可变 `@sha256:...` 摘要并重启应用实例（数据库迁移遵循向前兼容原则，不在紧急止损时手工删表）。
+1. **先控制影响**。暂停后续发布。记录受影响版本、上一已验证镜像摘要、数据库迁移状态和故障输入。先在隔离副本上核对旧版对当前数据的兼容性。仅在已获部署授权、兼容性明确且能恢复时切回已验证镜像摘要，复核健康探针与受影响路径。不兼容时保留现场，准备向前修复，禁止手工删表。
 2. **代码主线回退（规范审计）**：严禁对 `main` 或 `develop` 执行 `git push --force`。在 GitHub 发起标准 **Revert PR**，走完 `Workbench CI` 与复核后合入，再按需发布修复版本 `vX.Y.(Z+1)`。
-3. **复盘与固化**：将故障最小脱敏输入补成“旧版必败、修复版通过”的自动化回归测试，防止同类回归再次出现。
+3. **演练和复盘**。对无数据变更的单提交，在临时副本用 `git revert --no-commit` 加上待回退的提交号，确认暂存树等于预期恢复树。合并提交要核对父提交和保留的主线，存在后续依赖时另做影响分析。演练不改真实分支。记录恢复前后证据，再补最小反例和正常对照。代码回退不自动恢复数据或外部副作用。
 
 ---
 
-### 本标准文档当前未测边界（如实记录）
-- 尚未实际执行 `docker build .` 完整构像与 `Workbench Release CD`（`publish=false` 干跑），待本发布分支合入 `main` 后在 GitHub Actions 真实 Docker 守护进程上首次实测验证；
-- 尚未经人工显式授权向远端推送正式 `vX.Y.Z` 标签或发布 GHCR 公开镜像与 GitHub Release；
-- 尚未在真实云主机执行 `compose.prod.yaml` 生产运行与反向代理 TLS 验收；
+### 发布记录与未测边界
+- [`v0.1.0`](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/releases/tag/v0.1.0) 对应 `7cbbfee2`。[标签触发的流水线](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/actions/runs/51770777680) 记录了镜像构建和发布步骤成功，Release 列出 JAR、校验和与发布清单。
+- 发布记录仅证明对应交付步骤，不能证明生产部署成功。新版本发布前仍须核对授权和产物，不得覆盖旧版本。
+- 真实云主机上的 `compose.prod.yaml` 运行与反向代理 TLS 验收仍待独立核实。
 - 真实线上部署前的外部 OIDC IdP、真实付费大模型评测与监控告警需按目标云环境另行验收。

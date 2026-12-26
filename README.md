@@ -48,7 +48,7 @@ python3 -m http.server 3000 --bind 127.0.0.1 --directory prototype
 
 用一个对话统筹，按需分工。作者在原 PR 交付可验收版本，统筹核对 CI，按[实际影响安排审查和验收](./AGENTS.md#code-review-rules)。同一问题在原 PR 补测试和修复。独立对话不自动互通消息，已有对话可用下面这句话接手，把其中的方向换成自己的任务。
 
-> 读取 AGENTS.md 和 README 当前进度，按「独立验收」接手。先核对最新 main、对应 Issue 和在审 PR，说明要验的版本和范围。完成后给出实测结果、未测项和下一步。
+> 读取 AGENTS.md 和本节交接。先核对本次停止点、原 Issue、实际目标分支与候选完整 SHA。确认已有分工，再按授权独立验收。报告所核对的版本、实测结果、未测项及下一步。
 
 | 方向 | 接手和交付 |
 | --- | --- |
@@ -308,9 +308,9 @@ Linux 将 `python` 换成 `python3`。默认检查用标准库核对核心文件
 
 ### Codex Cloud 接手
 
-检出 `tanghui-sydk007/ecommerce-ai-workbench` 的最新 `main`，续做 PR 时选对应分支。直接用中文说明目标即可。[仓库约定](./AGENTS.md)会引导 Codex 按需读取 [Poteto 工作流](./.agents/skills/workbench-poteto/SKILL.md)、[云端接手](./.agents/skills/workbench-cloud/SKILL.md)和[交付检查](./.agents/skills/workbench-ship/SKILL.md)。未推送的修改、浏览器状态和本机回执不会随 Git 同步。
+先确认授权与停止点。查看稳定主线用 `origin/main`，日常工作从 `origin/develop` 建短期分支，接续已有 PR 时以实际目标和候选为准。见[仓库约定](./AGENTS.md)、[Poteto 工作流](./.agents/skills/workbench-poteto/SKILL.md)、[云端接手](./.agents/skills/workbench-cloud/SKILL.md)和[交付检查](./.agents/skills/workbench-ship/SKILL.md)。未提交的修改、浏览器状态和本机回执不会随 Git 同步。
 
-看文档或静态原型无需安装。首次在 Linux x86_64 云端运行工程时，在仓库根目录执行以下命令。它会准备工具链，再用临时数据库和 Redis 验收。重复运行会复用已安装的 JDK 和工作区配置。
+仅阅读资料无需安装。用户要求不运行代码时止于文件和 Git 元数据核对。获准首次在 Linux x86_64 云端运行完整验收时，以下命令会准备工具链并使用临时数据库和 Redis。已有环境先核对工作区、JDK、锁文件和缓存。
 
 ```sh
 python3 -I -B -X utf8 ops/codex/setup.py --verify
