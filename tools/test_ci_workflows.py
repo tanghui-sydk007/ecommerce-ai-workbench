@@ -1,10 +1,12 @@
 """Offline security and governance tests for GitHub Actions CI/CD and DevSecOps files."""
 
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from pathlib import Path
 import re
+import runpy
 import sys
 import tempfile
+from textwrap import dedent
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -275,6 +277,57 @@ class CiCdWorkflowSecurityTest(unittest.TestCase):
             reason = "did not complete" if catch_in_main else "online"
             with self.subTest(catch_in_main=catch_in_main), self.assertRaisesRegex(RuntimeError, reason):
                 ci_trial.verify(suite)
+
+    @trial_api
+    def test_trial_cli_guards_setters_saved_at_import(self):
+        resize, net = TrialPage.set_viewport_size, TrialContext.set_offline
+        with tempfile.TemporaryDirectory() as folder, patch.object(sys, "path", sys.path.copy()):
+            root = Path(folder)
+            entry = root / "tools/ci_trial.py"
+            html, script = (root / name for name in ci_trial.INPUTS)
+            for path in (entry, html, script):
+                path.parent.mkdir()
+            entry.write_bytes(Path(ci_trial.__file__).read_bytes())
+            html.write_text("test", encoding="utf-8")
+            script.write_text(dedent(f"""\
+                import sys
+                from playwright.sync_api import BrowserContext, Page
+                net, resize = BrowserContext.set_offline, Page.set_viewport_size
+                mode = sys.argv[1]
+                if mode == "exit":
+                    raise SystemExit(0)
+                PAGE = None
+
+                def check(page):
+                    size = page.viewport_size
+                    try:
+                        if mode == "online":
+                            net(page.context, False)
+                        if mode == "width":
+                            resize(page, dict(size, width=1280))
+                        if PAGE is not None:
+                            raise AssertionError({TRIAL_PRICE_MISMATCH!r})
+                    finally:
+                        net(page.context, True)
+                        resize(page, size)
+
+                def main():
+                    page = Page(1280)
+                    for width in (1280, 390):
+                        net(page.context, False)
+                        net(page.context, True)
+                        resize(page, dict(page.viewport_size, width=width))
+                        check(page)
+                """), encoding="utf-8")
+            for mode, error in (("outside", None), ("online", "online"), ("width", "viewport"),
+                                ("exit", "exited before verification")):
+                with self.subTest(mode=mode), patch.object(sys, "argv", [str(entry), mode]):
+                    sys.modules.pop("trial_cost", None)
+                    expected = self.assertRaisesRegex(RuntimeError, error) if error else nullcontext()
+                    with expected:
+                        runpy.run_path(str(entry), run_name="__main__")
+                    self.assertIs(TrialPage.set_viewport_size, resize)
+                    self.assertIs(TrialContext.set_offline, net)
 
     @trial_api
     def test_trial_setters_saved_before_check_cannot_change_either_page(self):

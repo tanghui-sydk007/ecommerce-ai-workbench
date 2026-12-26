@@ -28,7 +28,7 @@ def _rejects_wrong_price(check, page):
     return False
 
 
-def verify(suite):
+def verify(suite=None):
     """Count a width only after both offline price checks have completed."""
     from playwright.sync_api import BrowserContext, Page
 
@@ -38,7 +38,6 @@ def verify(suite):
     active = None
     width = None
     violation = None
-    original = suite.check
     resize = Page.set_viewport_size
     set_offline = BrowserContext.set_offline
 
@@ -52,7 +51,7 @@ def verify(suite):
             return
         raise RuntimeError(violation)
 
-    # Bind once for main(). Saved methods consult the current check at call time.
+    # Saved methods consult the current check at call time.
     def guard_resize(page, viewport_size):
         if page is active:
             require(viewport_size["width"])
@@ -95,14 +94,23 @@ def verify(suite):
         finally:
             active = None
 
-    with tempfile.TemporaryDirectory() as folder:
+    # Install once before trial_cost or its helpers can save the class methods.
+    with (
+        patch.object(Page, "set_viewport_size", guard_resize),
+        patch.object(BrowserContext, "set_offline", guard_offline),
+        patch.object(sys, "path", sys.path.copy()),
+        tempfile.TemporaryDirectory() as folder,
+    ):
+        if suite is None:
+            sys.path.insert(0, str(ROOT / "validation"))
+            try:
+                import trial_cost as suite
+            except SystemExit as error:
+                raise RuntimeError("Trial script exited before verification completed") from error
+        original = suite.check
         control = Path(folder, "wrong-price.html")
         control.write_text(WRONG_PRICE, encoding="utf-8")
-        with (
-            patch.object(Page, "set_viewport_size", guard_resize),
-            patch.object(BrowserContext, "set_offline", guard_offline),
-            patch.object(suite, "check", observed),
-        ):
+        with patch.object(suite, "check", observed):
             try:
                 status = suite.main()
             except SystemExit as exit_signal:
@@ -119,9 +127,4 @@ def verify(suite):
 
 if __name__ == "__main__":
     require_inputs(ROOT)
-    sys.path.insert(0, str(ROOT / "validation"))
-    try:
-        import trial_cost
-    except SystemExit as error:
-        raise RuntimeError("Trial script exited before verification completed") from error
-    verify(trial_cost)
+    verify()
