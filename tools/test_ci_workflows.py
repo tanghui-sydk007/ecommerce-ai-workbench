@@ -7,6 +7,7 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ci_trial
@@ -19,23 +20,42 @@ SECURITY_MD = ROOT / "SECURITY.md"
 TRIAL_PRICE_MISMATCH = ("#planA .price", "¥2.52", "¥3.48 /项")
 
 
+class TrialContext:
+    offline = True
+
+    def set_offline(self, offline):
+        self.offline = offline
+
+
 class TrialPage:
     def __init__(self, width):
         self.viewport_size = {"width": width, "height": 800}
-        self.context = SimpleNamespace(offline=True, set_offline=self._set_offline)
+        self.context = TrialContext()
+        self.closed = False
 
     def set_viewport_size(self, viewport_size):
         self.viewport_size = viewport_size
 
-    def _set_offline(self, offline):
-        self.context.offline = offline
+    def close(self):
+        self.closed = True
+
+    def is_closed(self):
+        return self.closed
 
     def evaluate(self, expression):
+        if self.closed:
+            raise RuntimeError("read from closed page")
         assert expression == "navigator.onLine"
         return not self.context.offline
 
     def goto(self, url):
         pass
+
+
+# The tools suite runs without Playwright installed.
+trial_api = patch.dict(sys.modules, {
+    "playwright.sync_api": SimpleNamespace(Page=TrialPage, BrowserContext=TrialContext),
+})
 
 
 class CiCdWorkflowSecurityTest(unittest.TestCase):
@@ -121,6 +141,7 @@ class CiCdWorkflowSecurityTest(unittest.TestCase):
         ):
             self.assertIn(required, ci_text)
 
+    @trial_api
     def test_trial_requires_both_inputs_and_both_viewports(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -196,6 +217,7 @@ class CiCdWorkflowSecurityTest(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, "real regression"):
             ci_trial.verify(suite)
 
+    @trial_api
     def test_trial_requires_stable_width_and_offline_state_during_both_checks(self):
         def main():
             for width in (1280, 390):
@@ -229,6 +251,7 @@ class CiCdWorkflowSecurityTest(unittest.TestCase):
                     self.assertIs(suite.check, check)
                     self.assertIsNone(suite.PAGE)
 
+    @trial_api
     def test_trial_caught_violations_cannot_pass(self):
         def main():
             for width in (1280, 390):
@@ -252,6 +275,124 @@ class CiCdWorkflowSecurityTest(unittest.TestCase):
             reason = "did not complete" if catch_in_main else "online"
             with self.subTest(catch_in_main=catch_in_main), self.assertRaisesRegex(RuntimeError, reason):
                 ci_trial.verify(suite)
+
+    @trial_api
+    def test_trial_setters_saved_before_check_cannot_change_either_page(self):
+        def main():
+            for width in (1280, 390):
+                page = TrialPage(width)
+                suite.resize = page.set_viewport_size
+                suite.net = page.context.set_offline
+                suite.check(page)
+
+        def check(page):
+            control = suite.PAGE is not None
+            size = page.viewport_size
+            try:
+                if control == on_control:
+                    if change == "width":
+                        suite.resize({**size, "width": 1280})
+                    else:
+                        suite.net(False)
+                if control:
+                    raise AssertionError(TRIAL_PRICE_MISMATCH)
+            finally:
+                suite.resize(size)
+                suite.net(True)
+
+        suite = SimpleNamespace(PAGE=None, main=main, check=check)
+        for on_control in (False, True):
+            for change in ("width", "online"):
+                reason = "viewport" if change == "width" else "online"
+                with self.subTest(control=on_control, change=change), self.assertRaisesRegex(RuntimeError, reason):
+                    ci_trial.verify(suite)
+
+    @trial_api
+    def test_trial_saved_setters_are_free_outside_check(self):
+        page = TrialPage(1280)
+        other = TrialPage(768)
+
+        def main():
+            suite.check(page)
+            suite.resize({"width": 390, "height": 900})
+            suite.net(False)
+            suite.net(True)
+            suite.check(page)
+
+        def check(current):
+            suite.resize = current.set_viewport_size
+            suite.net = current.context.set_offline
+            suite.resize({**current.viewport_size, "height": 700})
+            other.set_viewport_size({"width": 768, "height": 800})
+            other.context.set_offline(False)
+            if suite.PAGE is not None:
+                raise AssertionError(TRIAL_PRICE_MISMATCH)
+
+        suite = SimpleNamespace(PAGE=None, main=main, check=check)
+        ci_trial.verify(suite)
+        suite.resize({"width": 768, "height": 800})
+        self.assertEqual(page.viewport_size["width"], 768)
+        self.assertFalse(other.context.offline)
+
+    @trial_api
+    def test_trial_can_close_control_after_expected_assertion(self):
+        def main():
+            for width in (1280, 390):
+                suite.check(TrialPage(width))
+
+        def check(page):
+            if suite.PAGE is not None:
+                if violate:
+                    with suppress(RuntimeError):
+                        page.context.set_offline(False)
+                try:
+                    raise AssertionError(TRIAL_PRICE_MISMATCH)
+                finally:
+                    page.close()
+
+        suite = SimpleNamespace(PAGE=None, main=main, check=check)
+        violate = False
+        ci_trial.verify(suite)
+        violate = True
+        with self.assertRaisesRegex(RuntimeError, "online"):
+            ci_trial.verify(suite)
+
+    @trial_api
+    def test_trial_retry_can_recover_a_timeout_but_not_a_violation(self):
+        def main():
+            suite.check(TrialPage(1280))
+            page = TrialPage(390)
+            suite.first = True
+            with suppress(TimeoutError, RuntimeError, AssertionError):
+                suite.check(page)
+            suite.first = False
+            suite.check(page)
+
+        def check(page):
+            control = suite.PAGE is not None
+            if suite.first and control == on_control:
+                if failure == "assertion":
+                    raise AssertionError("unexpected price")
+                if failure == "online":
+                    with suppress(RuntimeError):
+                        page.context.set_offline(False)
+                        page.context.set_offline(True)
+                raise TimeoutError("waiting for price")
+            if control:
+                raise AssertionError(TRIAL_PRICE_MISMATCH)
+
+        for on_control in (False, True):
+            for failure in ("timeout", "online", "assertion"):
+                with self.subTest(control=on_control, failure=failure):
+                    suite = SimpleNamespace(PAGE=None, main=main, check=check, first=False)
+                    if failure == "timeout":
+                        ci_trial.verify(suite)
+                    else:
+                        with self.assertRaises(RuntimeError):
+                            ci_trial.verify(suite)
+
+    def test_trial_control_uses_device_width(self):
+        self.assertIn('<meta name="viewport" content="width=device-width', ci_trial.WRONG_PRICE)
 
     def test_release_workflow_is_tag_gated_dry_run_safe_and_generates_checksums(self):
         rel_text = (WORKFLOWS_DIR / "release.yml").read_text(encoding="utf-8")
