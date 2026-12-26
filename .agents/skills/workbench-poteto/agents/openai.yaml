@@ -1,4 +1,4 @@
 interface:
   display_name: "工作台 · Poteto 工作流"
-  short_description: "按任务选择调研、原型、实现或评审流程，按影响范围决定验收"
-  default_prompt: "请用 $workbench-poteto 评审当前任务，列出最小改动和验收条件。"
+  short_description: "选择方案、交互、开发、排错或评审流程，按影响范围验证"
+  default_prompt: "请用 $workbench-poteto 按当前目标选择流程，核实预期结果，遵守本次操作范围和停止点。"

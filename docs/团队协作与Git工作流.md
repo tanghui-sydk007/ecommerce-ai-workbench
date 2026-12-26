@@ -25,6 +25,10 @@
 
 [本项目的五条主线](../.agents/skills/workbench-poteto/SKILL.md)将调研或方案、新交互、开发、排错和评审归在一个入口，参考了 Poteto 的 [pstack 分流方式](https://github.com/cursor/plugins/blob/3f7f415a493a0d5d42c8a178469f0146e8e7f6a1/pstack/skills/poteto-mode/SKILL.md)。分类、分支和审查人数由本项目决定。调研止于建议或约定的文档。开发者在原 PR 交验，统筹按分级复核。
 
+**排错与回归**。按 [Bug fix](https://github.com/cursor/plugins/blob/3f7f415a493a0d5d42c8a178469f0146e8e7f6a1/pstack/skills/poteto-mode/playbooks/bug-fix.md) 在原入口复现。已将 pstack 0.15.51 的 [TDD 原文](../.agents/skills/workbench-poteto/references/tdd.md)和 [MIT 许可](../.agents/skills/workbench-poteto/references/LICENSE)保存在项目中。它是按需参考，不另装插件。更新时对照[固定来源](https://github.com/cursor/plugins/blob/3f7f415a493a0d5d42c8a178469f0146e8e7f6a1/pstack/skills/tdd/SKILL.md)，复核许可和本地链接。分工、数据、验收和外部操作权限以仓库约定及本次授权为准。
+
+例如，扩大核验清单后，原来已通过的 21 项必须保持不变。用同一组脱敏输入只把总数从 24 改为 25，验证新增项待核。再明确核实一项，验证通过数增至 22。按[可观察行为](https://github.com/cursor/plugins/blob/3f7f415a493a0d5d42c8a178469f0146e8e7f6a1/pstack/skills/principle-test-behavior-not-implementation/SKILL.md)判断结果，不依赖内部函数名。
+
 **多阶段工作**按[可验证的小步](https://github.com/cursor/plugins/blob/3f7f415a493a0d5d42c8a178469f0146e8e7f6a1/pstack/skills/principle-sequence-verifiable-units/SKILL.md)推进。开始前约定本段允许改什么、哪些结果必须保持、拿什么证明。每段结束用已有的 Issue、PR 或本机交接留一行[决策记录](https://github.com/cursor/plugins/blob/3f7f415a493a0d5d42c8a178469f0146e8e7f6a1/pstack/skills/show-me-your-work/SKILL.md)，写明关键选择、原因、版本与证据、结果和下一步。核实本段达标后再继续。范围扩大、前提失效、同一问题反复失败或到约定时间仍无证据时，停在当前段交给统筹核对。超时仅提示查证。阶段记录不能代替正式交验。
 
 例如核对美国站换批，先用一条新批和一条旧批订单证明适用范围，再检查受影响的文案。日本站或旧批订单被一并改动时，先复现并修正范围，再继续。
