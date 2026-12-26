@@ -21,7 +21,7 @@ export default defineConfig(({ mode }) => {
         reporter: ['text', 'json-summary', 'lcov'],
         reportsDirectory: 'coverage',
         include: ['src/**/*.{ts,vue}'],
-        exclude: ['src/**/*.spec.ts', 'src/**/*.d.ts', 'src/main.ts'],
+        exclude: ['src/**/*.spec.ts', 'src/**/*.test.ts', 'src/**/*.d.ts', 'src/main.ts'],
         thresholds: {
           lines: 75,
           statements: 75,

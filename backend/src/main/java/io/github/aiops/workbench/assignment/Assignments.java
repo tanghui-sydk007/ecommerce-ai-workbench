@@ -71,6 +71,11 @@ public class Assignments {
 
     private static final String TASKS = """
             select a.*, e.reason, e.owner_id,
+                   coalesce((select ca.due_at from case_activity ca
+                       where a.workspace='CASE' and a.requires_original and ca.kind='DEADLINE'
+                         and (ca.merchant_id,ca.store_id,ca.object_id)=(a.merchant_id,a.store_id,a.object_id)
+                         and ca.observed_at<=ca.created_at
+                       order by ca.observed_at desc,ca.revision desc limit 1),a.due_at) as current_due,
                    e.owner_grants = assignment_grants(a.store_id, a.workspace, a.object_id, e.owner_id) as eligible,
                    current_setting('workbench.subject')::uuid as actor_id,
                    exists (select 1 from object_access g
@@ -87,7 +92,7 @@ public class Assignments {
                 Workspace.valueOf(rs.getString("workspace")), rs.getObject("object_id", UUID.class));
         var recorded = rs.getObject("owner_id", UUID.class);
         var owner = rs.getBoolean("eligible") ? recorded : null;
-        var task = new Task(target, owner, rs.getTimestamp("due_at").toInstant(), rs.getLong("revision"),
+        var task = new Task(target, owner, rs.getTimestamp("current_due").toInstant(), rs.getLong("revision"),
                 Reason.valueOf(rs.getString("reason")), owner == null && rs.getBoolean("editable"),
                 rs.getObject("actor_id", UUID.class).equals(owner));
         return new State(task, recorded);
@@ -100,7 +105,7 @@ public class Assignments {
         if (keys.isEmpty()) return List.of();
         return jdbc.sql(TASKS + """
                 where (a.merchant_id, a.store_id, a.workspace, a.object_id) in (:keys)
-                order by a.due_at, a.store_id, a.workspace, a.object_id
+                order by current_due, a.store_id, a.workspace, a.object_id
                 """).param("keys", keys).query((rs, row) -> state(rs).task()).list();
     }
 

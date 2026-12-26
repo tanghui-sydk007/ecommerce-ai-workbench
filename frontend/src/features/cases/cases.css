@@ -1,0 +1,53 @@
+.case-desk { overflow: auto; min-width: 0; padding: 22px clamp(16px, 2.5vw, 42px) 80px; font-size: 14px; line-height: 1.65; }
+.case-desk :is(header, .case-heading, .case-status, .case-counts, .case-actions) {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 10px; justify-content: space-between;
+}
+.case-desk header, .case-muted, .case-desk small { color: var(--secondary); font-size: 13px; }
+.case-desk h1 { margin: 14px 0; }
+.case-desk h2, .case-desk h3 { margin: 0; }
+.case-desk p { margin: 6px 0; }
+.case-desk .case-counts { background: #f3f7f7; border-radius: 10px; padding: 13px 20px; color: var(--secondary); }
+.case-counts b { font-size: 18px; color: #193f3a; padding-left: 5px; font-variant-numeric: tabular-nums; }
+.case-layout { margin-top: 22px; display: grid; grid-template-columns: minmax(210px, 24%) minmax(0, 1fr); gap: 3%; }
+.case-layout aside { display: grid; align-content: start; gap: 12px; }
+.case-layout aside a { display: grid; gap: 4px; padding: 13px; border-radius: 9px; border: 1px solid var(--line); }
+.case-layout aside a[aria-current=true] { background: var(--wash); border-color: #8ac8bb; }
+.case-layout aside strong { display: flex; align-items: center; gap: 8px; font-size: 16px; }
+.case-layout aside strong svg:last-child { margin-left: auto; }
+.case-layout aside span { color: var(--secondary); }
+.case-intro { align-self: start; padding: 22px; border: 1px dashed #b6c9c5; border-radius: 10px; }
+.case-detail { max-width: 940px; overflow-wrap: anywhere; }
+.case-desk .case-back { display: none; }
+.case-desk .case-status, .case-desk .case-actions { justify-content: flex-start; margin: 10px 0; gap: 8px; }
+.case-status span { background: #edf3fa; color: #234e80; border-radius: 5px; padding: 3px 9px; font-size: 13px; }
+.case-detail section { padding: 17px 0; border-bottom: 1px solid var(--line); }
+.case-detail .case-next { margin-top: 15px; padding: 14px 18px; border-radius: 8px; background: #fff7e8; border: 0; color: #784310; }
+.case-detail .case-mail { display: grid; grid-template-columns: 160px 1fr; gap: 12px; }
+.case-detail dl { display: grid; grid-template-columns: 95px 1fr; gap: 6px 8px; margin: 12px 0 0; }
+.case-detail dt { color: var(--secondary); }
+.case-detail dd { grid-column: 2; margin: 0; }
+.case-desk button:not(.primary), .case-detail select {
+  color: var(--brand); background: white; padding: 6px 10px; border: 1px solid #bedad6; border-radius: 7px; font-weight: 550;
+}
+.case-desk button:not(.primary):hover { background: var(--wash); }
+.case-desk button:disabled { opacity: .55; cursor: default; }
+.case-policy small { display: block; }
+.case-detail .case-reply { background: #f1faf8; margin-top: 16px; padding: 18px; border-radius: 10px; border: 0; }
+.case-reply label { display: block; margin: 8px 0; color: var(--secondary); }
+.case-reply textarea { width: 100%; resize: vertical; font: inherit; font-size: 15px; color: #143f3a; margin: 6px 0 0; padding: 10px; border: 1px solid #93bbb4; border-radius: 7px; }
+.case-reply [role=alert] { color: #9a4013; }
+.correction-panel { margin-top: 28px; padding-top: 20px; border-top: 1px solid var(--line); }
+.correction-grid { margin-top: 16px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
+.correction-card { margin-top: 12px; padding: 14px; border: 1px solid var(--line); border-radius: 9px; background: #fff; }
+.correction-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; margin: 10px 0 16px; }
+.correction-form label { display: grid; gap: 3px; font-size: 12px; color: var(--secondary); }
+.correction-form input, .correction-form select { padding: 5px 8px; border: 1px solid #bedad6; border-radius: 6px; font: inherit; }
+.correction-candidates { margin-top: 12px; padding: 12px 16px; border-radius: 8px; background: #fff7e8; color: #784310; }
+@media (max-width: 960px) {
+  .case-layout { grid-template-columns: minmax(0, 1fr); gap: 18px; }
+  .correction-grid { grid-template-columns: minmax(0, 1fr); }
+  .case-desk .case-back { display: inline-flex; color: var(--brand); margin-bottom: 10px; }
+  .case-layout.selected aside { display: none; }
+  .case-detail .case-mail { grid-template-columns: 1fr; gap: 0; }
+  .case-desk .case-counts { justify-content: flex-start; gap: 6px 16px; }
+}
