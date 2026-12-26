@@ -25,9 +25,11 @@
 
 [本项目的五条主线](../.agents/skills/workbench-poteto/SKILL.md)将调研或方案、新交互、开发、排错和评审归在一个入口，参考了 Poteto 的 [pstack 分流方式](https://github.com/cursor/plugins/blob/3f7f415a493a0d5d42c8a178469f0146e8e7f6a1/pstack/skills/poteto-mode/SKILL.md)。分类、分支和审查人数由本项目决定。调研止于建议或约定的文档。开发者在原 PR 交验，统筹按分级复核。
 
-**排错与回归**。按 [Bug fix](https://github.com/cursor/plugins/blob/3f7f415a493a0d5d42c8a178469f0146e8e7f6a1/pstack/skills/poteto-mode/playbooks/bug-fix.md) 在原入口复现。已将 pstack 0.15.51 的 [TDD 原文](../.agents/skills/workbench-poteto/references/tdd.md)和 [MIT 许可](../.agents/skills/workbench-poteto/references/LICENSE)保存在项目中。它是按需参考，不另装插件。更新时对照[固定来源](https://github.com/cursor/plugins/blob/3f7f415a493a0d5d42c8a178469f0146e8e7f6a1/pstack/skills/tdd/SKILL.md)，复核许可和本地链接。分工、数据、验收和外部操作权限以仓库约定及本次授权为准。
+**按需使用原文**。排错按 [Bug fix](https://github.com/cursor/plugins/blob/3f7f415a493a0d5d42c8a178469f0146e8e7f6a1/pstack/skills/poteto-mode/playbooks/bug-fix.md) 复现，适合先写回归时读 [TDD](../.agents/skills/workbench-poteto/references/tdd.md)。设计边界用 [Architect](../.agents/skills/workbench-architect/SKILL.md)，比较并合成方案用 [Arena](../.agents/skills/workbench-arena/SKILL.md)，多对话实测找反例用 [Interrogate](../.agents/skills/workbench-interrogate/SKILL.md)。后面三项通过项目入口显式选用。独立对话能隔离历史，同模型仍可能漏掉相同问题。
 
-例如，扩大核验清单后，原来已通过的 21 项必须保持不变。用同一组脱敏输入只把总数从 24 改为 25，验证新增项待核。再明确核实一项，验证通过数增至 22。按[可观察行为](https://github.com/cursor/plugins/blob/3f7f415a493a0d5d42c8a178469f0146e8e7f6a1/pstack/skills/principle-test-behavior-not-implementation/SKILL.md)判断结果，不依赖内部函数名。
+四份原文与 [MIT 许可](../.agents/skills/workbench-poteto/references/LICENSE)来自 [pstack 0.15.51](https://github.com/cursor/plugins/tree/3f7f415a493a0d5d42c8a178469f0146e8e7f6a1/pstack)，按需参考。更新时从同一上游版本核对原文与许可。Codex 只按项目入口使用对应方法。原文中的 Cursor 工具、模型名单和工作区路径不适用于本项目，不据此安装、调用、付费或扩大权限。
+
+**典型示例（合成清单）**。假定新增核验项默认待核，原来已通过的 21 项必须保持不变。用同一组脱敏输入只把总数从 24 改为 25，验证新增项待核。再明确核实一项，验证通过数增至 22。按[可观察行为](https://github.com/cursor/plugins/blob/3f7f415a493a0d5d42c8a178469f0146e8e7f6a1/pstack/skills/principle-test-behavior-not-implementation/SKILL.md)判断结果，不依赖内部函数名。
 
 **多阶段工作**按[可验证的小步](https://github.com/cursor/plugins/blob/3f7f415a493a0d5d42c8a178469f0146e8e7f6a1/pstack/skills/principle-sequence-verifiable-units/SKILL.md)推进。开始前约定本段允许改什么、哪些结果必须保持、拿什么证明。每段结束用已有的 Issue、PR 或本机交接留一行[决策记录](https://github.com/cursor/plugins/blob/3f7f415a493a0d5d42c8a178469f0146e8e7f6a1/pstack/skills/show-me-your-work/SKILL.md)，写明关键选择、原因、版本与证据、结果和下一步。核实本段达标后再继续。范围扩大、前提失效、同一问题反复失败或到约定时间仍无证据时，停在当前段交给统筹核对。超时仅提示查证。阶段记录不能代替正式交验。
 
@@ -102,5 +104,5 @@ flowchart LR
 
 - **立项**。新需求、缺陷或架构提案使用 [Issue 模板](../.github/ISSUE_TEMPLATE/)。已有任务的修订和验收沿用原交付入口。开工前确认责任人、范围、停止点、依赖、验收对照与回退办法。缺少授权或验收条件时先记录阻塞。
 - **看板**。用当前 Issue 和 PR 表示待办、在做、待审、待验、已集成、已交付。阻塞项注明谁能解除和所需证据。交接时核对状态，合并后补查目标分支 CI。对话可按需归档，保留可追溯的工程记录。
-- **里程碑按阶段收口**。Issue 仍开放时，先核实对应 PR 是否已进入 `develop` 或 `main`。根据验收状态更新 [README](../README.md#now) 和[项目总览](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/2)，避免同一事项重复立项。
+- **里程碑按阶段收口**。从 Issue、对应 PR 和目标分支核实交付并更新[项目总览](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/2)。只有稳定入口或能力边界变化时更新 [README](../README.md#now)，避免把某次排期或验收结果写成长期指令。
 - **发版与标签**。先按[发布检查](./CICD与容器交付标准.md#cd)核实提交、已有标签、镜像与授权。向远端推送 `vX.Y.Z` 会触发产物发布，手动正式发布限 `main` 且可能自动建标签。仅允许准备版本号或创建本地标签时不得推送。演练使用手动入口并确认 `publish=false`。部署另行授权。
