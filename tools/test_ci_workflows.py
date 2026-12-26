@@ -1,5 +1,6 @@
 """Offline security and governance tests for GitHub Actions CI/CD and DevSecOps files."""
 
+from contextlib import suppress
 from pathlib import Path
 import re
 import sys
@@ -15,6 +16,26 @@ WORKFLOWS_DIR = ROOT / ".github" / "workflows"
 DEPENDABOT = ROOT / ".github" / "dependabot.yml"
 CODEOWNERS = ROOT / ".github" / "CODEOWNERS"
 SECURITY_MD = ROOT / "SECURITY.md"
+TRIAL_PRICE_MISMATCH = ("#planA .price", "¥2.52", "¥3.48 /项")
+
+
+class TrialPage:
+    def __init__(self, width):
+        self.viewport_size = {"width": width, "height": 800}
+        self.context = SimpleNamespace(offline=True, set_offline=self._set_offline)
+
+    def set_viewport_size(self, viewport_size):
+        self.viewport_size = viewport_size
+
+    def _set_offline(self, offline):
+        self.context.offline = offline
+
+    def evaluate(self, expression):
+        assert expression == "navigator.onLine"
+        return not self.context.offline
+
+    def goto(self, url):
+        pass
 
 
 class CiCdWorkflowSecurityTest(unittest.TestCase):
@@ -118,9 +139,7 @@ class CiCdWorkflowSecurityTest(unittest.TestCase):
 
         def main():
             for width in widths:
-                page = SimpleNamespace(viewport_size={"width": width}, evaluate=lambda _: False,
-                                       goto=lambda _: None)
-                suite.check(page)
+                suite.check(TrialPage(width))
             if failed:
                 raise RuntimeError("aborted after checks")
             if explicit_exit:
@@ -128,13 +147,16 @@ class CiCdWorkflowSecurityTest(unittest.TestCase):
             return status
 
         def check(page):
+            # Reapplying the same settings does not change the check conditions.
+            page.set_viewport_size(page.viewport_size)
+            page.context.set_offline(True)
             if suite.PAGE is None:
                 if bad_page:
                     raise AssertionError("real regression")
             elif not noop:
                 if unrelated:
                     raise AssertionError("another failure")
-                raise AssertionError(("#planA .price", "¥2.52", "¥3.48 /项"))
+                raise AssertionError(TRIAL_PRICE_MISMATCH)
 
         suite.main, suite.check = main, check
         status, explicit_exit = None, False
@@ -173,6 +195,63 @@ class CiCdWorkflowSecurityTest(unittest.TestCase):
         bad_page = True
         with self.assertRaisesRegex(AssertionError, "real regression"):
             ci_trial.verify(suite)
+
+    def test_trial_requires_stable_width_and_offline_state_during_both_checks(self):
+        def main():
+            for width in (1280, 390):
+                suite.check(TrialPage(width))
+
+        def check(page):
+            wrong_price = suite.PAGE is not None
+            if wrong_price == on_control:
+                size = page.viewport_size
+                if change == "width":
+                    page.set_viewport_size(viewport_size={**size, "width": 1280})
+                    if restore:
+                        page.set_viewport_size(size)
+                elif change == "online":
+                    page.context.set_offline(offline=False)
+                    if restore:
+                        page.context.set_offline(True)
+                else:
+                    # The observed browser state can also drift without a setter call.
+                    page.context.offline = False
+            if wrong_price:
+                raise AssertionError(TRIAL_PRICE_MISMATCH)
+
+        suite = SimpleNamespace(PAGE=None, main=main, check=check)
+        for on_control in (False, True):
+            for change, restore in (("width", False), ("width", True), ("online", False),
+                                    ("online", True), ("drift", False)):
+                with self.subTest(control=on_control, change=change, restore=restore):
+                    with self.assertRaisesRegex(RuntimeError, "viewport" if change == "width" else "online"):
+                        ci_trial.verify(suite)
+                    self.assertIs(suite.check, check)
+                    self.assertIsNone(suite.PAGE)
+
+    def test_trial_caught_violations_cannot_pass(self):
+        def main():
+            for width in (1280, 390):
+                suite.check(TrialPage(width))
+            if catch_in_main:
+                with suppress(RuntimeError):
+                    suite.check(TrialPage(768))
+
+        def check(page):
+            if suite.PAGE is not None:
+                if not catch_in_main:
+                    with suppress(RuntimeError):
+                        page.context.set_offline(False)
+                        page.context.set_offline(True)
+                elif page.viewport_size["width"] == 768:
+                    page.set_viewport_size({"width": 1280, "height": 800})
+                raise AssertionError(TRIAL_PRICE_MISMATCH)
+
+        suite = SimpleNamespace(PAGE=None, main=main, check=check)
+        for catch_in_main in (False, True):
+            reason = "did not complete" if catch_in_main else "online"
+            with self.subTest(catch_in_main=catch_in_main), self.assertRaisesRegex(RuntimeError, reason):
+                ci_trial.verify(suite)
 
     def test_release_workflow_is_tag_gated_dry_run_safe_and_generates_checksums(self):
         rel_text = (WORKFLOWS_DIR / "release.yml").read_text(encoding="utf-8")

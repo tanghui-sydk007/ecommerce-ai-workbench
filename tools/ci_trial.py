@@ -1,4 +1,5 @@
 """Require real offline trial checks on both viewports and a known wrong price."""
+from contextlib import contextmanager
 from pathlib import Path
 import sys
 import tempfile
@@ -17,22 +18,58 @@ def require_inputs(root):
             raise ValueError(f"Missing or empty trial input {name}")
 
 
+@contextmanager
+def _fixed_state(page, width):
+    """Check both boundaries and reject temporary changes through Playwright."""
+    resize = page.set_viewport_size
+    set_offline = page.context.set_offline
+    violation = None
+
+    def require(actual_width=width, online=False):
+        nonlocal violation
+        if actual_width != width:
+            violation = f"Trial viewport changed from {width} to {actual_width}"
+        elif online:
+            violation = "Trial page is online"
+        if violation:  # check() may have caught the setter error.
+            raise RuntimeError(violation)
+
+    def guard_resize(viewport_size):
+        require(actual_width=viewport_size["width"])
+        resize(viewport_size)
+
+    def guard_offline(offline):
+        require(online=not offline)
+        set_offline(offline)
+
+    with (
+        patch.object(page, "set_viewport_size", guard_resize),
+        patch.object(page.context, "set_offline", guard_offline),
+    ):
+        require(page.viewport_size["width"], page.evaluate("navigator.onLine"))
+        yield
+        require(page.viewport_size["width"], page.evaluate("navigator.onLine"))
+
+
 def verify(suite):
     """Observe the actual check(page) calls. Console messages are not evidence."""
     checked = set()
+    incomplete = 0
     original = suite.check
     with tempfile.TemporaryDirectory() as folder:
         control = Path(folder, "wrong-price.html")
         control.write_text(WRONG_PRICE, encoding="utf-8")
 
         def observed(page):
+            nonlocal incomplete
+            # main() may catch a failed check and still return success.
+            incomplete += 1
             width = page.viewport_size["width"]
-            if page.evaluate("navigator.onLine"):
-                raise RuntimeError("Trial page is online")
-            result = original(page)
+            with _fixed_state(page, width):
+                result = original(page)
             # A no-op or an unrelated assertion must not pass the negative control.
             page.goto("about:blank")
-            with patch.object(suite, "PAGE", control):
+            with patch.object(suite, "PAGE", control), _fixed_state(page, width):
                 try:
                     original(page)
                 except AssertionError as error:
@@ -41,6 +78,7 @@ def verify(suite):
                 else:
                     raise RuntimeError("Trial check accepted an incorrect price")
             checked.add(width)
+            incomplete -= 1
             return result
 
         with patch.object(suite, "check", observed):
@@ -52,6 +90,8 @@ def verify(suite):
             # the independent viewport check on a successful early exit.
             if status is not None and not (isinstance(status, int) and status == 0):
                 raise RuntimeError(f"Trial script failed with status {status!r}")
+    if incomplete:
+        raise RuntimeError("Trial script did not complete all checks")
     if not {1280, 390}.issubset(checked):
         raise RuntimeError(f"Missing trial checks, observed widths {sorted(checked)}")
 
