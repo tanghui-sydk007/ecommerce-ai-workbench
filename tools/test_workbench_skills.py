@@ -9,36 +9,49 @@ ROOT = Path(__file__).resolve().parents[1]
 SKILLS = ROOT / ".agents" / "skills"
 
 
-def field(header: str, key: str) -> str:
-    """Project subset: top-level, single-line text with JSON or YAML single quotes."""
-    rows = re.findall(rf"^{re.escape(key)}[ \t]*:(.*)$", header, re.MULTILINE)
-    if len(rows) != 1:
-        raise ValueError(f"Expected one {key}, found {len(rows)}")
-    if not rows[0].startswith((" ", "\t")):
-        raise ValueError(f"Expected whitespace after {key}:")
-
-    raw = rows[0].strip()
+def text_value(raw: str) -> str:
+    """Read one project text scalar, including an optional trailing comment."""
+    raw = raw.strip()
     if raw.startswith('"'):
-        try:
-            value, end = json.JSONDecoder().raw_decode(raw)
-        except json.JSONDecodeError as exc:
-            raise ValueError(f"Invalid double quotes in {key}") from exc
+        value, end = json.JSONDecoder().raw_decode(raw)
     elif raw.startswith("'"):
         quoted = re.match(r"'((?:[^']|'')*)'", raw)
         if not quoted:
-            raise ValueError(f"Unterminated single quote in {key}")
+            raise ValueError("Unterminated single quote")
         value, end = quoted[1].replace("''", "'"), quoted.end()
     else:
         # A hash inside a word (e.g. C#) is part of the text.
-        value = re.split(r"[ \t]#", rows[0], maxsplit=1)[0].strip()
-        if (value in {"~", "null", "Null", "NULL"} or value.startswith(("|", ">", "[", "{"))
-                or re.search(r":(?:\s|$)", value)):
-            raise ValueError(f"Expected inline text for {key}")
+        value = re.split(r"[ \t]#", raw, maxsplit=1)[0].rstrip()
+        if (value in {"~", "null", "Null", "NULL"} or value.startswith(("#", "|", ">", "[", "{"))
+                or re.match(r"[-?](?:[ \t]|$)", value) or value.endswith(":")):
+            raise ValueError("Expected inline text")
         end = len(raw)
 
     if not value.strip() or not re.fullmatch(r"(?:[ \t]+#.*)?", raw[end:]):
-        raise ValueError(f"Invalid or empty {key}")
+        raise ValueError("Invalid or empty text")
     return value
+
+
+def skill_fields(header: str) -> dict[str, str]:
+    """Project subset: flat, single-line fields with simple keys. No nested YAML."""
+    fields = {}
+    for line in header.splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        key, _, raw = line.partition(":")
+        if line[0].isspace() or not raw.startswith((" ", "\t")):
+            raise ValueError("Expected a top-level 'key: value' line")
+        key = text_value(key)
+        if not re.fullmatch(r"[a-zA-Z_][\w-]*", key) or key in fields:
+            raise ValueError(f"Invalid or repeated key {key!r}")
+        try:
+            fields[key] = text_value(raw)
+        except ValueError as exc:
+            raise ValueError(f"{key}: {exc}") from exc
+    for key in ("name", "description"):
+        if key not in fields:
+            raise ValueError(f"Missing {key}")
+    return fields
 
 
 class WorkbenchSkillsTest(unittest.TestCase):
@@ -51,33 +64,39 @@ class WorkbenchSkillsTest(unittest.TestCase):
                 text = entry.read_text(encoding="utf-8")
                 header = re.match(r"\A---\n(.*?)\n---\n", text, re.DOTALL)
                 self.assertIsNotNone(header, f"Missing front matter in {entry}")
-                for key in ("name", "description"):
-                    try:
-                        value = field(header[1], key)
-                    except ValueError as exc:
-                        self.fail(f"{entry}: {exc}")
-                    if key == "name":
-                        self.assertEqual(value, folder.name)
+                try:
+                    fields = skill_fields(header[1])
+                except ValueError as exc:
+                    self.fail(f"{entry}: {exc}")
+                self.assertEqual(fields["name"], folder.name)
 
-    def test_invalid_descriptions(self):
+    def test_invalid_fields(self):
         for line in (
             "", "description:无空格", 'description: "" # 示例 "流程"', "description: # 注释",
             "description: ' ' # 备注", "description: null", 'description: "未闭合',
             "description: 甲\ndescription: 乙", "description: |", "description: '甲'乙",
+            'description: 甲\n"description": 乙', "description: 甲\n'name': demo",
+            "description: 甲\ndescription：乙", "description: - 只读核对交接",
         ):
             with self.subTest(line=line), self.assertRaises(ValueError):
-                field(line, "description")
+                skill_fields(f"name: demo\n{line}")
+        with self.assertRaises(ValueError):
+            skill_fields("description: 甲")
 
     def test_text_descriptions(self):
-        for text, expected in (
-            ("C# 排错 # 注释", "C# 排错"),
-            ('"排错 # 核实结果" # "注释"', "排错 # 核实结果"),
-            ("'it''s #1'", "it's #1"),
-            ('"null"', "null"),
-            ("NuLl", "NuLl"),
+        for line, expected in (
+            ("description: C# 排错 # 注释", "C# 排错"),
+            ('description: "排错 # 核实结果" # "注释"', "排错 # 核实结果"),
+            ("description: 'it''s #1'", "it's #1"),
+            ('description: "null"', "null"),
+            ("description: NuLl", "NuLl"),
+            ('"description": 甲:　乙', "甲:　乙"),
+            ("'description': 甲: 乙", "甲: 乙"),
+            ('description: "- 只读核对交接"', "- 只读核对交接"),
         ):
-            with self.subTest(text=text):
-                self.assertEqual(field(f"description: {text}", "description"), expected)
+            with self.subTest(line=line):
+                fields = skill_fields(f'"name": demo\n{line}')
+                self.assertEqual(fields, {"name": "demo", "description": expected})
 
     def test_local_skill_links(self):
         # Check relative file targets in inline Markdown links without fetching URLs.
