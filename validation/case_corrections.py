@@ -25,14 +25,9 @@ def start_app(jar, runtime, port):
     return dev.child([toolchain.java(runtime), "-jar", str(jar)], runtime, ROOT)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--chromium", required=True)
-    args = parser.parse_args()
-    env = toolchain.environment()
-    jar = ROOT / dev.JAR
+def run(jar: Path, chromium: str | None, env: dict) -> None:
+    """Execute full PRD 5.4 isolated runtime + Chrome/Playwright E2E acceptance."""
     dev.check_jar(jar)
-    toolchain.check(env, docker=True, runtime_only=True)
     settings = demo.settings()
     op_token = settings["WORKBENCH_DEMO_EASTOP"]
     cs_token = settings["WORKBENCH_DEMO_EASTCS"]
@@ -205,7 +200,10 @@ def main():
             assert float(op_board["feedbackRate"]["ratePercent"]) == 1.0
 
             with sync_playwright() as p:
-                browser = p.chromium.launch(executable_path=args.chromium, headless=True)
+                launch_kwargs = {"headless": True}
+                if chromium:
+                    launch_kwargs["executable_path"] = chromium
+                browser = p.chromium.launch(**launch_kwargs)
                 try:
                     # Verify individual case route loads BOTH CaseDetail AND CorrectionPanel without abort race.
                     page = login(browser, port, cs_token, f"cases/{CASE_1}?panel=contacts&from=cases")
@@ -239,6 +237,16 @@ def main():
                 finally:
                     browser.close()
     print("PRD 5.4 isolated runtime + Chrome/Playwright E2E acceptance PASSED (duplicate=0, wrong_close=0, missed_reopen=0, reopen_count=1).", flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--chromium", default=None)
+    args = parser.parse_args()
+    env = toolchain.environment()
+    jar = ROOT / dev.JAR
+    toolchain.check(env, docker=True, runtime_only=True)
+    run(jar, args.chromium, env)
 
 
 if __name__ == "__main__":
