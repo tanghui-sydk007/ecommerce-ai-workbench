@@ -1,7 +1,9 @@
 """Offline security and governance tests for GitHub Actions CI/CD and DevSecOps files."""
 
+import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -98,8 +100,17 @@ class CiCdWorkflowSecurityTest(unittest.TestCase):
         ):
             self.assertIn(required, ci_text)
 
-    @unittest.skipUnless(shutil.which("bash"), "The browser step runs on Linux")
     def test_trial_requires_both_inputs_and_both_viewports(self):
+        # On Windows the system bash launcher can point to an unconfigured WSL.
+        # Use Git's Bash and send UTF-8 over stdin on both runner platforms.
+        bash = shutil.which("bash")
+        git = shutil.which("git")
+        if os.name == "nt" and git:
+            git_bash = Path(git).resolve().parents[1] / "bin" / "bash.exe"
+            if git_bash.is_file():
+                bash = str(git_bash)
+        if not bash:
+            self.skipTest("The browser step requires Bash")
         workflow = (WORKFLOWS_DIR / "ci.yml").read_text(encoding="utf-8")
         step = workflow.split("name: Verify trial cost in an offline browser", 1)[1]
         command = textwrap.dedent(step.split("run: |", 1)[1].split("\n\n", 1)[0])
@@ -133,10 +144,11 @@ class CiCdWorkflowSecurityTest(unittest.TestCase):
                             path.unlink(missing_ok=True)
                         else:
                             path.write_text(value, encoding="utf-8")
-                    result = subprocess.run(["bash", "-eo", "pipefail", "-c",
-                                             stubs + 'OUTPUT=$1; STATUS=$2\n' + command, "ci", output, str(status)],
+                    inputs = f"OUTPUT={shlex.quote(output)}\nSTATUS={status}\n"
+                    result = subprocess.run([bash, "-eo", "pipefail", "-s"],
+                                            input=(stubs + inputs + command).encode("utf-8"),
                                             cwd=temp, capture_output=True)
-                    self.assertEqual(result.returncode == 0, expected)
+                    self.assertEqual(result.returncode == 0, expected, result.stdout + result.stderr)
 
     def test_release_workflow_is_tag_gated_dry_run_safe_and_generates_checksums(self):
         rel_text = (WORKFLOWS_DIR / "release.yml").read_text(encoding="utf-8")
