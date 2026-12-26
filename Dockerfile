@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
 
 # Stage 1: Reproducible frontend build matching frontend/package.json engines.node
-FROM node:24.15.0-alpine AS frontend-build
+FROM node:26.15.1-alpine AS frontend-build
 WORKDIR /src/frontend
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci --no-audit --no-fund
