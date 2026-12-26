@@ -6,6 +6,10 @@
 
 ## 现在做到哪一步
 
+[R1B 本地软件验收](./docs/R1B阶段验收.md)已合入主线，62 项合成用例通过。真实 AI 质量、线上渠道结果和商家收益尚未验证。下一步先按[自研价值验证](./AI运营工作台-PRD.md#value)做对照。R1C、R2 按需立项。接手时查[项目总览](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/2)和[分工](#coordination)，发布状态以 [GitHub Releases](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/releases) 为准。
+
+## 体验工作台
+
 **在[本机协作演示](#demo)中，从 US-103 走完[资料导入、审定、英日出稿、试问和本地交付](./docs/商品与内容.md)。** 美国站换批后，检查哪一句需要改，再给客服一份旧批实物证明，核对为什么答复不同。[共用骨架](./docs/共用骨架验收.md)的交接、草稿和固定响应仍可单独试用。
 
 [启动工程](#run)后试用「我的待办」「商品与内容」「问题处理」「管理设置」。从「我负责」打开 US-103，对照两版说明书。按 Ctrl K 搜索 CS-204，查看缺少的批次证明，再返回筛选列表。手机先选事项，再从详情返回。查看[布局比选和操作截图](./docs/工作台入口.md)。
@@ -39,7 +43,7 @@ python3 -m http.server 3000 --bind 127.0.0.1 --directory prototype
 | 里程碑 06 · 团队级 CI/CD 与容器交付 | **已完成收口**（3/3 议题全部合入 `main`）：**[#62 生产级多阶段 Dockerfile 与加固编排](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/62)**（`Dockerfile`、`.dockerignore`、`compose.prod.yaml`、`--profile migrate` 隔离与 `ops/delivery/test_delivery.py`）、**[#63 智能 CI 门禁、受控 Release CD 与治理配置](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/63)**（`ci.yml`、`release.yml`、`dependabot.yml`、`CODEOWNERS`、`SECURITY.md` 与 `tools/test_ci_workflows.py`）及 **[#64 交付标准手册](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/64)**（详见[团队级 CI/CD 与容器交付标准](./docs/CICD与容器交付标准.md)）。 |
 | 里程碑 07 · 企业级 DevSecOps 与 GitFlow | **已完成收口并发布 `v0.1.0`**（#75、#76、#77 全数关闭，GitHub Release 与 `ghcr.io/tanghui-sydk007/ecommerce-ai-workbench:v0.1.0` 已发布）：**[#75 DevSecOps 安全流水线](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/75)**（Gitleaks、Trivy Maven/npm CVE + Dockerfile IaC + CycloneDX SBOM、CodeQL Java/JS-TS）、**[#76 覆盖率与 PR 标题门禁](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/76)**（JaCoCo 25%/60% 与 Vitest 75% 双门禁及 `pr-lint.yml`）及 **[#77 GitFlow 发布演练](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/77)**（[CHANGELOG.md](./CHANGELOG.md)、GitHub Rulesets `Protect main and develop` 与 `staging`/`production` Environments）。 |
 | 验收进度 | **[R1B 本地软件验收](./docs/R1B阶段验收.md) 62 项（R1A 46 + R1B 16）全部通过**，200 问题 + 1,000 内容冷交接与 Chrome/Playwright 完整回读 P95 实测达标（1,615.4 ms ≤ 2,000 ms）；公共底座三大 `/api/v1/**` 链路已纳入成品 JAR HTTP 冒烟；`v0.1.0` 正式镜像与 `release.yml` 已在 GitHub Actions 真实构建并发布至 GHCR。**尚未验证项**：真实付费模型 30 题留出集质量与计费、生产 OIDC 身份源、真实 Docker Odoo 容器同步、真实云主机在线部署、真实线上渠道写入回执与真实商家返工效果。 |
-| 下一步 | 里程碑 `03 · R1B` 已合入 `main`（待按需授权打 `v0.2.0` 标签并推送 GHCR 镜像）；后续可推进选配阶段 R1C（[#18](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/18)）或 R2（[#19](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/19)），或在备好服务器/托管库后接入在线演示部署。 |
+| 下一步 | 先核实一次商品变更和一次相似投诉的交接耗时与遗漏，按授权评估真实模型，再按收益决定是否进入 R1C（[#18](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/18)）或 R2（[#19](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/19)）。版本发布、镜像推送和部署分别核对授权。 |
 | 后续核验 | 里程碑发布前复验 `Workbench CI`、`Workbench Security DevSecOps` 与 `PR Title Lint`；正式 `vX.Y.Z` 版本标签、GHCR 推送与云端上线须经人工授权后执行。 |
 
 <a id="coordination"></a>
