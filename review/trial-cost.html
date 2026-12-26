@@ -156,7 +156,7 @@ details p { margin-top:8px; color:var(--dim); font-size:14px }
   <details>
     <summary>核算口径与使用限制</summary>
     <p>三种方案使用相同的核验清单、权限、计时起点与结果标准。先逐项复核，漏改、误伤和未核不能靠较低单价抵消。相似投诉要逐项记录承诺是否准确、结案是否有依据。</p>
-    <p>总成本 = 人工折价 + 增量订阅 + 调用费 + 额外返工 + 维护摊销。人工按操作分钟 × 时薪 ÷ 60 折算到分。单项成本按总成本 ÷ 核实通过数计算，同样四舍五入到分。无通过项时只列失败成本。待核仍可能改变结论。</p>
+    <p>总成本 = 人工折价 + 增量订阅 + 调用费 + 额外返工 + 维护摊销。人工按操作分钟 × 时薪 ÷ 60 折算到分。单项成本按总成本 ÷ 核实通过数计算，同样四舍五入到分。零通过时不算单价。尚有待核项只列已投入金额，全部核完仍无通过才列失败成本。</p>
     <p>只输入汇总数字。项目数和分钟为整数，人民币金额最多两位小数，单个输入不超过 999999。两场景分开记录，刷新或关闭后不保留填写内容。合成示例仅用来说明算法。</p>
   </details>
   <noscript>请在支持 JavaScript 的浏览器中打开本页。</noscript>
@@ -234,7 +234,8 @@ function calculate(group, row) {
   const extra = subscription + calls + redo + upkeep;
   const cost = labor + extra;
   const each = passed ? Math.floor((2 * cost + passed) / (2 * passed)) : null;
-  return { values, pending, labor, extra, cost, each };
+  const costLabel = pending ? "已投入" : "失败成本";
+  return { values, pending, labor, extra, cost, each, costLabel };
 }
 
 function addInputs() {
@@ -276,7 +277,7 @@ function card(result) {
   const stats = [metric("通过", passed, "pass"), metric("待核", pending, pending ? "alert" : ""),
                  metric(one, first, first ? "alert" : ""), metric(two, second, second ? "alert" : "")];
   const bars = numbers.map(n => '<i style="width:' + (n * 100 / total) + '%"></i>');
-  const price = each === null ? "失败成本 " + yuan(cost) : yuan(each) + " /项";
+  const price = each === null ? result.costLabel + " " + yuan(cost) : yuan(each) + " /项";
   return '<div class="metrics">' + stats.join("") + '</div>' +
     '<div class="bar" aria-hidden="true">' + bars.join("") + '</div>' +
     '<div class="meta"><span>人工 ' + minutes + ' 分 · 等待 ' + wait + ' 分</span>' +
@@ -312,11 +313,11 @@ function render() {
       : "填写完整后显示计算明细。没有发生的费用或次数填 0。";
     return;
   }
-  const { values: { passed }, labor, extra, cost, each } = current;
+  const { values: { passed }, pending, labor, extra, cost, each, costLabel } = current;
   const breakdown = "人工 " + yuan(labor) + " ＋ 费用 " + yuan(extra) + " ＝ " + yuan(cost);
   const per = passed ? "总成本 " + yuan(cost) + " ÷ " + passed + " 项 ＝ " + yuan(each) + " /项"
-                     : "通过 0 项 · 失败成本 " + yuan(cost) + "，不算单价";
-  detail.innerHTML = "<strong>" + per + "</strong>" + breakdown;
+                     : "通过 0 项 · " + costLabel + " " + yuan(cost) + "，不算单价";
+  detail.innerHTML = "<strong>" + per + "</strong>待核 " + pending + " 项 · " + breakdown;
 }
 
 function select() {

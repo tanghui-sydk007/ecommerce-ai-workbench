@@ -30,6 +30,27 @@ def check(page):
         page.locator("#planA").click()
         fits()
 
+    # Four complaints, each with an independent promise and closure check.
+    # No verified successes yet does not mean the unanswered cases failed.
+    fill(total=8, hourly=72)
+    for code, passed, first, second, minutes, wait, calls, pending, price in (
+        ("A", 0, 1, 1, 10, 50, 0, 6, "已投入 ¥12.00"),
+        ("B", 5, 1, 0, 15, 40, 7, 2, "¥5.00 /项"),
+        ("C", 8, 0, 0, 20, 30, 0, 0, "¥3.00 /项"),
+    ):
+        page.locator("#plan" + code).click()
+        fill(passed=passed, first=first, second=second, minutes=minutes, wait=wait,
+             subscription=0, calls=calls, redo=0, upkeep=0)
+        read("#plan" + code, f"待核 {pending}")
+        read("#plan" + code + " .price", price)
+        if not passed:
+            read("#detail", "待核 6")
+            assert "失败" not in page.locator("#planA").inner_text()
+            assert "/项" not in page.locator("#detail").inner_text()
+            fill(passed=1)
+            read("#planA", "待核 5")
+            read("#planA .price", "¥12.00 /项")
+
     page.locator("#product").click()
     # A new position has no evidence. Expanding the scope cannot create a pass.
     fill(total=25)
@@ -51,6 +72,9 @@ def check(page):
     fill(wait=600)
     read("#planA .price", "¥50.00")
     fill(passed=0, first=2)
+    read("#planA", "已投入 ¥100.00")
+    read("#planA", "待核 1")
+    fill(first=3)
     read("#planA", "失败成本")
     read("#planA", "¥100.00")
     assert "/项" not in page.locator("#planA").inner_text()
@@ -72,7 +96,8 @@ def check(page):
     fill(hourly=0)
     read("#planA .price", "¥0.00")
     page.locator("#service").click()
-    read("#planA .price", "¥8.00")
+    read("#planA .price", "¥12.00")
+    read("#planC .price", "¥3.00")
     page.locator("#product").click()
     read("#planA .price", "¥0.00")
     page.once("dialog", lambda d: d.dismiss())
