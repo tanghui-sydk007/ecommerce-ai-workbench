@@ -1,0 +1,368 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<title>试用成本对照 · AI 运营工作台</title>
+<style>
+:root { color-scheme: light; --ink:#172b38; --dim:#526774; --line:#d9e2e5; --teal:#006b62; --mint:#e2f5ef; }
+* { box-sizing:border-box }
+body { margin:0; color:var(--ink); background:#f3f6f7; font:15px/1.55 system-ui,"PingFang SC","Microsoft YaHei",sans-serif; font-variant-numeric:tabular-nums }
+h1,h2,p { margin:0 }
+button,input { font:inherit; color:inherit }
+button { cursor:pointer; border:1px solid var(--line); background:white; border-radius:9px; padding:8px 14px; font-weight:600; min-height:42px }
+button:hover { background:#f2fbf9; border-color:#87b8b2 }
+:focus-visible { outline:3px solid #188477; outline-offset:2px }
+header { background:#142f3d; color:white }
+main,.mast { max-width:1160px; padding:0 26px; margin:auto }
+.mast,.row,.brand,.actions,.method,.meta { display:flex; align-items:center; gap:10px }
+.mast,.row,.method,.meta { justify-content:space-between }
+.mast { height:60px; font-weight:650 }
+.mast small { color:#c7e7e0; display:flex; align-items:center; gap:7px; font-weight:400 }
+.mast small::before { content:""; width:7px; height:7px; display:inline-block; background:#75dfbc; border-radius:50% }
+.intro { margin:26px 0 20px; flex-wrap:wrap }
+h1 { font-size:30px; letter-spacing:.01em; line-height:1.35; margin-bottom:6px }
+h2 { font-size:18px }
+small,.note,.meta { color:var(--dim); font-size:13px }
+.intro p { color:var(--dim) }
+.panel { background:white; border:1px solid var(--line); border-radius:16px; box-shadow:0 2px 4px #162f3d04; padding:22px }
+.scope { padding:17px 22px; gap:16px; flex-wrap:wrap }
+.switch { border-radius:12px; padding:4px; background:#edf2f4; display:flex; gap:4px }
+.switch button { background:none; border:0; color:var(--dim); min-width:116px }
+.switch [aria-pressed=true] { background:#006b62; color:white }
+.inputs { display:grid; gap:12px; grid-template-columns:repeat(2,minmax(0,1fr)); align-items:start }
+.scope .inputs { grid-template-columns:repeat(2,minmax(105px,167px)) }
+#scopeHint { margin-top:8px }
+label { display:block; font-size:14px; font-weight:550; min-width:0 }
+input { width:100%; background:#fbfcfd; border:1px solid #c9d5da; border-radius:8px; margin-top:5px; padding:9px 11px; font-size:16px; font-weight:500; line-height:1.35 }
+input[aria-invalid=true] { border-color:#b24227; background:#fff8f7 }
+.error { display:block; color:#a2331d; font-size:12px; margin-top:3px }
+.error:empty { display:none }
+.workspace { display:grid; grid-template-columns:1fr 1.06fr; align-items:start; gap:20px; margin-top:20px }
+.workspace>* { min-width:0 }
+.badge { display:inline-block; font-size:12px; color:#805006; background:#fff1d8; padding:3px 9px; border-radius:6px; font-weight:600 }
+#comparison { display:grid; gap:12px; margin:16px 0 }
+.plan { display:block; text-align:left; padding:16px; border-radius:12px; min-width:0; width:100%; font-weight:400 }
+.plan[aria-pressed=true] { background:#f1fbf8; border-color:var(--teal); box-shadow:inset 0 0 0 1px var(--teal) }
+.method b { font-size:16px; display:flex; align-items:center; gap:9px }
+.code { display:inline-grid; place-items:center; width:27px; height:27px; flex-shrink:0; border-radius:8px; background:#e8eef1; color:#49606d; font-weight:700 }
+[aria-pressed=true] .code,#code { background:var(--teal); color:white }
+.method small { font-weight:600; color:var(--dim) }
+[aria-pressed=true] .method small { color:var(--teal) }
+.metrics { display:flex; flex-wrap:wrap; gap:2px 12px; font-size:13px; color:#425c6a; margin:10px 0 7px }
+.metrics .pass { color:var(--teal); font-weight:650 }
+.alert { color:#984810 }
+.price { color:var(--ink); font-size:21px; font-weight:700; letter-spacing:-.015em; overflow-wrap:anywhere }
+.bar { display:flex; gap:0; height:5px; overflow:hidden; border-radius:9px; background:#edf1f4; margin-bottom:10px }
+.bar i { background:#158575 }
+.bar i:nth-child(2) { background:#e7b045 }
+.bar i:nth-child(3) { background:#c85638 }
+.bar i:nth-child(4) { background:#925661 }
+.meta { flex-wrap:wrap; gap:3px 6px }
+.meta .price { margin-left:auto }
+#editTitle { display:flex; align-items:center; gap:10px }
+#back { display:none }
+fieldset { border:none; border-top:1px solid #e6edef; margin:17px 0 0; padding:12px 0 0; min-width:0 }
+legend { font-size:13px; padding:0 10px 0 0; color:var(--teal); font-weight:700 }
+.three { grid-template-columns:repeat(3,minmax(0,1fr)) }
+#detail { margin-top:18px; background:#edf6f5; border-radius:10px; padding:13px 15px; font-size:14px; overflow-wrap:anywhere }
+#detail strong { display:block; font-size:16px; color:#095950; margin-bottom:4px }
+#detail.invalid { color:#952e14; background:#fff3ef }
+.note { margin-top:9px }
+details { margin:18px 0 28px }
+summary { cursor:pointer; color:var(--teal); font-weight:600; padding:4px 0 }
+details p { margin-top:8px; color:var(--dim); font-size:14px }
+#editor { scroll-margin-top:12px }
+@media (max-width:920px) {
+  main,.mast { padding:0 16px }
+  .panel { padding:16px }
+  .workspace { gap:14px; grid-template-columns:1fr }
+  #back { display:block; font-size:13px }
+  .scope .inputs { flex:1 }
+  .plan { padding:13px }
+  #comparison { gap:9px }
+}
+@media (max-width:700px) {
+  .mast { height:52px }
+  .intro { margin:18px 0 14px }
+  h1 { font-size:25px }
+  .intro p { font-size:14px }
+  .scope>div,.switch button { width:100% }
+  .switch button { min-width:0; padding:6px 3px }
+  .scope .inputs { grid-template-columns:repeat(2,minmax(0,1fr)) }
+  .actions { gap:7px }
+  .actions button { font-size:14px }
+  .scope,.inputs { gap:10px }
+  .workspace { margin-top:14px }
+  .method b { font-size:15px }
+  .metrics { gap:2px 9px }
+  .price { font-size:19px }
+  h2 { font-size:16px }
+  .three label { font-size:13px }
+  .panel { padding:14px }
+}
+@media print {
+  body { background:white }
+  header,.actions,#editor,#back,details,.method small { display:none }
+  .workspace { display:block }
+  .switch [aria-pressed=false] { display:none }
+  .switch [aria-pressed=true] { color:var(--ink) }
+  .plan,.panel { break-inside:avoid; box-shadow:none }
+}
+</style>
+</head>
+<body>
+<header><div class="mast">
+  <div class="brand"><svg width="29" height="29" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#76e1c2"/><path d="M8 22v-7m7 7V9m7 13V5" stroke="#143940" stroke-width="3.6" stroke-linecap="round"/></svg>AI 运营工作台</div>
+  <small>仅本页计算</small>
+</div></header>
+<main>
+  <div class="row intro">
+    <div><h1>试用成本对照</h1><p>同一批任务，先看核实结果，再比较每项实际花费。</p></div>
+    <div class="actions"><button id="sample">载入示例</button><button id="clear">清空本场景</button></div>
+  </div>
+  <section class="panel row scope" aria-label="三种方案的共同条件">
+    <div>
+      <div class="switch" role="group" aria-label="试用场景">
+        <button id="product">商品变更</button><button id="service">相似投诉</button>
+      </div>
+      <p class="note" id="scopeHint"></p>
+    </div>
+    <div class="inputs" id="common"></div>
+  </section>
+  <div class="workspace">
+    <section class="panel" aria-labelledby="overview">
+      <div class="row"><h2 id="overview" tabindex="-1">方案对照</h2><span class="badge" id="source"></span></div>
+      <p class="note">选中方案填写数据。待核和错误项都不计入通过数。</p>
+      <div id="comparison" role="group" aria-label="选择要编辑的方案"></div>
+      <p class="note" id="guidance"></p>
+    </section>
+    <section id="editor" class="panel" aria-labelledby="editTitle">
+      <div class="row"><h2 id="editTitle" tabindex="-1"><span id="code" class="code"></span><span id="name"></span></h2><button id="back">回到对照 ↑</button></div>
+      <fieldset><legend>核实结果 · 项</legend>
+        <div class="inputs three" id="quality"></div><p class="note" id="rule"></p>
+      </fieldset>
+      <fieldset><legend>投入时间 · 分钟</legend>
+        <div class="inputs" id="time"></div><p class="note">外部等待单列。重做所花的人工时间计入操作分钟。</p>
+      </fieldset>
+      <fieldset><legend>本批额外费用 · 元</legend>
+        <div class="inputs" id="fees"></div>
+        <p class="note">没有费用请填 0。额外返工只填未计入人工和调用的支出。</p>
+      </fieldset>
+      <div role="status" aria-live="polite" aria-atomic="true" id="detail"></div>
+    </section>
+  </div>
+  <details>
+    <summary>核算口径与使用限制</summary>
+    <p>三种方案使用相同的核验清单、权限、计时起点与结果标准。先逐项复核，漏改、误伤和未核不能靠较低单价抵消。相似投诉要逐项记录承诺是否准确、结案是否有依据。</p>
+    <p>总成本 = 人工折价 + 增量订阅 + 调用费 + 额外返工 + 维护摊销。人工按操作分钟 × 时薪 ÷ 60 折算到分。单项成本按总成本 ÷ 核实通过数计算，同样四舍五入到分。无通过项时只列失败成本。待核仍可能改变结论。</p>
+    <p>只输入汇总数字。项目数和分钟为整数，人民币金额最多两位小数，单个输入不超过 999999。两场景分开记录，刷新或关闭后不保留填写内容。合成示例仅用来说明算法。</p>
+  </details>
+  <noscript>请在支持 JavaScript 的浏览器中打开本页。</noscript>
+</main>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const methods = ["现成软件", "Skill 加共享表", "工作台"];
+const letters = ["A", "B", "C"];
+const scenes = {
+  product: {
+    example: "美店换批 8 处，保护旧批与日店各 8 处。",
+    rule: "每个位置只记一次。没有页面证据时填待核。",
+    issues: ["漏改", "误伤"],
+    total: 24,
+    rows: [[1, 1, 1, 32, 20, 12, 2, 6, 1], [2, 0, 0, 46, 12, 0, 3, 0, 4], [1, 1, 0, 28, 18, 0, 5, 3, 9]]
+  },
+  service: {
+    example: "5 笔相似投诉，分别核查承诺和结案，共 10 项。",
+    rule: "同一笔投诉的承诺和结案分开核查。每个核验点只记一次。",
+    issues: ["误承诺", "错关闭"],
+    total: 10,
+    rows: [[0, 1, 1, 44, 90, 10, 2, 6, 2], [1, 0, 0, 38, 60, 2, 4, 2, 8], [2, 0, 0, 20, 85, 0, 6, 2, 12]]
+  }
+};
+const fields = {
+  common: { total: "核验总项数", hourly: "统一时薪（元）" },
+  quality: { pending: "待核", first: "", second: "" },
+  time: { minutes: "人工操作", wait: "外部等待" },
+  fees: { subscription: "增量订阅", calls: "调用费", redo: "额外返工", upkeep: "维护摊销" }
+};
+const keys = ["pending", "first", "second", "minutes", "wait", "subscription", "calls", "redo", "upkeep"];
+const money = new Set(["hourly", ...Object.keys(fields.fees)]);
+const integer = new Intl.NumberFormat("zh-CN", {minimumFractionDigits: 2, maximumFractionDigits: 2});
+const yuan = cents => "¥" + integer.format(cents / 100);
+
+function setup(scene, sample) {
+  const source = scenes[scene];
+  const rows = source.rows.map(row =>
+    Object.fromEntries(keys.map((key, i) => [key, sample ? String(row[i]) : ""])));
+  return { sample, changed: false, selected: 0, rows,
+           total: sample ? String(source.total) : "", hourly: sample ? "60" : "" };
+}
+
+const states = { product: setup("product", true), service: setup("service", true) };
+let active = "product";
+const state = () => states[active];
+
+function parse(key, text) {
+  if (!text) return { error: "请填写" };
+  const isMoney = money.has(key);
+  if (!(isMoney ? /^\d+(?:\.\d{1,2})?$/ : /^\d+$/).test(text))
+    return { error: isMoney ? "填非负金额，最多两位小数" : "填非负整数" };
+  if (Number(text) > 999999) return { error: "不能超过 999999" };
+  if (key === "total" && !Number(text)) return { error: "总数至少为 1" };
+  const [whole, fraction = ""] = text.split(".");
+  return { value: isMoney ? Number(whole) * 100 + Number(fraction.padEnd(2, "0")) : Number(text) };
+}
+
+// 金额全程用分。输入上限保证乘积和舍入前的分子都在安全整数范围内。
+function calculate(group, row) {
+  const values = {}, errors = {};
+  for (const key of ["total", "hourly", ...keys]) {
+    const parsed = parse(key, row[key] ?? group[key]);
+    if (parsed.error) errors[key] = parsed.error;
+    else values[key] = parsed.value;
+  }
+  const { total, pending, first, second, minutes, hourly, subscription, calls, redo, upkeep } = values;
+  const passed = total - pending - first - second;
+  if (passed < 0) {
+    for (const key of Object.keys(fields.quality)) errors[key] = "合计超出总数";
+  }
+  if (Object.keys(errors).length) return { errors, exceeded: passed < 0 };
+  const labor = Math.floor((minutes * hourly + 30) / 60);
+  const extra = subscription + calls + redo + upkeep;
+  const cost = labor + extra;
+  const each = passed ? Math.floor((2 * cost + passed) / (2 * passed)) : null;
+  return { values, passed, labor, extra, cost, each };
+}
+
+function addInputs() {
+  for (const [group, labels] of Object.entries(fields)) {
+    for (const [key, name] of Object.entries(labels)) {
+      const label = document.createElement("label");
+      label.innerHTML = '<span id="label-' + key + '"></span><input type="text" autocomplete="off">' +
+        '<span class="error" id="error-' + key + '"></span>';
+      const input = label.querySelector("input");
+      label.firstChild.textContent = name;
+      input.id = key;
+      input.inputMode = money.has(key) ? "decimal" : "numeric";
+      input.setAttribute("aria-describedby", "error-" + key);
+      input.addEventListener("input", () => {
+        const data = state();
+        const record = group === "common" ? data : data.rows[data.selected];
+        record[key] = input.value.trim();
+        data.changed = true;
+        render();
+      });
+      $(group).append(label);
+    }
+  }
+}
+
+function metric(label, value, color) {
+  return '<span class="' + color + '">' + label + ' ' + value + '</span>';
+}
+
+function card(result) {
+  if (result.errors) {
+    const msg = result.exceeded ? "待核与错误项合计超出总数" : "请补齐或修正输入";
+    return '<div class="metrics alert">' + msg + '</div>';
+  }
+  const { passed, values, cost, each } = result;
+  const { pending, first, second, total, minutes, wait } = values;
+  const [one, two] = scenes[active].issues;
+  const numbers = [passed, pending, first, second];
+  const stats = [metric("通过", passed, "pass"), metric("待核", pending, pending ? "alert" : ""),
+                 metric(one, first, first ? "alert" : ""), metric(two, second, second ? "alert" : "")];
+  const bars = numbers.map(n => '<i style="width:' + (n * 100 / total) + '%"></i>');
+  const price = each === null ? "失败成本 " + yuan(cost) : yuan(each) + " /项";
+  return '<div class="metrics">' + stats.join("") + '</div>' +
+    '<div class="bar" aria-hidden="true">' + bars.join("") + '</div>' +
+    '<div class="meta"><span>人工 ' + minutes + ' 分 · 等待 ' + wait + ' 分</span>' +
+    '<span class="price">' + price + '</span></div>';
+}
+function render() {
+  const group = state();
+  const results = group.rows.map(row => calculate(group, row));
+  const current = results[group.selected];
+  const errors = current.errors || {};
+  for (const key of ["total", "hourly", ...keys]) {
+    $(key).setAttribute("aria-invalid", String(Boolean(errors[key])));
+    $("error-" + key).textContent = errors[key] || "";
+  }
+  $("source").textContent = group.sample ? (group.changed ? "基于示例修改" : "合成示例") : "自行填写";
+  $("scopeHint").textContent = group.sample && !group.changed ? scenes[active].example : "三种方案使用同一份核验清单和时薪。";
+  results.forEach((r, i) => {
+    const button = $("plan" + letters[i]);
+    button.setAttribute("aria-pressed", String(i === group.selected));
+    button.querySelector("small").textContent = i === group.selected ? "正在编辑" : "编辑 →";
+    button.querySelector(".result").innerHTML = card(r);
+  });
+  $("guidance").textContent = results.some(r => r.errors)
+    ? "有方案数据不完整，请核对后再比较。"
+    : results.some(r => r.values.pending)
+      ? "仍有待核项。当前单价只按已核实通过的成果计算，补齐证据后请重算。"
+      : "请先对照错误项。外部等待与人工时间分开，不计入人工费用。";
+  const detail = $("detail");
+  detail.classList.toggle("invalid", Boolean(current.errors));
+  if (current.errors) {
+    detail.textContent = current.exceeded
+      ? "待核与错误数之和不能大于总数。请检查是否重复计数。"
+      : "填写完整后显示计算明细。没有发生的费用或次数填 0。";
+    return;
+  }
+  const { passed, labor, extra, cost, each } = current;
+  const breakdown = "人工 " + yuan(labor) + " ＋ 费用 " + yuan(extra) + " ＝ " + yuan(cost);
+  const per = passed ? "总成本 " + yuan(cost) + " ÷ " + passed + " 项 ＝ " + yuan(each) + " /项"
+                     : "通过 0 项 · 失败成本 " + yuan(cost) + "，不算单价";
+  detail.innerHTML = "<strong>" + per + "</strong>" + breakdown;
+}
+
+function select() {
+  const group = state();
+  const row = group.rows[group.selected];
+  $("code").textContent = letters[group.selected];
+  $("name").textContent = methods[group.selected];
+  $("rule").textContent = scenes[active].rule;
+  [$("label-first").textContent, $("label-second").textContent] = scenes[active].issues;
+  for (const id of Object.keys(scenes))
+    $(id).setAttribute("aria-pressed", String(id === active));
+  for (const key of ["total", "hourly", ...keys]) $(key).value = row[key] ?? group[key];
+  render();
+}
+
+function reset(sample) {
+  if (state().changed && !confirm("将替换当前场景的三组输入，另一场景不变。继续吗？")) return;
+  states[active] = setup(active, sample);
+  select();
+}
+
+addInputs();
+methods.forEach((name, i) => {
+  const button = document.createElement("button");
+  button.id = "plan" + letters[i];
+  button.className = "plan";
+  button.innerHTML = '<div class="method"><b><span class="code">' + letters[i] +
+    '</span>' + name + '</b><small></small></div><div class="result"></div>';
+  button.addEventListener("click", () => {
+    state().selected = i;
+    select();
+    if (matchMedia("(max-width:920px)").matches) {
+      $("editTitle").focus({preventScroll:true});
+      $("editor").scrollIntoView();
+    }
+  });
+  $("comparison").append(button);
+});
+for (const id of Object.keys(scenes)) $(id).onclick = () => { active = id; select(); };
+$("clear").onclick = () => reset(false);
+$("sample").onclick = () => reset(true);
+$("back").onclick = () => {
+  $("overview").focus({preventScroll:true});
+  $("comparison").parentElement.scrollIntoView();
+};
+select();
+</script>
+</body>
+</html>
