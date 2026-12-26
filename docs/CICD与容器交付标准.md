@@ -1,6 +1,6 @@
 # AI 运营工作台｜团队级 CI/CD、容器交付与工程安全标准
 
-**工程标准 · 2026-12-25**　本手册对照真实互联网与企业研发团队的工程规范，把本仓库的 **CI（持续集成）**、**CD（持续交付）**、**容器加固**、**DevSecOps 治理** 与 **Poteto 独立 AI 审查工作流** 串成一张完整落地图。任何安全边界以 [AGENTS.md](../AGENTS.md) 与 [SECURITY.md](../SECURITY.md) 为准。
+**工程标准 · 2026-12-26**　本手册说明本仓库的 CI、CD、容器加固、DevSecOps 治理和独立审查流程。安全边界见 [AGENTS.md](../AGENTS.md) 与 [SECURITY.md](../SECURITY.md)。
 
 [全景流程图](#overview) · [CI 门禁与成本治理](#ci) · [受控 CD 与不可变发版](#cd) · [容器交付与 12-Factor 加固](#container) · [DevSecOps 安全治理](#devsecops) · [事故回滚 Runbook](#rollback)
 
@@ -91,7 +91,7 @@ flowchart LR
 
 <a id="devsecops"></a>
 
-## 5　DevSecOps、仓库保护与 Poteto AI 审查协作
+## 5　DevSecOps、仓库保护与独立审查
 
 1. **独立安全扫描流水线（`.github/workflows/security.yml`）**：每次 `push`（`main` / `develop`）、`pull_request` 及每周定时自动运行：
    - **Gitleaks**：全历史 / PR 密钥泄露扫描（只读权限，关闭 PR 评论噪声）；
@@ -103,7 +103,7 @@ flowchart LR
    - **平台原生安全**：已开启 Secret Scanning、Push Protection、Dependabot Vulnerability Alerts 与 Automated Security Updates。
 3. **自动化依赖治理（`.github/dependabot.yml`）**：每周一为 `maven`、`npm`、`github-actions`、`docker` 四个生态自动发起依赖与安全更新 PR，目标分支统一指向 `develop`。
 4. **关键路径代码所有权与披露规范（`.github/CODEOWNERS`、`SECURITY.md`）**：对 `.github/`、`AGENTS.md`、`SECURITY.md`、`Dockerfile`、`compose*.yaml`、`ops/`、`tools/`、`security/` 与 `db/migration/` 显式绑定责任人，并规定私密安全披露通道。
-5. **Poteto 独立多角色审查**：在 CI 绿灯之后，由统筹按最高风险分级派发全新上下文、只读的独立审查者（高风险双审并行）核查业务结果、跨租户/权限边界与隐蔽漏洞，修完补回归测试并由全新复审者放行，再锁精确 SHA 合并。
+5. **本仓库的独立审查**。适用 CI 通过后，统筹按[实际风险分级](../AGENTS.md#code-review-rules)安排全新上下文的只读审查与必要的隔离验收。高风险由两人分查业务结果和数据权限等边界，另做独立验收。修复补回归并按新候选复验。满足[交验与合入条件](./团队协作与Git工作流.md#pr)才可锁定候选 SHA 合入。
 
 ---
 

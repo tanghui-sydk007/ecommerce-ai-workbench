@@ -6,6 +6,12 @@
 
 ## 现在做到哪一步
 
+接手时查[项目总览](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/2)、[在审 PR](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/pulls)和[分工](#coordination)，核对目标分支与实际提交。历史结果见 [R1B 本地软件验收](./docs/R1B阶段验收.md)，发布记录见 [GitHub Releases](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/releases)。
+
+本地合成验收只覆盖对应版本。真实模型质量与计费、生产身份源、真实外部系统同步、云端部署、渠道回执和[商家收益](./AI运营工作台-PRD.md#value)需要各自的证据。
+
+## 体验工作台
+
 **在[本机协作演示](#demo)中，从 US-103 走完[资料导入、审定、英日出稿、试问和本地交付](./docs/商品与内容.md)。** 美国站换批后，检查哪一句需要改，再给客服一份旧批实物证明，核对为什么答复不同。[共用骨架](./docs/共用骨架验收.md)的交接、草稿和固定响应仍可单独试用。
 
 [启动工程](#run)后试用「我的待办」「商品与内容」「问题处理」「管理设置」。从「我负责」打开 US-103，对照两版说明书。按 Ctrl K 搜索 CS-204，查看缺少的批次证明，再返回筛选列表。手机先选事项，再从详情返回。查看[布局比选和操作截图](./docs/工作台入口.md)。
@@ -25,22 +31,16 @@ python3 -m http.server 3000 --bind 127.0.0.1 --directory prototype
 - **从客服待办开始**。选择「完成客服查证」，打开「安装条件查证」并核对。美国站 CS-204 缺少批次证据，应提示补证。编辑草稿并带回待办，刷新后应能找到它。到「运行监控」检查引用的版本和采用情况。
 - **从版本发布开始**。选择「比较版本」并运行评测。初始库存查询 v1 无法满足库存简报的版本要求，候选 v2 的两条样例应通过。灰度给客服后，商品核对助手仍应使用 v1。撤销依赖授权后，相关旧试跑不能用于全量发布。
 - **核对安装条件**。安装查证的九条评测从待办文本开始。已证实 B1 时，35.1 mm 超限，3.5 cm 仅厚度符合，缺单位时追问。准备好前端依赖后，在仓库根目录运行 `node --test prototype/fit.test.cjs`，复查两个页面和同类技能的独立授权。
-- **下一项设计任务**。对照商品核对和客服查证两个助手，检查能否复用同一套商品规格和资料授权。比较缺证、撤权、恢复后的实际结果，保留手工处理入口。真实模型质量和真实渠道写入尚未验证。
+- **典型示例（合成数据，原型对照）**。对照商品核对和客服查证两个助手，检查能否复用同一套商品规格和资料授权。比较缺证、撤权、恢复后的实际结果，保留手工处理入口。真实模型质量和真实渠道写入尚未验证。
 
 回看取舍时可打开[工作台布局比选](./prototype/capabilities/alternatives/workbench.html)和[能力中心入口比选](./prototype/capabilities/alternatives/center.html)。这两份早期方案只作对照，继续迭代使用上面的整合版。
 
-| 进度 | 结果 |
+| 核对范围 | 入口与边界 |
 | --- | --- |
-| 已做 | 四个入口、健康检查、[服务端权限](#access)、[来源与修订](#revisions)、[待办交接和固定响应任务](#demo)、[资料导入与核对](./docs/商品与内容.md)。协作演示使用独立 PostgreSQL 和 Redis。[模块边界](./docs/技术架构与选型.md#modules)已加入构建检查。 |
-| 商品路径 | [按店铺审定与登记供货](./docs/商品与内容.md#review)，[英日稿件逐句核对、反查和交付](./docs/商品与内容.md#copies)，[员工试问](./docs/商品与内容.md#questions)。仅使用合成资料、本地固定句式与规则。 |
-| R1B · #14–#17 | **已完成本地软件验收收口（62/62 合成项全通过）**：[#14 页面与素材核验](#display)、[#15 日店客服问题与交接](#cases-check)、[#16 共享纠正、分别结案与双反证单次重开](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/16)（`V23`、`CorrectionDesk`、`CorrectionPanel`、`validation/case_corrections.py`）及 **[#17 R1B 阶段验收与 1,000 内容 / 200 问题规模基准](./docs/R1B阶段验收.md)**（R1A 46 项回归 + R1B 新增 16 项全过，200 问题 + 1,000 内容读取与 Chrome 完整回读 P95 均 < 2,000 ms，冷交接 0 遗漏）。 |
-| 里程碑 04 · 公共底座 | **已完成收口**（3/3 议题全部实现，均通过 4/4 `Workbench CI` 与独立复审）：**[#40 正式双轨认证与多店字段级 RBAC](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/40)**（`V18`、`FieldSetPruner` 及 `#/settings` 正式认证与字段授权界面）、**[#39 AI 运行时底座](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/39)**（`V19`、能力目录、分层路由、预算与幂等审计）与 **[#41 外部接入 SPI 与开源沙箱契约](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/41)**（`V20`+`V21` `SANDBOX` 分级、Java/Python 契约对等、动作键对账及零依赖只读 Odoo JSON-RPC 同步适配器 `ops/sandbox/odoo_sync.py`）。详见[顶层蓝图](./docs/顶层蓝图与公共底座.md)、[外部接入契约与沙箱](./docs/外部接入契约与沙箱.md)与[团队协作与 Git 工作流](./docs/团队协作与Git工作流.md)。 |
-| 里程碑 05 · 公共底座 API 与全链路 | **已完成收口**（3/3 议题全部实现，均通过 4/4 `Workbench CI` 与独立复审）：**[#54 AI 运行时 HTTP API 与面板](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/54)**（`/api/v1/ai/**`、`AiRuntimePanel`、内存共享 `sessionStore` 与跨面板 401 清理）、**[#55 外部连接器 HTTP API、Odoo 推送与面板](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/55)**（`/api/v1/connectors/**`、原始信封顶层租户伪造拒绝、`ConnectorPanel` 与 `ops/sandbox/odoo_sync.py --push-url` 免代理/DNS-pinning 推送）与 **[#56 本地联调闭环与成品 HTTP 冒烟](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/56)**（Vite `/api` 代理、仅回环 `python tools/dev.py foundation` 一键启动与 `tools/dev.py verify` 成品 JAR `/api/v1/**` 全链路冒烟，默认 JAR 仍保持全线 403 fail-closed）。 |
-| 里程碑 06 · 团队级 CI/CD 与容器交付 | **已完成收口**（3/3 议题全部合入 `main`）：**[#62 生产级多阶段 Dockerfile 与加固编排](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/62)**（`Dockerfile`、`.dockerignore`、`compose.prod.yaml`、`--profile migrate` 隔离与 `ops/delivery/test_delivery.py`）、**[#63 智能 CI 门禁、受控 Release CD 与治理配置](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/63)**（`ci.yml`、`release.yml`、`dependabot.yml`、`CODEOWNERS`、`SECURITY.md` 与 `tools/test_ci_workflows.py`）及 **[#64 交付标准手册](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/64)**（详见[团队级 CI/CD 与容器交付标准](./docs/CICD与容器交付标准.md)）。 |
-| 里程碑 07 · 企业级 DevSecOps 与 GitFlow | **已完成收口并发布 `v0.1.0`**（#75、#76、#77 全数关闭，GitHub Release 与 `ghcr.io/tanghui-sydk007/ecommerce-ai-workbench:v0.1.0` 已发布）：**[#75 DevSecOps 安全流水线](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/75)**（Gitleaks、Trivy Maven/npm CVE + Dockerfile IaC + CycloneDX SBOM、CodeQL Java/JS-TS）、**[#76 覆盖率与 PR 标题门禁](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/76)**（JaCoCo 25%/60% 与 Vitest 75% 双门禁及 `pr-lint.yml`）及 **[#77 GitFlow 发布演练](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/77)**（[CHANGELOG.md](./CHANGELOG.md)、GitHub Rulesets `Protect main and develop` 与 `staging`/`production` Environments）。 |
-| 验收进度 | **[R1B 本地软件验收](./docs/R1B阶段验收.md) 62 项（R1A 46 + R1B 16）全部通过**，200 问题 + 1,000 内容冷交接与 Chrome/Playwright 完整回读 P95 实测达标（1,615.4 ms ≤ 2,000 ms）；公共底座三大 `/api/v1/**` 链路已纳入成品 JAR HTTP 冒烟；`v0.1.0` 正式镜像与 `release.yml` 已在 GitHub Actions 真实构建并发布至 GHCR。**尚未验证项**：真实付费模型 30 题留出集质量与计费、生产 OIDC 身份源、真实 Docker Odoo 容器同步、真实云主机在线部署、真实线上渠道写入回执与真实商家返工效果。 |
-| 下一步 | 里程碑 `03 · R1B` 已合入 `main`（待按需授权打 `v0.2.0` 标签并推送 GHCR 镜像）；后续可推进选配阶段 R1C（[#18](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/18)）或 R2（[#19](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/19)），或在备好服务器/托管库后接入在线演示部署。 |
-| 后续核验 | 里程碑发布前复验 `Workbench CI`、`Workbench Security DevSecOps` 与 `PR Title Lint`；正式 `vX.Y.Z` 版本标签、GHCR 推送与云端上线须经人工授权后执行。 |
+| 工程与协作 | [服务端权限](#access)、[来源与修订](#revisions)、[待办交接与固定响应](#demo)、[模块边界](./docs/技术架构与选型.md#modules)。协作演示使用独立 PostgreSQL 和 Redis。 |
+| 商品与客服 | [分店审定与供货](./docs/商品与内容.md#review)、[英日稿件](./docs/商品与内容.md#copies)、[员工试问](./docs/商品与内容.md#questions)、[页面核验](#display)、[客服交接](#cases-check)和[共享纠正](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/16)。 |
+| 公共底座 | [身份、授权与 AI 运行时](./docs/顶层蓝图与公共底座.md)、[外部接入与沙箱](./docs/外部接入契约与沙箱.md)。本地 HTTP 冒烟和沙箱回放仅验证相应链路。 |
+| 交付 | [团队协作](./docs/团队协作与Git工作流.md)、[CI/CD 与容器交付](./docs/CICD与容器交付标准.md)、[版本历史](./CHANGELOG.md)。发布、镜像推送与部署分别核实授权和实际结果。 |
 
 <a id="coordination"></a>
 
@@ -52,8 +52,8 @@ python3 -m http.server 3000 --bind 127.0.0.1 --directory prototype
 
 | 方向 | 接手和交付 |
 | --- | --- |
-| 统筹 | 从 [项目总览](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/2) 核对前置项与最新合并记录。拆出可独立验证的任务，指定每一处改动由谁负责，汇总证据并更新上面的进度。 |
-| 产品设计 | 在 [能力中心原型](./prototype/capabilities/index.html) 比较商品核对与客服查证。只撤客服的资料授权，检查旧稿、恢复、手工转交和商品侧是否受影响。单列原型结果。 |
+| 统筹 | 从 [项目总览](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/2) 核对前置项与最新合并记录。拆出可独立验证的任务，指定每一处改动由谁负责，将交付证据留在对应 Issue 或 PR。 |
+| 产品设计 | 典型示例（原型）。在 [能力中心原型](./prototype/capabilities/index.html) 比较商品核对与客服查证。只撤客服的资料授权，检查旧稿、恢复、手工转交和商品侧是否受影响。单列原型结果。 |
 | 核心开发 | 从当前验收的失败输入复现问题。交付最小修复、反例和一条应保持不变的对照。例如美店换批时保留日文稿。 |
 | AI 评测 | 用独立合成响应复查内容纠错，分开记录引用正确但判断错、漏改和误改。固定响应与[真实模型评测](./AI运营工作台-PRD.md#acceptance)分开，付费前核对授权。 |
 | 独立验收 | 在隔离副本按验收包核对基准与待交付提交。实际换人、刷新、撤权、重启和下载回读。给出最小失败输入和观察结果，交给开发复现。 |
@@ -298,7 +298,7 @@ git rev-parse HEAD
 python -I -B -X utf8 validation/check.py
 ```
 
-Linux 将 `python` 换成 `python3`。默认检查用标准库核对核心文件、验收包、模型题和局部回放，无需联网、密钥或数据库。启动工具的独立测试用 `python -I -B -X utf8 -m unittest discover -s tools`。
+Linux 将 `python` 换成 `python3`。默认检查用标准库核对核心文件、验收包、模型题和局部回放，无需联网、密钥或数据库。启动工具与技能入口的独立测试用 `python -I -B -X utf8 -m unittest discover -s tools`。
 
 ### 在 GitHub 查看验收结果
 
