@@ -22,12 +22,12 @@ def text_value(raw: str) -> str:
     else:
         # A hash inside a word (e.g. C#) is part of the text.
         value = re.split(r"[ \t]#", raw, maxsplit=1)[0].rstrip()
-        if (value in {"~", "null", "Null", "NULL"} or value.startswith(("#", "|", ">", "[", "{"))
+        if (value in {"~", "null", "Null", "NULL"} or value.startswith(("#", "|", ">", "[", "{", "*", "&", "!"))
                 or re.match(r"[-?](?:[ \t]|$)", value) or value.endswith(":")):
             raise ValueError("Expected inline text")
         end = len(raw)
 
-    if not value.strip() or not re.fullmatch(r"(?:[ \t]+#.*)?", raw[end:]):
+    if not value.strip() or not re.fullmatch(r"(?:[ \t]*#.*)?", raw[end:]):
         raise ValueError("Invalid or empty text")
     return value
 
@@ -38,12 +38,13 @@ def skill_fields(header: str) -> dict[str, str]:
     for line in header.splitlines():
         if not line.strip() or line.lstrip().startswith("#"):
             continue
-        key, _, raw = line.partition(":")
-        if line[0].isspace() or not raw.startswith((" ", "\t")):
+        # Match the entire key and separator before interpreting value comments.
+        pair = re.fullmatch(r"""(["']?)([A-Za-z_][\w-]*)\1[ \t]*:[ \t]+(.*)""", line)
+        if not pair:
             raise ValueError("Expected a top-level 'key: value' line")
-        key = text_value(key)
-        if not re.fullmatch(r"[a-zA-Z_][\w-]*", key) or key in fields:
-            raise ValueError(f"Invalid or repeated key {key!r}")
+        key, raw = pair[2], pair[3]
+        if key in fields:
+            raise ValueError(f"Repeated key {key!r}")
         try:
             fields[key] = text_value(raw)
         except ValueError as exc:
@@ -77,15 +78,20 @@ class WorkbenchSkillsTest(unittest.TestCase):
             "description: 甲\ndescription: 乙", "description: |", "description: '甲'乙",
             'description: 甲\n"description": 乙', "description: 甲\n'name': demo",
             "description: 甲\ndescription：乙", "description: - 只读核对交接",
+            "description # 注释: 说明", '"description" # 注释: 说明',
+            "description: *missing", "description: &label", "description: !tag",
         ):
             with self.subTest(line=line), self.assertRaises(ValueError):
                 skill_fields(f"name: demo\n{line}")
         with self.assertRaises(ValueError):
             skill_fields("description: 甲")
+        with self.assertRaises(ValueError):
+            skill_fields("name # 注释: demo\ndescription: 甲")
 
     def test_text_descriptions(self):
         for line, expected in (
-            ("description: C# 排错 # 注释", "C# 排错"),
+            ("description: C# 排错 # 注释: 说明", "C# 排错"),
+            ("description: 'C#'#备注", "C#"),
             ('description: "排错 # 核实结果" # "注释"', "排错 # 核实结果"),
             ("description: 'it''s #1'", "it's #1"),
             ('description: "null"', "null"),
