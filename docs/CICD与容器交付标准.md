@@ -60,7 +60,10 @@ flowchart LR
 
 - **触发条件**：仅允许两类受控入口：
   1. 推送 `vX.Y.Z` 后，[发布流程](../.github/workflows/release.yml)直接将 `SHOULD_PUBLISH` 设为 `true`。这条路径不读取手动入口的 `publish` 开关。需事先核实阶段验收、目标提交、标签推送与产物发布的授权。
-  2. 手动 `workflow_dispatch` 的 `publish` 默认为 `false`。授权演练时显式核对该值，只有获准发布产物时才允许设为 `true`。
+  2. 手动 `workflow_dispatch` 的 `publish` 默认为 `false`，仅演练时必须保持该值。`publish=true` 只允许从 `main` 发起，必须完成阶段验收并明确获准发布 GitHub Release 和 GHCR 镜像。`gh release create --target` 在缺少远端标签时会自动创建标签，因此没有建标签授权时必须停止。
+
+正式操作前核对获准的版本、提交完整 SHA、当前远端引用和发布记录。已有标签须解析到目标提交，指向不符或无法确认就停止。核实没有同版本的 Release、镜像或正在运行的发布，不能把查询失败视为不存在。标签推送与手动发布二选一。流程先推镜像，再创建 Release。若只完成部分步骤，先核对镜像摘要、标签与 Release，再决定如何恢复，不盲目重跑。以上是人工前置检查，工作流没有自动核实所有条件。发布成功后回读标签、实际产物及摘要，部署另行授权。
+
 - **交付产物**：
   1. 同源可执行包 `workbench-vX.Y.Z.jar`；
   2. `SHA256SUMS.txt` 与 `release-manifest.json`（记录版本、完整 Commit SHA 与构建时间）；
