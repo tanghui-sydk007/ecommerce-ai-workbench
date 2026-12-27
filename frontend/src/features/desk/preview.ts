@@ -38,10 +38,12 @@ type Legacy = { actor: boolean, market: boolean, reserved: boolean }
 type RecordState = { stamp: string, legacy?: Legacy }
 type Baseline = RecordState & { fields: string, checked?: string }
 type RecordValue = RecordState & { key: string, scope: Scope, compact: boolean }
-type Snapshot = RecordValue & Baseline & { conflict: boolean, blocked: boolean, confirmed: boolean }
+type Snapshot = RecordValue & Baseline & {
+  conflict: boolean, blocked: boolean, proof?: string, compactFields: number, bound: boolean
+}
 // Only an invalidation notice is shared through same-tab navigation entries.
 // Neither a history entry nor its ordering can grant access to a shop.
-type Change = { sequence: number } & (
+type Change = { sequence: number, proof?: string } & (
   | { result: 'observed', legacy?: Legacy }
   | { result: 'saved' | 'unconfirmed' }
 )
@@ -106,11 +108,29 @@ function nonce() {
   return Array.from(id, n => n.toString(16).padStart(8, '0')).join('')
 }
 
+// Order explicit writes and invalidations on the browser's shared monotonic
+// timeline. The random suffix identifies one write even at equal precision.
+// A timestamp alone is never a receipt: the record and witness must agree.
+let lastTick = 0
+function issue() {
+  lastTick = Math.max(lastTick + 1, Math.floor((performance.timeOrigin + performance.now()) * 1000))
+  return '+' + lastTick.toString(16).padStart(13, '0') + nonce().slice(14)
+}
+
 function confirm(fields: string, token = nonce()) {
   try {
     sessionStorage.setItem(checkKey, token + fields)
     if (sessionStorage.getItem(checkKey) === token + fields) return token
   } catch { /* A full tab may only fit the choice, without its witness. */ }
+}
+
+// Older short records used a revision below 0xd800. New short records
+// also bind the untouched legacy fields without allocating another key.
+const compactBase = 0xe000
+function compactFields(actor: string | null, market: string | null) {
+  const role = [null, 'op', 'cs', 'qa', 'admin', 'guest'].indexOf(actor)
+  const shop = [null, 'all', 'us', 'jp'].indexOf(market)
+  return role < 0 || shop < 0 ? -1 : role * 4 + shop
 }
 
 function snapshot(reserve: boolean): Snapshot {
@@ -119,9 +139,13 @@ function snapshot(reserve: boolean): Snapshot {
   const witness = sessionStorage.getItem(checkKey)
   // Reserving again would hide a missing primary record from a new page.
   const record = readRecord(reserve && (!witness || witness === reselectMarker), actor, market)
-  const fields = JSON.stringify([record.key === actorKey ? null : actor, record.key === marketKey ? null : market])
+  const remaining = [record.key === actorKey ? null : actor, record.key === marketKey ? null : market] as const
+  const fields = JSON.stringify(remaining)
+  const code = compactFields(...remaining)
+  const suffix = record.stamp.length === 2 ? record.stamp.charCodeAt(1) : 0
+  const bound = suffix >= compactBase
   const required = record.stamp.length === width && record.stamp[1] === '!'
-  let checked = witness && /^[0-9a-f]{32}\[/.test(witness) ? witness.slice(0, 32) : undefined
+  let checked = witness && /^[+0-9a-f][0-9a-f]{31}\[/.test(witness) ? witness.slice(0, 32) : undefined
   const blocked = witness === reselectMarker || record.stamp === reselectMarker
   // Older two-unit records do not embed a witness. An edit to either
   // legacy field still conflicts with them, even in a fresh document.
@@ -130,11 +154,13 @@ function snapshot(reserve: boolean): Snapshot {
   // A full record already contains the id of its write. With compact
   // storage bind the confirmation to the two saved units when space permits.
   const compactMatch = !!checked && !record.legacy && record.compact && witness === checked + fields + record.stamp
-  const changedFields = !record.legacy && !compactMatch && (checked ? witness?.slice(32) !== fields : mismatch)
+  const edited = bound ? Math.floor((suffix - compactBase) / 256) !== code : mismatch
+  const changedFields = !record.legacy && !compactMatch && (checked ? witness?.slice(32) !== fields : edited)
   const missing = !!checked && !!record.legacy && !record.legacy.reserved
   const conflict = missing || changedFields || (required && (!checked || checked.slice(1) !== record.stamp.slice(2)))
-  if (!blocked && !conflict && !checked && reserve) checked = confirm(fields)
-  return { ...record, fields, checked, conflict, blocked, confirmed: required || compactMatch }
+  if (!blocked && !conflict && !checked && reserve && !bound) checked = confirm(fields)
+  const proof = (required || compactMatch) && checked?.startsWith('+') ? checked : undefined
+  return { ...record, fields, checked, conflict, blocked, proof, compactFields: code, bound }
 }
 
 function baseline({ stamp, legacy, fields, checked }: Baseline): Baseline {
@@ -177,7 +203,15 @@ function requireChoice() {
       if (witness) sessionStorage.removeItem(checkKey)
       else {
         const record = readRecord(false, sessionStorage.getItem(actorKey), sessionStorage.getItem(marketKey))
-        sessionStorage.setItem(record.key, reselectMarker)
+        try {
+          sessionStorage.setItem(record.key, reselectMarker)
+        } catch {
+          // A marker first written on pagehide can reach a cached page too
+          // late. Revoke the compact receipt now if replacement is blocked.
+          if (record.stamp.length === 2 && record.stamp.charCodeAt(1) >= compactBase) {
+            sessionStorage.removeItem(record.key)
+          }
+        }
       }
     } catch { /* Retry on departure. The navigation notice remains. */ }
   }
@@ -203,7 +237,9 @@ function encode(scope: Scope, saved: Snapshot, sequence: number, checked?: strin
     // Without room for a full id, the tab change notice also distinguishes
     // successive writes of the same value, including after deletion.
     const revision = saved.stamp.length === 2 ? saved.stamp.charCodeAt(1) + 1 : sequence
-    return code + String.fromCharCode(revision % 0xd800)
+    const suffix = saved.compactFields < 0 ? revision % 0xd800
+      : compactBase + saved.compactFields * 256 + revision % 256
+    return code + String.fromCharCode(suffix)
   }
   return code + (checked ? '!' + checked.slice(1) : nonce())
 }
@@ -218,13 +254,16 @@ function decide(previous: PageState, saved: Snapshot, mode: Activation, change?:
   const same = before?.stamp === saved.stamp
   const advanced = !!change && change.sequence !== previous.change?.sequence
   if (mode === 'unverified' || saved.blocked || saved.conflict || saved.scope === denied) return 'reselect'
+  // Recover only the same confirmed write or one issued after this
+  // page's last decision. A different (but older) receipt is insufficient.
+  if (saved.proof) {
+    const prior = change?.proof
+    const current = change?.result === 'saved' && prior === saved.proof
+    return !prior || current || saved.proof.slice(1, 14) > prior.slice(1, 14) ? 'saved' : 'reselect'
+  }
+  if (change?.result === 'saved' && change.proof) return 'reselect'
   if (advanced && change.result === 'unconfirmed') return 'reselect'
-
-  // Only save() publishes a selection. A changed preference, a successful
-  // read, a reservation or an old format reappearing is not a new choice.
-  const selected = !saved.legacy && ((advanced && change.result === 'saved') ||
-    (saved.confirmed && before && saved.checked !== before.checked))
-  if (selected) return 'saved'
+  if (advanced && change.result === 'saved' && saved.bound) return 'saved'
   if (previous.uncertain) return 'reselect'
 
   if (before && lostPreference(before.legacy, saved.legacy)) return 'reselect'
@@ -242,7 +281,7 @@ function decide(previous: PageState, saved: Snapshot, mode: Activation, change?:
     return local ? 'local' : 'reselect'
   }
   const empty = saved.legacy && !saved.legacy.reserved && !saved.legacy.actor && !saved.legacy.market
-  if ((same || (!before && empty)) && !saved.checked && !hasTabLog()) return 'reselect'
+  if ((same || (!before && empty)) && !saved.checked && !saved.bound && !hasTabLog()) return 'reselect'
   return 'saved'
 }
 
@@ -252,7 +291,7 @@ function recover(previous: PageState, mode: Activation): Preview {
   let change = latestChange(previous.change)
   function unconfirmed(against?: Baseline): Preview {
     requireChoice()
-    const notice: Change = { sequence: (change?.sequence ?? 0) + 1, result: 'unconfirmed' }
+    const notice: Change = { sequence: (change?.sequence ?? 0) + 1, result: 'unconfirmed', proof: issue() }
     // Keep the last known write through failed reads and missing records.
     // Seeing that same write again cannot establish a new selection.
     return { scope: denied, page: { against: previous.against ?? against, change: notice, uncertain: true } }
@@ -266,8 +305,8 @@ function recover(previous: PageState, mode: Activation): Preview {
     // Carry a verified selection from another document through the next
     // reload, even when its navigation entry was unavailable here.
     const legacy = saved.legacy
-    if (change?.result === 'unconfirmed') {
-      change = { sequence: change.sequence + 1, result: 'saved' }
+    if (saved.proof && saved.proof !== change?.proof) {
+      change = { sequence: (change?.sequence ?? 0) + 1, result: 'saved', proof: saved.proof }
     } else if (!change || (change.result === 'observed' && (
       legacy?.actor !== change.legacy?.actor || legacy?.market !== change.legacy?.market ||
       legacy?.reserved !== change.legacy?.reserved))) {
@@ -284,18 +323,19 @@ function persist(previous: PageState, scope: Scope): PageState {
   let saved: Snapshot | undefined
   try {
     saved = snapshot(true)
-    const checked = saved.checked ? nonce() : confirm(saved.fields)
+    const token = issue()
+    const checked = saved.checked ? token : confirm(saved.fields, token)
     const stamp = encode(scope, saved, sequence, checked)
     sessionStorage.setItem(saved.key, stamp)
     if (sessionStorage.getItem(saved.key) !== stamp) throw new Error('Preview choice was not saved')
     const receipt = saved.compact ? saved.fields + stamp : saved.fields
     if (checked && !confirm(receipt, checked)) throw new Error('Unconfirmed preview choice')
     if (saved.blocked && !checked) sessionStorage.removeItem(checkKey)
-    return { against: { stamp, fields: saved.fields, checked }, change: { sequence, result: 'saved' } }
+    return { against: { stamp, fields: saved.fields, checked }, change: { sequence, result: 'saved', proof: checked } }
   } catch {
     const against = saved ? baseline(saved) : previous.against
     requireChoice()
-    return { against, change: { sequence, result: 'unconfirmed' }, pending: scope }
+    return { against, change: { sequence, result: 'unconfirmed', proof: issue() }, pending: scope }
   }
 }
 
