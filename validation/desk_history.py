@@ -312,27 +312,39 @@ def check_lost_after_failure(browser, origin, legacy):
         check_titles(page, session, "我的待办 · AI 运营工作台")
 
 
-def check_retry(browser, origin, saved, local):
+def check_retry(browser, origin, saved, local, cached, navigation):
     with desktop(browser, origin) as (page, session):
+        if not navigation:
+            page.add_init_script("Object.defineProperty(window, 'navigation', {value: undefined})")
         page.add_init_script("addEventListener('pageshow', e => { window.restored = e.persisted })")
         page.goto(origin + "/#/inbox")
         market = page.get_by_label("店铺范围")
         market.select_option(saved)
-        fail_selection(page, market, local)
-        expect(market).to_have_value(local)
+        actor = page.get_by_label("切换演示身份")
+        fail_selection(page, actor if local == "cs" else market, local)
+        expect(actor).to_have_value("cs" if local == "cs" else "op")
+        expect(market).to_have_value("us" if local == "cs" else local)
         page.goto(origin + "/index.html#/inbox")
-        expect(market).to_have_value(saved)
-        page.go_back(wait_until="commit")
-        assert page.evaluate("window.restored")
-        expect(market).to_have_value(local)
-        page.go_forward(wait_until="commit")
-        expect(market).to_have_value(saved)
-        market.select_option("all")
+
+        def check_pending():
+            expect(page.get_by_text("重新选择", exact=False)).to_be_visible()
+            expect(page.locator("article, .task, .counter, .results a")).to_have_count(0)
+            check_titles(page, session, "我的待办 · AI 运营工作台")
+
+        check_pending()
+        page.go_back(wait_until="commit" if cached else "load")
+        assert page.evaluate("window.restored") is cached
+        check_pending()
+        page.go_forward(wait_until="commit" if cached else "load")
+        check_pending()
+        page.reload()
+        check_pending()
+        actor.select_option("op")
         market.select_option(saved)
         page.reload()
         expect(market).to_have_value(saved)
-        page.go_back(wait_until="commit")
-        assert page.evaluate("window.restored")
+        page.go_back(wait_until="commit" if cached else "load")
+        assert page.evaluate("window.restored") is cached
         expect(market).to_have_value(saved)
         expect(page.locator(".task")).to_have_count(2 if saved == "jp" else 3)
         expect(page.locator(".breadcrumb")).to_contain_text("JP-024" if saved == "jp" else "US-103")
@@ -356,8 +368,9 @@ def check_recreated(browser, origin, cached, saved, tight=False):
         fail_selection(page, market, "all")
         expect(page.locator(".task")).to_have_count(5)
         page.goto(origin + "/index.html#/inbox")
-        expect(market).to_have_value(saved)
-        market.select_option("all")
+        expect(page.get_by_text("重新选择", exact=False)).to_be_visible()
+        expect(page.locator("article, .task, .counter, .results a")).to_have_count(0)
+        page.get_by_label("切换演示身份").select_option("op")
         page.evaluate("sessionStorage.removeItem('demo.scope')")
         market.select_option(saved)
         assert page.evaluate("!!sessionStorage.getItem('demo.scope')?.trim()"), "选择仅停留在本页"
@@ -932,6 +945,10 @@ def check_scope_history(browser, origin, cached):
         for remove in (True, False):
             check_missing_between_pages(browser, origin, cached, key, remove)
             print(cached, key, remove, "跨页前单店偏好保留与丢失核验通过")
+    for navigation in (False, True):
+        for saved, local in (("jp", "cs"), ("jp", "us"), ("us", "jp")):
+            check_retry(browser, origin, saved, local, cached, navigation)
+            print(cached, navigation, saved, local, "改选未保存时持续重选及明确确认后同步通过")
     check_failed_identity(browser, origin, cached)
     print(cached, "身份保存失败后跨页提示与重新确认核验通过")
     for saved in ("us", "jp"):
@@ -1066,9 +1083,6 @@ if __name__ == "__main__":
                 for legacy in (False, True):
                     check_lost_after_failure(browser, origin, legacy)
                     print("旧偏好" if legacy else "已存范围", "写入失败再丢失记录，后退及刷新核验通过")
-                for saved, local in (("jp", "us"), ("us", "jp")):
-                    check_retry(browser, origin, saved, local)
-                    print(saved, local, "写入失败后保留本页选择、另一页重新保存同值核验通过")
                 for forward in (False, True):
                     check_consecutive(browser, origin, forward)
                     print("连续前进" if forward else "连续后退", "受限与恢复可见的标题核验通过")

@@ -263,11 +263,13 @@ it.each(['guest', 'admin', 'cs'] as const)('保存失败后恢复缓存页不回
   await choose('切换演示身份', 'qa')
   await choose('切换演示身份', 'op')
   await withFullStorage(() => choose('切换演示身份', role))
-  await restoreCachedPage()
   expect(document.querySelector<HTMLSelectElement>('[aria-label="切换演示身份"]')?.value).toBe(role)
   expect(document.querySelector('a[href*="JP-"]')).toBeNull()
   if (role === 'cs') expect(document.querySelectorAll('.task')).toHaveLength(3)
   else expect(document.querySelector('article, .task, .counter, .results a')).toBeNull()
+  await restoreCachedPage()
+  expect(document.body.textContent).toContain('重新选择')
+  expect(document.querySelector('article, .task, .counter, .results a')).toBeNull()
 
   await choose('切换演示身份', 'qa')
   app.unmount()
@@ -282,11 +284,14 @@ it('保存店铺失败后保留本页范围，另一页后来成功切到访客�
   mount('#/inbox?mine=1')
   await choose('店铺范围', 'jp')
   await withFullStorage(() => choose('店铺范围', 'us'))
-  await restoreCachedPage()
   expect(location.hash).toBe('#/inbox?mine=1')
   expect(document.querySelector('.breadcrumb')?.textContent).toContain('US-103')
   expect(document.querySelector('a[href*="JP-"]')).toBeNull()
+  await restoreCachedPage()
+  expect(document.body.textContent).toContain('重新选择')
+  expect(document.querySelector('article, .task, .counter, .results a')).toBeNull()
   await restoreCachedPage(() => createPreviewScope().save('guest', 'all'))
+  expect(document.body.textContent).not.toContain('重新选择')
   expect(document.body.textContent).toContain('当前身份没有业务权限')
   expect(document.querySelector('article, .task, .results a')).toBeNull()
 })
@@ -296,8 +301,10 @@ it.each([['jp', 'us'], ['us', 'jp']] as const)('切店写入失败后，另一�
   await choose('店铺范围', saved)
   await withFullStorage(() => choose('店铺范围', local))
   const selected = () => document.querySelector<HTMLSelectElement>('[aria-label="店铺范围"]')!.value
-  await restoreCachedPage()
   expect(selected()).toBe(local)
+  await restoreCachedPage()
+  expect(document.body.textContent).toContain('重新选择')
+  expect(document.querySelector('article, .task, .counter, .results a')).toBeNull()
   await restoreCachedPage(() => {
     const other = createPreviewScope()
     other.read('open')
@@ -391,11 +398,11 @@ it('缺少导航接口且两页先后保存失败，本页临时店铺不能盖�
   mount('#/inbox')
   await choose('店铺范围', 'jp')
   await withFullStorage(() => choose('店铺范围', 'all'))
-  await restoreCachedPage()
   expect(document.querySelectorAll('.task')).toHaveLength(5)
   await withFullStorage(() => restoreCachedPage(() => {
     const other = createPreviewScope()
-    expect(other.read('open')).toEqual(['op', 'jp'])
+    expect(other.read('open')).toEqual(['guest', 'all'])
+    expect(other.reselect.value).toBe(true)
     other.save('guest', 'all')
   }))
   for (const reload of [false, true]) {
@@ -405,24 +412,30 @@ it('缺少导航接口且两页先后保存失败，本页临时店铺不能盖�
   }
 })
 
-it('仅店铺记录写失败时，另一页仍能确认原店铺，本页保留临时选择', async () => {
-  mount('#/inbox?mine=1')
-  await choose('店铺范围', 'jp')
-  const setItem = Storage.prototype.setItem
-  const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
-    if (key === 'demo.scope') throw new DOMException('full', 'QuotaExceededError')
-    setItem.call(this, key, value)
-  })
-  try {
-    await choose('店铺范围', 'us')
-  } finally {
-    write.mockRestore()
-  }
-  expect(createPreviewScope().read('open')).toEqual(['op', 'jp'])
-  await restoreCachedPage()
-  expect(document.querySelector('.breadcrumb')?.textContent).toContain('US-103')
-  expect(document.querySelectorAll('.task')).toHaveLength(1)
-})
+it.each([['店铺范围', 'us'], ['切换演示身份', 'cs']])(
+  '仅主记录写失败时本页可用，换页后持续重选 %s', async (label, value) => {
+    mount('#/inbox?mine=1')
+    await choose('店铺范围', 'jp')
+    const setItem = Storage.prototype.setItem
+    const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
+      if (key === 'demo.scope') throw new DOMException('full', 'QuotaExceededError')
+      setItem.call(this, key, value)
+    })
+    try {
+      await choose(label, value)
+    } finally {
+      write.mockRestore()
+    }
+    expect(document.querySelectorAll('.task')).toHaveLength(value === 'cs' ? 3 : 1)
+    expect(document.querySelector('a[href*="JP-"]')).toBeNull()
+    const other = createPreviewScope()
+    expect(other.read('open')).toEqual(['guest', 'all'])
+    expect(other.reselect.value).toBe(true)
+    await restoreCachedPage()
+    expect(document.body.textContent).toContain('重新选择')
+    expect(document.querySelector('article, .task')).toBeNull()
+  },
+)
 
 it.each(['cs', 'qa'] as const)('读取异常时选择 %s，其他文档不能凭恢复可读回到全部店铺', async role => {
   const reads = blockReads()
@@ -439,6 +452,22 @@ it.each(['cs', 'qa'] as const)('读取异常时选择 %s，其他文档不能凭
   expect(other.reselect.value).toBe(true)
   other.save('cs', 'us')
   expect(createPreviewScope().read('open')).toEqual(['cs', 'us'])
+})
+
+it.each(['op:jp    ', 'qa:us    '])('待重选时重新读到旧记录 %s 不能充当用户确认', async legacy => {
+  mount('#/inbox')
+  await choose('店铺范围', 'us')
+  await restoreCachedPage(() => sessionStorage.clear())
+  expect(document.body.textContent).toContain('重新选择')
+  await restoreCachedPage(() => {
+    sessionStorage.clear()
+    sessionStorage.setItem('demo.scope', legacy)
+  })
+  expect(document.body.textContent).toContain('重新选择')
+  expect(document.querySelector('article, .task, .counter, .results a')).toBeNull()
+  await choose('切换演示身份', 'cs')
+  remount()
+  expect(document.querySelectorAll('.task')).toHaveLength(3)
 })
 
 it('范围缺失后重新打开另一页仍需明确重选，旧字段不会解除提示', async () => {
@@ -487,14 +516,18 @@ it('写入失败后刷新本页仍保持受限，其他文档成功保存后再�
   expect(document.querySelector('article')?.textContent).toContain('JP-024')
 })
 
-it('读取旧版定长偏好，保存失败不改变其他页面的初始选择', async () => {
+it('旧版定长偏好遇到写失败时也需要明确重选，之后同步成功保存的选择', async () => {
   sessionStorage.setItem('demo.scope', 'op:jp    ')
   mount('#/inbox')
   expect(document.querySelectorAll('.task')).toHaveLength(2)
   await withFullStorage(() => choose('店铺范围', 'us'))
-  expect(createPreviewScope().read('open')).toEqual(['op', 'jp'])
-  await restoreCachedPage()
   expect(document.querySelector('.breadcrumb')?.textContent).toContain('US-103')
+  await restoreCachedPage(() => {
+    const other = createPreviewScope()
+    expect(other.read('open')).toEqual(['guest', 'all'])
+    expect(other.reselect.value).toBe(true)
+  })
+  expect(document.body.textContent).toContain('重新选择')
   await restoreCachedPage(() => createPreviewScope().save('op', 'jp'))
   expect(document.querySelector('.breadcrumb')?.textContent).toContain('JP-024')
 })
