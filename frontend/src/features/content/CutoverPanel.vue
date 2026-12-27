@@ -27,9 +27,10 @@ async function refresh() {
   snapshot.value = undefined
   try {
     const next = await props.load()
-    if (!active) return
-    if (next?.shops.length) snapshot.value = next
-    emit('visible', next?.shops.map(s => s.listing.mapping) ?? [])
+    // A superseded read has no directory. Only a returned snapshot can narrow the session.
+    if (!active || !next) return
+    if (next.shops.length) snapshot.value = next
+    emit('visible', next.shops.map(s => s.listing.mapping))
   } finally {
     pending.value = false
   }

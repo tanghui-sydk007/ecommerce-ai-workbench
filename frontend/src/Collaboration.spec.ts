@@ -170,6 +170,7 @@ async function withEdits() {
     const mapping = url.searchParams.get('mapping') ?? 'L-US'
     const shops = listings.map(listing => ({ listing, supply: null, draftVersion: 1, rows: [] }))
     if (url.pathname.endsWith('/cutover')) return Response.json({ checkedAt: at, shops })
+    if (url.pathname.endsWith('/questions')) return Response.json({ listings, proofs: [] })
     if (mapping === 'L-JP' && scope.expireJapanOnRead) scope.japan = false
     const citation = url.pathname.includes('/display/observations/')
     if ((mapping === 'L-JP' && !scope.japan) || (citation && scope.stale)) {
@@ -214,9 +215,11 @@ it('搜索中断换批读取时不能当作空目录，关闭后仍在原店并�
   expect(api.mock.calls.every(([, init]) => init?.method === 'GET')).toBe(true)
 })
 
+const citationLink = '#/goods/US-103?panel=observation&mapping=L-JP&observation=00000000-0000-4000-8000-000000000001'
+
 it.each(['focus', 'manual', 'between', 'stale'])('引用核对返回 403，先恢复店权再返回，只清理已失权店铺 %s', async mode => {
   const scope = await withEdits()
-  await navigate('#/goods/US-103?panel=observation&mapping=L-JP&observation=00000000-0000-4000-8000-000000000001')
+  await navigate(citationLink)
   expect(find('[data-testid=observed-value]').textContent).toBe('35 mm')
   scope.stale = mode === 'stale'
   scope.expireJapanOnRead = mode === 'between'
@@ -236,6 +239,26 @@ it.each(['focus', 'manual', 'between', 'stale'])('引用核对返回 403，先�
   await chooseShop('L-JP')
   expect(copyTitle()).toBe(scope.stale ? '日店手改' : 'L-JP 已保存')
   expect(api.mock.calls.every(([, init]) => init?.method === 'GET')).toBe(true)
+})
+
+it('引用页整份目录被拒后清掉原手稿，保留登录，无手稿时只重新读取原引用', async () => {
+  await withEdits()
+  await navigate(citationLink)
+  api.mockClear().mockResolvedValueOnce(new Response(null, { status: 403 }))
+  click('重新核对')
+  await settle()
+  expect(api.mock.calls.map(([path]) => path)).toEqual(['/api/demo/tasks/US-103/questions'])
+  expect(find('[data-testid=observed-value]')).toBeNull()
+  expect(sessionStorage.getItem('workbench.collaboration')).toBe(code)
+  api.mockClear()
+  click('重新核对')
+  await settle()
+  expect(api).toHaveBeenCalledTimes(1)
+  expect(find('[data-testid=observed-value]').textContent).toBe('35 mm')
+  await navigate(goodsContent)
+  expect(copyTitle()).toBe('L-US 已保存')
+  await chooseShop('L-JP')
+  expect(copyTitle()).toBe('L-JP 已保存')
 })
 
 it('查看美店实见时日店范围收窄，恢复授权后只保留美店手稿', async () => {

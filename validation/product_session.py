@@ -203,7 +203,7 @@ def cleared(browser, port, op, colleague, action):
     print("清稿对照", action, "两店均无前次手改。", flush=True)
 
 
-def check_edits(page, label, keep_japan):
+def check_edits(page, label, revoked=None):
     ui.ready(page)
     expect(shop(page).locator("option")).to_have_count(2)
     selected = shop(page).input_value()
@@ -214,9 +214,8 @@ def check_edits(page, label, keep_japan):
         ui.capture(page, label + "-" + mapping)
     page.close()
     print(label, "返回", selected, "美日手改", [values[m] == DRAFTS[m] for m in DRAFTS], flush=True)
-    return (values["L-US"] == DRAFTS["L-US"] and
-            values["L-JP"] == (DRAFTS["L-JP"] if keep_japan else "") and
-            (not keep_japan or selected == "L-JP"))
+    expected = {m: "" if m == revoked else draft for m, draft in DRAFTS.items()}
+    return values == expected and selected == ("L-US" if revoked == "L-JP" else "L-JP")
 
 
 def search(browser, port, op, mode):
@@ -224,6 +223,7 @@ def search(browser, port, op, mode):
     path = "**/api/demo/" + demo.PRODUCT + "cutover"
     held = []
     failures = []
+    response = None
     if mode == "ready":
         inspect(page, "L-JP", "list")
     else:
@@ -233,22 +233,26 @@ def search(browser, port, op, mode):
             button(page, "换批清单").click()
         expect(page.locator(".cutover [role=status]")).to_be_visible()
         assert len(held) == 1
+        if mode == "delay":
+            response = held[0].fetch()
+            assert response.ok
     with page.expect_response("**/api/demo/desk") as fresh:
         page.keyboard.press("Control+k")
     assert fresh.value.status == 200
-    if held:
-        if mode == "delay":
-            page.wait_for_timeout(420)  # Deliberately release the delayed read after the shortcut.
+    if response:
+        page.wait_for_timeout(420)  # Deliver the real response late, after the shortcut.
+        held[0].fulfill(response=response)
+    elif held:
         held[0].continue_()
     expect(page.locator("dialog[open]")).to_be_visible()
     page.keyboard.press("Escape")
     expect(page.locator("dialog[open]")).to_have_count(0)
     expect(shop(page)).to_be_visible()
     print("清单", mode, "搜索回读", fresh.value.status, "中断", failures, flush=True)
-    return check_edits(page, "search-" + mode, True)
+    return check_edits(page, "search-" + mode)
 
 
-def denied_reference(browser, port, op, project, tenant, order):
+def recheck_reference(browser, port, op, project, tenant, order):
     page = prepare(browser, port, op, "L-JP")
     inspect(page, "L-JP", "display")
     page.get_by_role("link", name="查看售后引用").click()
@@ -266,13 +270,28 @@ def denied_reference(browser, port, op, project, tenant, order):
         assert ("observation", 403) in reads
         print("引用", order, "返回前", reads, flush=True)
 
+    revoked = None
     if order == "wrong-ref":
         # A missing reference also returns 403, even with both shops still authorized.
-        page.evaluate("url => location.replace(url)", page.url.split("&observation=")[0] + "&observation=" + str(UUID(int=0)))
+        wrong = page.url.split("&observation=")[0] + "&observation=" + str(UUID(int=0))
+        page.evaluate("url => location.replace(url)", wrong)
         unavailable()
+    elif order in ("manual", "other-shop"):
+        revoked = "L-US" if order == "other-shop" else "L-JP"
+        with without_shop(project, tenant, revoked):
+            with page.expect_response(lambda r: "/display/observations/" in r.url) as reply:
+                button(page, "重新核对").click()
+            if revoked == "L-JP":
+                unavailable()
+            else:
+                assert reply.value.status == 200
+                expect(page.get_by_test_id("observed-value")).to_have_text("35 mm")
+                ui.ready(page)
+                print("引用", order, "返回前", reads, flush=True)
     else:
+        revoked = "L-JP"
         other = switch_away(page)
-        with without_shop(project, tenant, "L-JP"):
+        with without_shop(project, tenant, revoked):
             with page.expect_response("**/api/demo/desk"):
                 page.bring_to_front()
             page.wait_for_function("document.hasFocus()")
@@ -288,7 +307,7 @@ def denied_reference(browser, port, op, project, tenant, order):
         button(page, "刷新").click()
     else:
         page.go_back()
-    return check_edits(page, "citation-" + order, order == "wrong-ref")
+    return check_edits(page, "citation-" + order, revoked)
 
 
 def exercise(browser, port, op, colleague, project, tenant, interruptions):
@@ -301,8 +320,8 @@ def exercise(browser, port, op, colleague, project, tenant, interruptions):
     original = {m: demo.request(port, op, COPIES + "?mapping=" + m) for m in DRAFTS}
     if interruptions:
         results = [search(browser, port, op, mode) for mode in ("hold", "hold-again", "delay", "ready")]
-        for order in ("restore-first", "return-first", "wrong-ref"):
-            results.append(denied_reference(browser, port, op, project, tenant, order))
+        for order in ("restore-first", "return-first", "manual", "other-shop", "wrong-ref"):
+            results.append(recheck_reference(browser, port, op, project, tenant, order))
     else:
         results = round_trips(browser, port, op, colleague, project, tenant)
     for mapping, state in original.items():

@@ -116,7 +116,20 @@ async function loadChecklist() {
 }
 
 async function loadObservation(mapping: string, reference: string) {
-  if (materials.value) return observation<Observation>(materials.value, mapping, reference)
+  const task = materials.value
+  if (!task) return
+  const session = copySession.value
+  const view = route.value
+  // A single observation says nothing about other shops. Reconcile the live directory
+  // only for an editor carrying drafts. A reader follows just the original citation.
+  if (session?.edits.size && !await directory()) return
+  if (task !== materials.value || view !== route.value) return
+  const record = await observation<Observation>(task, mapping, reference)
+  // The grant may have changed between reads. A rejected reference alone cannot revoke it.
+  if (record === null && session?.edits.has(mapping) && task === materials.value && view === route.value) {
+    await directory()
+  }
+  return record ?? undefined
 }
 
 async function download(mapping: string, id: string, name: string) {

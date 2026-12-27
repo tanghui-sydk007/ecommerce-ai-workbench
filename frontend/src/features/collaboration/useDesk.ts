@@ -191,7 +191,7 @@ export function useDesk(onShopDenied?: (task: Ticket, mapping?: string) => void)
     if (body) notice.value = ''
     let result: T | undefined
     const path = '/api/demo/tasks/' + encodeURIComponent(task.id) + '/' + name
-    const scoped = !body && ['copies', 'review', 'display', 'cutover'].includes(name)
+    const scoped = !body && ['copies', 'review', 'display', 'cutover', 'questions'].includes(name)
     await request<T>(mapping ? path + '?mapping=' + encodeURIComponent(mapping) : path,
       data => { result = data }, body, undefined, 'main', scoped ? () => onShopDenied?.(task, mapping) : undefined)
     return result
@@ -207,8 +207,11 @@ export function useDesk(onShopDenied?: (task: Ticket, mapping?: string) => void)
         !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(reference)) return
     const path = '/api/demo/tasks/' + encodeURIComponent(task.id) + '/display/observations/' +
       reference + '?mapping=' + encodeURIComponent(mapping)
-    let result: T | undefined
-    await request<T>(path, data => { result = data }, undefined, response => response.json())
+    // A citation can be stale even when the shop is still readable. Distinguish an explicit
+    // denial (null) from a superseded read (undefined) without treating either as a lost login.
+    let result: T | null | undefined
+    await request<T>(path, data => { result = data }, undefined, response => response.json(),
+      'main', () => { result = null })
     return result
   }
 
