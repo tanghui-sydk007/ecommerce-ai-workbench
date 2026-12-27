@@ -1,4 +1,4 @@
-import { createApp, nextTick } from 'vue'
+import { createApp, h, nextTick, ref } from 'vue'
 import { expect, it, vi } from 'vitest'
 import UsCases from './UsCases.vue'
 
@@ -110,4 +110,38 @@ it('keeps an original read-only even if the recorded owner or claimable flag is 
     for (const action of ['关联图二核验', '核对本单沟通结束凭据', '认领本单']) expect(button(action)).toBeUndefined()
     app.unmount()
   }
+})
+
+it('removes the previous inbox on navigation until the new permission check completes', async () => {
+  const other = { ...first, item: { ...first.item, id: 'two', ticket: 'T2' }, excerpt: 'revoked complaint' }
+  const host = document.createElement('div')
+  let rows = [first, other]
+  const load = async <T,>() => ({ rows, canSync: true }) as T
+  const target = ref('us/one')
+  const session = ref({ hasUsCases: true })
+  const app = createApp(() => h(UsCases, {
+    target: target.value, origin: 'cases', busy: false, session: session.value, load,
+  }))
+  app.mount(host)
+  await nextTick()
+  await nextTick()
+  expect(host.textContent).toContain(first.excerpt)
+  target.value = 'us/two'
+  await nextTick()
+  expect(host.textContent).not.toContain(other.excerpt)
+  expect(host.textContent).not.toContain(first.excerpt)
+  rows = [first]
+  session.value = { hasUsCases: true }
+  await vi.waitFor(() => expect(host.textContent).toContain('该工单当前不可用'))
+  app.unmount()
+})
+
+it('shows the picking slip without linking an unrelated image first', async () => {
+  const { app, text, click, button } = await mount([{ ...first, label: null, supplement: 'O1-1 picking slip' }])
+  expect(text()).toContain('O1-1 picking slip')
+  await click('转查本单错发', { ...first, shipping: true, supplement: 'O1-1 picking slip', canVerify: true })
+  expect(button('核实本单错发')).toBeTruthy()
+  expect(button('关联图二核验')).toBeUndefined()
+  expect(text()).not.toContain('已解除')
+  app.unmount()
 })
