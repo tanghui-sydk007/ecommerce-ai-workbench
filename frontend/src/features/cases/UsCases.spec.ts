@@ -8,7 +8,7 @@ const first = {
   version: 2, assignment: 1, editable: true, history: [], reopened: 0, canClose: false,
 }
 const page = {
-  version: 4, reference: 'image/ref', slot: 'image-2', region: '40,80,310,90', owner: 'op',
+  version: 4, reference: 'image/ref', readable: true, slot: 'image-2', region: '40,80,310,90', owner: 'op',
   state: 'MATCH', value: '32 mm', asOf: '2026-12-24T13:30Z', expected: '32 mm', due: first.item.due, linked: 1,
 }
 const history = [{ cycle: 1, closedAt: '2026-12-24T14:00Z', reason: 'T1/result · v4' }]
@@ -64,7 +64,7 @@ it('replaces only the affected order’s image dependency with a separate shippi
   const pending = { ...first, label: null, supplement: 'O1-1 picking slip' }
   const { app, text, button, click } = await mount([{ ...pending, picture: page }])
   expect(button('确认本单已解决并结案')).toBeUndefined()
-  const split = { ...pending, excluded: 'O1-1 confirmed' }
+  const split = { ...pending, excluded: 'O1-1 confirmed', canVerify: true }
   await click('解除本单错图关联，转查错发', split)
   expect(text()).not.toContain('image/ref')
   expect(button('确认本单已解决并结案')).toBeUndefined()
@@ -77,6 +77,16 @@ it('makes no request for an unauthorized deep link', async () => {
   const { app, load, text } = await mount([first], false)
   expect(load).not.toHaveBeenCalled()
   expect(text()).not.toContain(first.excerpt)
+  app.unmount()
+})
+
+it('distinguishes a hidden observation from a missing one and leaves the closure visible', async () => {
+  const { app, text } = await mount([{ ...first, picture: { ...page, readable: false },
+    history: [{ ...history[0], reason: '商品结案依据当前不可见' }], closed: true }])
+  expect(text()).toContain('当前无权查看')
+  expect(text()).toContain('第 1 次结案')
+  expect(text()).not.toContain('image/ref')
+  expect(text()).not.toContain('待实见')
   app.unmount()
 })
 

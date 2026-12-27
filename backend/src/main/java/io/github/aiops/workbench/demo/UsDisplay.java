@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
+import io.github.aiops.workbench.assignment.Assignments;
 import io.github.aiops.workbench.cases.CorrectionDesk;
 import io.github.aiops.workbench.cases.CorrectionRules.CorrectionStatus;
 import io.github.aiops.workbench.cases.CorrectionRules.DisplayState;
@@ -26,7 +27,8 @@ import org.springframework.stereotype.Component;
 /** The obligation is the present US image, not which submission produced it. */
 @Component
 @Profile("demo")
-record UsDisplay(DemoAccounts accounts, Catalog catalog, AccessControl access, DisplayDesk display)
+record UsDisplay(DemoAccounts accounts, Catalog catalog, AccessControl access, DisplayDesk display,
+                 Assignments assignments)
         implements CorrectionDesk.LinkedDisplay {
     static final String MAPPING = "L-US";
     static final Position POSITION = new Position(Media.IMAGE, "image-2", "40,80,310,90");
@@ -38,9 +40,14 @@ record UsDisplay(DemoAccounts accounts, Catalog catalog, AccessControl access, D
         return MAPPING.equals(mapping) && accounts.merchants.stream().anyMatch(m -> m.materials().equals(material));
     }
 
-    private boolean visible(ObjectKey material) {
-        return access.visible(Workspace.PRODUCT, Field.SUMMARY, Action.READ).contains(material)
-                && access.visible(Workspace.PRODUCT, Field.ORIGINAL, Action.READ).contains(material)
+    boolean visible(ObjectKey material) {
+        var merchant = accounts.merchants.stream().filter(m -> m.materials().equals(material)).findFirst();
+        if (merchant.isEmpty()) return false;
+        var task = merchant.get().target(Workspace.PRODUCT);
+        var originals = access.visible(Workspace.PRODUCT, Field.ORIGINAL, Action.READ);
+        return originals.contains(task) && originals.contains(material)
+                && assignments.visible().stream().anyMatch(t -> task.equals(t.target()))
+                && access.visible(Workspace.PRODUCT, Field.SUMMARY, Action.READ).contains(material)
                 && catalog.visible(material).contains(new Catalog.Listing(MAPPING, "CABLE-01", "B", "US"))
                 && UsInbox.SHOP.equals(catalog.scope(material, MAPPING, Action.READ).storeId());
     }
@@ -57,10 +64,14 @@ record UsDisplay(DemoAccounts accounts, Catalog catalog, AccessControl access, D
         return Optional.of(observation(material.get()).status());
     }
 
-    record Observation(CorrectionStatus status, long version, String reference) {}
+    record Observation(CorrectionStatus status, long version, String reference, boolean readable) {
+        Observation(CorrectionStatus status, long version, String reference) {
+            this(status, version, reference, true);
+        }
+    }
 
     Observation observation(ObjectKey material) {
-        return visible(material) ? project(display.read(material, MAPPING)) : new Observation(pending(), 0, null);
+        return visible(material) ? project(display.read(material, MAPPING)) : new Observation(pending(), 0, null, false);
     }
 
     private static CorrectionStatus pending() {

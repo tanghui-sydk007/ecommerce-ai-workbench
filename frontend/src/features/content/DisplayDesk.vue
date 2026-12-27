@@ -129,7 +129,7 @@ onUnmounted(() => { ++turn })
               <button v-if="!item.until && !result.closed" class="outline" :disabled="busy || !result.eligible"
                       @click="refresh(mapping, { action: 'CLOSE', targetId: item.id })">完成位置核验</button>
             </div>
-            <p class="muted">位置核验不改变客户沟通、稿件或问题结案状态。</p>
+            <p class="muted">新证据推翻原结论时，依赖该位置的工单会重开。沟通记录和稿件不变。</p>
           </section>
         </div>
         <DisplayForm v-if="editing && editable" :shop="shop" :item="editing === 'RECORD' ? item : undefined"

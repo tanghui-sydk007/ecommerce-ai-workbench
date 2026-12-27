@@ -5,7 +5,7 @@ import type { Item } from './cases'
 import './cases.css'
 
 const states = { UNVERIFIED: '待实见', MATCH: '实见相符', MISMATCH: '实见不符', CONFLICT: '记录冲突', UNCLEAR: '待复核' }
-type Operation = 'LINK' | 'END' | 'SPLIT' | 'VERIFY' | 'CLOSE'
+type Operation = 'CLAIM' | 'LINK' | 'END' | 'SPLIT' | 'VERIFY' | 'CLOSE'
 interface Row {
   item: Item
   line: string
@@ -15,10 +15,12 @@ interface Row {
   version: number
   assignment: number
   picture: { id: string, slot: string, region: string, expected: string, state: keyof typeof states,
-    value: string | null, asOf: string | null, version: number, reference: string | null, linked: number, owner: string, due: string } | null
+    value: string | null, asOf: string | null, version: number, reference: string | null, readable: boolean, linked: number, owner: string, due: string } | null
   supplement: string | null
   excluded: string | null
   verified: boolean
+  editable: boolean
+  canVerify: boolean
   canEnd: boolean
   canClose: boolean
   history: { cycle: number, closedAt: string, reason: string, reopenReason: string | null, reopenedAt: string | null }[]
@@ -37,6 +39,8 @@ const props = defineProps<{
 
 const inbox = shallowRef<Inbox>()
 const row = computed(() => inbox.value?.rows.find(r => props.target === 'us/' + r.item.id))
+const mine = computed(() => row.value?.editable && row.value.item.mine)
+const canClaim = computed(() => row.value?.editable && row.value.item.canClaim)
 const date = new Intl.DateTimeFormat('zh-CN', { timeZone: 'America/Los_Angeles', month: '2-digit',
   day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
 
@@ -55,7 +59,7 @@ function status(r: Row) {
   if (r.excluded) return r.verified ? '已核错发' : '错发待核'
   if (!r.picture) return '待查原因'
   if (!r.label) return '待核实物'
-  return states[r.picture.state]
+  return r.picture.readable ? states[r.picture.state] : '实见不可见'
 }
 
 let epoch = 0
@@ -121,9 +125,10 @@ watch(() => props.session, read, { immediate: true })
           <a class="case-back" :href="link()"><ArrowLeft />返回工单列表</a>
           <h2>{{ row.item.ticket }} · 订单 {{ row.item.order }} / {{ row.line }}</h2>
           <div class="case-status">
-            <span>{{ row.item.mine ? '我负责' : '只读' }} · {{ at(row.item.due) }} 截止</span>
+            <span>{{ mine ? '我负责' : canClaim ? '待认领' : '只读' }} · {{ at(row.item.due) }} 截止</span>
             <span>{{ row.item.ended ? '沟通已结束' : '沟通中' }}</span>
             <span>{{ status(row) }}</span>
+            <button v-if="canClaim" class="primary" :disabled="busy" @click="write('CLAIM')">认领本单</button>
           </div>
           <p lang="en-US" class="excerpt">{{ row.excerpt }}</p>
           <p>订购 B 款 · 换批后供货 LOT-2 · {{ row.label ? row.label + ' 已核 B / LOT-2' : row.verified ? '已核实错发' : '收货实物须另核' }}</p>
@@ -133,7 +138,8 @@ watch(() => props.session, read, { immediate: true })
             <h3>错发跟进 · 已解除本单的错图关联</h3>
             <p>{{ row.excluded }}</p>
             <p v-if="row.verified">已按本订单行核实错发。补发未承诺，商品改图进度不影响本单。</p>
-            <button v-else-if="row.item.mine" :disabled="busy || !row.supplement" @click="write('VERIFY')">核实本单错发</button>
+            <button v-else-if="mine && row.canVerify" :disabled="busy" @click="write('VERIFY')">核实本单错发</button>
+            <p v-else-if="mine">请先复核本单错发证明项及依据。</p>
           </section>
           <section v-else>
             <h3>图二夹持上限 · {{ row.label ? '核对错图' : '疑似同因' }}</h3>
@@ -142,35 +148,42 @@ watch(() => props.session, read, { immediate: true })
               <dl>
                 <dt>核验位置</dt><dd>L-US · B · en-US · {{ row.picture.slot }}（{{ row.picture.region }}）</dd>
                 <dt>换批目标</dt><dd>上限 {{ row.picture.expected }} · 只核当前页面</dd>
-                <dt>商品实见</dt><dd>{{ states[row.picture.state] }}
-                  <template v-if="row.picture.asOf"> · {{ row.picture.value }} · {{ at(row.picture.asOf) }}</template>
+                <dt>商品实见</dt>
+                <dd v-if="!row.picture.readable">当前无权查看</dd>
+                <dd v-else>{{ states[row.picture.state] }}
+                  <template v-if="row.picture.value"> · {{ row.picture.value }}</template>
+                  <template v-if="row.picture.asOf"> · {{ at(row.picture.asOf) }}</template>
                   <template v-if="row.picture.reference"> · {{ row.picture.reference }} · v{{ row.picture.version }}</template>
                 </dd>
               </dl>
-              <small>运营在商品的「页面与素材核验」登记实见后，刷新即可回读。受理回执不能证明页面已变更。</small>
+              <small v-if="row.picture.readable">运营在商品的「页面与素材核验」登记实见后，刷新即可回读。受理回执不能证明页面已变更。</small>
               <details v-if="row.supplement">
                 <summary>查看本单发货补证</summary>
                 <p>{{ row.supplement }}</p>
-                <button v-if="row.item.mine" :disabled="busy" @click="write('SPLIT')">解除本单错图关联，转查错发</button>
+                <button v-if="mine" :disabled="busy" @click="write('SPLIT')">解除本单错图关联，转查错发</button>
               </details>
             </template>
             <template v-else>
               <p>新批上限 32 mm。已有同一位置的改图事项时沿用原记录。</p>
-              <button v-if="row.item.mine" :disabled="busy" @click="write('LINK')">关联图二核验</button>
+              <button v-if="mine" :disabled="busy" @click="write('LINK')">关联图二核验</button>
             </template>
           </section>
           <section>
             <h3>原工单沟通</h3>
             <p v-if="row.item.ended">{{ row.result }} · 沟通结束，无发送记录</p>
-            <button v-else-if="row.item.mine" :disabled="busy || !row.canEnd" @click="write('END')">核对本单沟通结束凭据</button>
+            <button v-else-if="mine" :disabled="busy || !row.canEnd" @click="write('END')">核对本单沟通结束凭据</button>
           </section>
           <section v-if="!row.closed" class="case-next">
             <h3>{{ row.canClose ? '必需项已核实' : '结案前还需核对' }}</h3>
             <p v-if="!row.item.ended">核对本单沟通处理结果。</p>
             <p v-if="row.excluded && !row.verified">复核本单发货记录与订单行。</p>
             <p v-else-if="!row.excluded && !row.label">核对本单实物和发货补证，暂不认定错图。</p>
+            <p v-else-if="row.picture && !row.picture.readable">请由能查看商品实见的负责人复核。</p>
             <p v-else-if="!row.excluded && row.picture?.state !== 'MATCH'">等待商品侧核实图二上限，当前不能结案。</p>
-            <button v-if="row.canClose" class="primary" :disabled="busy" @click="write('CLOSE')">确认本单已解决并结案</button>
+            <p v-else-if="canClaim">请认领本单后继续核对。</p>
+            <p v-else-if="!mine">当前只读，由有权负责人核对。</p>
+            <p v-else-if="!row.canClose">核对本单沟通结果与必需的结案依据。</p>
+            <button v-if="mine && row.canClose" class="primary" :disabled="busy" @click="write('CLOSE')">确认本单已解决并结案</button>
           </section>
           <section v-for="h in row.history" :key="h.cycle">
             <h3>第 {{ h.cycle }} 次结案 · {{ at(h.closedAt) }}</h3>

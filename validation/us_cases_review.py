@@ -1,6 +1,7 @@
 """美店售后复核。仅在一次性合成协作演示中变更测试授权和证明项。"""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 import sys
@@ -26,7 +27,7 @@ def permission(project, tenant, actor, area, obj, field, op, grant):
         """
     else:
         sql = f"""
-            DELETE FROM object_access WHERE store_id='{STORE}' AND workspace='{area}'
+            DELETE FROM object_access WHERE subject_id='{actor}' AND store_id='{STORE}' AND workspace='{area}'
                 AND object_id='{obj}' AND field_name='{field}' AND operation='{op}';
         """
     result = provision(project, tenant, actor, sql)
@@ -85,7 +86,11 @@ def exercise(browser, project, tenant, port, cs, op, west, old):
         post("U2", "VERIFY", 409)
     misship("OPEN", "null")
     post("U2", "VERIFY")
-    post("U2", "CLOSE")
+    wrong = command(row("U2"), "CLOSE") | dict(pageVersion=7)
+    demo.request(port, cs, paths["U2"], wrong, 200 if old else 409)
+    compare("已核错发，结案请求混入商品版本后是否结案", row("U2")["closed"], True, False)
+    if not old:
+        post("U2", "CLOSE")
     shipment = row("U2")
     assert shipment["verified"] and shipment["closed"] and not shipment["picture"]
 
@@ -134,6 +139,11 @@ def exercise(browser, project, tenant, port, cs, op, west, old):
     demo.request(port, cs, paths["U1"], request, retry_status)
     print("补录同值实见后原结案同键重试 HTTP", retry_status, flush=True)
     if not old:
+        # Each call opens its own HTTP connection, with no client-side retry.
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            retries = [pool.submit(demo.request, port, cs, paths["U1"], request) for _ in range(2)]
+            assert all(r.result()["saved"] for r in retries)
+        assert newer["history"] == first_close["history"]
         for replaced in (dict(pageVersion=newer["picture"]["version"]), dict(cycle=1), dict(requestId=str(uuid4()))):
             demo.request(port, cs, paths["U1"], request | replaced, 409)
         assert row() == newer
@@ -146,6 +156,9 @@ def exercise(browser, project, tenant, port, cs, op, west, old):
         compare(f"商品对象 {resource.int} 撤权，仍返回实见及历史原值", (bool(limited["picture"]["value"]), leaked),
                 (resource == TASK, True), (False, False))
         if not old:
+            assert not limited["picture"]["readable"]
+            assert limited["history"][0]["closureId"] == first_close["history"][0]["closureId"]
+            expect(page.locator(".case-detail")).to_contain_text("当前无权查看")
             assert "32 mm" not in page.locator(".case-detail section").last.inner_text()
             assert not limited["picture"]["reference"] and not limited["picture"]["asOf"]
             assert limited["closed"] and len(limited["history"]) == 1
@@ -175,6 +188,10 @@ def exercise(browser, project, tenant, port, cs, op, west, old):
     vacant = row()
     assert vacant["item"]["canClaim"] and not vacant["item"]["mine"]
     refresh(page, "U1", "restored")
+    page.set_viewport_size(dict(width=860, height=930))
+    ui.ready(page)
+    ui.capture(page, "restored-tablet")
+    page.set_viewport_size(dict(width=1360, height=1120))
     compare("恢复甲单后可认领按钮", button(page, CLAIM).count(), 0, 1)
     if not old:
         claim = command(vacant, "CLAIM")
@@ -194,6 +211,41 @@ def exercise(browser, project, tenant, port, cs, op, west, old):
         assert row("U2") == shipment
         print("重新认领及同键重放只推进一次，第二轮结案成功，乙单未变。", flush=True)
     return read(port, cs)
+
+
+def takeover(project, tenant, port, cs, peer, rows):
+    # The second demo principal receives only the original and summary for one case in this temporary DB.
+    before, unaffected = rows["U1"], rows["U2"]
+    obj = UUID(before["item"]["id"])
+    path = CASES + "/" + str(obj)
+    page = demo.request(port, peer, display.PATH + "?mapping=L-US")
+    event = display.command(page["version"], "RECORD", targetId=page["items"][0]["id"],
+                            evidence=evidence("rollback", 30, "35 mm")) | dict(mapping="L-US")
+    demo.request(port, peer, display.PATH, event)
+    active = read(port, cs)["U1"]
+    assert not active["closed"] and active["reopened"] == 2
+    permission(project, tenant, CS, "CASE", obj, "ORIGINAL", "READ", False)
+    assert read(port, cs) == {"U2": unaffected}
+    demo.request(port, peer, CASES, expected=403)
+    for field in ("SUMMARY", "ORIGINAL"):
+        for action in ("READ", "EDIT"):
+            permission(project, tenant, OP, "CASE", obj, field, action, True)
+    visible = read(port, peer)
+    assert list(visible) == ["U1"] and visible["U1"]["item"]["canClaim"]
+    claim = command(visible["U1"], "CLAIM")
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        attempts = [pool.submit(demo.request, port, peer, path, claim) for _ in range(2)]
+        assert all(result.result()["saved"] for result in attempts)
+    owned = read(port, peer)["U1"]
+    assert owned["item"]["mine"] and owned["assignment"] == active["assignment"] + 1
+    assert owned["history"] == active["history"] and not owned["canClose"]
+    permission(project, tenant, CS, "CASE", obj, "ORIGINAL", "READ", True)
+    restored = read(port, cs)["U1"]
+    assert not restored["item"]["canClaim"] and not restored["item"]["mine"]
+    demo.request(port, cs, path, command(restored, "CLAIM"), 409)
+    demo.request(port, cs, path, command(restored, "CLOSE"), 403)
+    assert read(port, peer) == {"U1": owned} and read(port, cs)["U2"] == unaffected
+    print("换人仅获甲单，双会话同键认领只推进一版。原客服恢复后不能抢单，乙单不变。", flush=True)
 
 
 def main():
@@ -223,6 +275,8 @@ def main():
         with smoke.running(jar, toolchain.java(env), runtime) as port:
             assert read(port, cs) == rows
             print("重启后两单、历史、沟通与归属回读一致。", flush=True)
+            if not args.old:
+                takeover(project, tenant, port, cs, op, rows)
 
 
 if __name__ == "__main__":

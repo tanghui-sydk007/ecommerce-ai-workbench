@@ -94,6 +94,11 @@ python3 -m http.server 3000 --bind 127.0.0.1 --directory prototype
 
 在最新合包上运行 [美店专项](./validation/us_cases.py) `python3 -I -B -X utf8 validation/us_cases.py --chromium /usr/bin/chromium`，覆盖并发关联、错单拒绝、回执与实见、迟到、重放、重启和单票撤权。可加 `--out .local/validation/us-cases` 留本机截图，加 `--before 原版成品路径` 只看旧版入口。
 
+在空白演示复查权限和结案，用 [美店复核脚本](./validation/us_cases_review.py) 运行 `python3 -I -B -X utf8 validation/us_cases_review.py --chromium /usr/bin/chromium --out .local/validation/us-cases-review`。只在临时库调整合成授权和证明项。另加 `--old 返修前成品路径` 时按旧版反例断言，截图另选输出目录。用 [锁等待复核](./validation/us_cases_wait.py) 运行 `python3 -I -B -X utf8 validation/us_cases_wait.py`，在请求确实等待时撤回编辑权，认领和结案都应回滚，恢复后原请求可重试。加 `--old 返修前成品路径` 可复现旧版等待结案时撤权仍落库。
+
+- 失去商品任务或资料读权，工单仍保留结案时点，隐藏依赖商品实见的理由。错发单的本单证明仍可读。失去工单编辑权只读，恢复原文读权后须在空缺的工单上「认领本单」才能继续。
+- 同刻同值可以说明页面现状，不能消除修订冲突。核实错发和排除错发分开判断。结案重试沿用原请求及原依据版本，先回读当前轮次，已重开的单不会被旧请求再次关闭。
+
 ### 日店客服问题与交接（#15）
 
 按[本机协作演示](#demo)启动。海岬家居的陈默、林夏在两个标签页分别从「我的待办」或「问题处理」打开「日店客服待办」，各点一次「同步获准来信」。林夏在这里兼办第二单。刷新后核对四信两单，只有本人的获权工单和附件可打开。再同步不增加计数。日店使用单独的 [cases 模块](./backend/src/main/java/io/github/aiops/workbench/cases)与[问题详情](./frontend/src/features/cases)，共享原有身份、待办和已审商品依据。
