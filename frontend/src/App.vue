@@ -72,6 +72,11 @@ const detailTitle = computed(() => {
   const task = route.value.target && current.value
   return task ? `${pages[task.workspace]} · ${task.id}` : undefined
 })
+// Chromium restores history titles independently of the DOM. Keep record IDs in the visible detail only.
+const tabModule = computed(() => {
+  if (!route.value.target || casePanel.value) return heading.value
+  return current.value ? pages[current.value.workspace] : undefined
+})
 const ticket = computed(() => desk.value?.tasks.find(t => t === current.value))
 const product = computed(() => ticket.value?.workspace === 'goods' ? ticket.value : undefined)
 const productKey = computed(() => [desk.value?.merchant, member.value, product.value?.id,
@@ -141,8 +146,8 @@ watch(desk, (value, previous) => {
     reverse.value = false
   }
 })
-watch(() => detailTitle.value ?? heading.value, title => {
-  document.title = title + ' · AI 运营工作台'
+watch(tabModule, title => {
+  document.title = title ? title + ' · AI 运营工作台' : 'AI 运营工作台'
 }, { immediate: true })
 watch(actor, () => { market.value = markets.value[0] ?? 'all' })
 watch([actor, market], ([nextActor], [previousActor]) => {

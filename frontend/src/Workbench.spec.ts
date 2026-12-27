@@ -62,7 +62,7 @@ it('跨模块打开列表外记录，刷新仍标明所属模块，返回原筛�
   await follow('.results a[href*="CS-204"]')
   expect(location.hash).toBe('#/cases/CS-204?from=goods&mine=1')
   function checkDetail() {
-    expect(document.title).toContain('问题处理 · CS-204')
+    expect(document.title).toBe('问题处理 · AI 运营工作台')
     expect(document.querySelector('.breadcrumb')?.textContent).toContain('问题处理 · CS-204')
     expect(document.querySelector('article')?.textContent).toContain('不在当前列表中')
     expect(document.querySelector('.task[aria-current="true"]')).toBeNull()
@@ -76,7 +76,7 @@ it('跨模块打开列表外记录，刷新仍标明所属模块，返回原筛�
   expect(location.hash).toBe('#/goods?mine=1')
   expect(document.querySelector('.items')?.textContent).toBe(original)
   expect(document.querySelector('article')?.textContent).not.toContain('不在当前列表中')
-  expect(document.title).not.toContain('CS-204')
+  expect(document.title).toBe('商品与内容 · AI 运营工作台')
 })
 
 it('只切店铺时保留我负责，清除原详情和搜索，切换身份时仍重置', async () => {
@@ -127,7 +127,7 @@ it.each(['#/cases/JP-024?from=inbox&actor=op', '#/goods/CS-204', '#/cases/missin
     mount(hash, 'cs')
     expect(document.querySelector('article')).toBeNull()
     expect(document.body.textContent).toContain('无法打开')
-    expect(document.title).not.toMatch(/JP-024|CS-204|missing/)
+    expect(document.title).toBe('AI 运营工作台')
     expect(document.body.textContent).not.toContain('45 mm')
   },
 )
