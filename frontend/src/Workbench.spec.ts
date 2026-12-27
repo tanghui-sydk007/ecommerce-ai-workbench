@@ -136,6 +136,108 @@ it.each([
   expect(sessionStorage.getItem('demo.market')).toBe(market)
 })
 
+function blockReads() {
+  return vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+    throw new DOMException('unavailable', 'SecurityError')
+  })
+}
+
+async function filterMine() {
+  // Chromium emits popstate before hashchange, including for local links.
+  history.pushState(null, '', '#/inbox?mine=1')
+  window.dispatchEvent(new PopStateEvent('popstate'))
+  window.dispatchEvent(new HashChangeEvent('hashchange'))
+  await nextTick()
+}
+
+it.each([
+  ['qa', 'us', 'US-109'],
+  ['op', 'jp', 'JP-024'],
+  ['cs', 'us', 'CS-204'],
+])('存储不可读时继续筛选，保留明确选择的 %s / %s', async (role, shop, code) => {
+  const reads = blockReads()
+  try {
+    mount('#/inbox')
+    expect(document.body.textContent).toContain('重新选择')
+    await choose('切换演示身份', role)
+    if (role !== 'cs') await choose('店铺范围', shop)
+    await filterMine()
+    expect(document.querySelector<HTMLSelectElement>('.identity select')?.value).toBe(role)
+    expect(document.querySelector<HTMLSelectElement>('.context select')?.value).toBe(shop)
+    expect(document.querySelectorAll('.task')).toHaveLength(1)
+    expect(document.querySelector('.breadcrumb')?.textContent).toContain(code)
+  } finally {
+    reads.mockRestore()
+  }
+})
+
+it.each([['qa', 'jp'], ['op', 'us'], ['cs', 'us']])(
+  '首次读取失败后恢复可读，同页筛选不能用旧偏好覆盖 %s / %s', async (role, shop) => {
+    const reads = blockReads()
+    try {
+      mount('#/inbox')
+      await choose('切换演示身份', role)
+      if (role !== 'cs') await choose('店铺范围', shop)
+    } finally {
+      reads.mockRestore()
+    }
+    await filterMine()
+    expect(document.querySelector<HTMLSelectElement>('.identity select')?.value).toBe(role)
+    expect(document.querySelector<HTMLSelectElement>('.context select')?.value).toBe(shop)
+    expect(document.querySelectorAll('.task')).toHaveLength(1)
+    expect(document.querySelector('.counter')?.textContent).toBe(shop === 'us' ? '3' : '2')
+    expect(document.querySelector(shop === 'us' ? 'a[href*="JP-"]' : 'a[href*="US-"], a[href*="CS-"]')).toBeNull()
+  },
+)
+
+it.each(['reload', 'restore'])('本页选择缺少可核对的存储基准，跨页 %s 后先重新确认', async mode => {
+  const reads = blockReads()
+  try {
+    mount('#/inbox')
+    await choose('切换演示身份', 'cs')
+    expect(document.querySelectorAll('.task')).toHaveLength(3)
+  } finally {
+    reads.mockRestore()
+  }
+  if (mode === 'reload') remount()
+  else await restoreCachedPage()
+  expect(document.body.textContent).toContain('重新选择')
+  expect(document.querySelector('article, .task, .counter, .results a')).toBeNull()
+  await choose('切换演示身份', 'cs')
+  remount()
+  expect(document.querySelectorAll('.task')).toHaveLength(3)
+  expect(document.querySelector('a[href*="JP-"]')).toBeNull()
+})
+
+it('单店偏好丢失后，另一页只恢复旧身份不能解除重新选择', async () => {
+  sessionStorage.setItem('demo.market', 'jp')
+  mount('#/inbox?mine=1')
+  await restoreCachedPage(() => sessionStorage.clear())
+  expect(document.body.textContent).toContain('重新选择')
+  await restoreCachedPage(() => sessionStorage.setItem('demo.actor', 'op'))
+  expect(document.body.textContent).toContain('重新选择')
+  expect(document.querySelector('article, .task, .counter, .results a')).toBeNull()
+  await restoreCachedPage(() => createPreviewScope().save('op', 'jp'))
+  expect(location.hash).toBe('#/inbox?mine=1')
+  expect(document.querySelectorAll('.task')).toHaveLength(1)
+  expect(document.querySelector('.breadcrumb')?.textContent).toContain('JP-024')
+})
+
+it('读异常只影响跨页确认，已保存的本页单店仍可筛选，恢复可读后可正常重载', async () => {
+  mount('#/inbox')
+  await choose('店铺范围', 'jp')
+  const reads = blockReads()
+  try {
+    await filterMine()
+    expect(document.querySelector('.breadcrumb')?.textContent).toContain('JP-024')
+  } finally {
+    reads.mockRestore()
+  }
+  remount()
+  expect(document.querySelectorAll('.task')).toHaveLength(1)
+  expect(document.querySelector('.breadcrumb')?.textContent).toContain('JP-024')
+})
+
 async function withFullStorage(action: () => void | Promise<void>) {
   const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
     throw new DOMException('full', 'QuotaExceededError')

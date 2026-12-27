@@ -79,8 +79,10 @@ def open_detail(page, code):
     expect(page.locator("article .breadcrumb")).to_contain_text("问题处理 · " + code)
 
 
-def check_restored_page(browser, origin, scope, *, cached, full=False):
+def check_restored_page(browser, origin, scope, *, cached, full=False, navigation=True):
     with desktop(browser, origin) as (page, session):
+        if not navigation:
+            page.add_init_script("Object.defineProperty(window, 'navigation', { value: undefined })")
         page.add_init_script("""addEventListener('pageshow', e => {
             window.restored = e.persisted
             window.cachedDetail = !!document.querySelector('article')
@@ -372,8 +374,10 @@ def check_recreated(browser, origin, cached, saved, tight=False):
             check_titles(page, session, "我的待办 · AI 运营工作台")
 
 
-def check_no_slot(browser, origin, cached, change):
+def check_no_slot(browser, origin, cached, change, navigation=True):
     with desktop(browser, origin) as (page, session):
+        if not navigation:
+            page.add_init_script("Object.defineProperty(window, 'navigation', { value: undefined })")
         page.goto(origin + "/assets/")
         fill_session_storage(page)
         page.add_init_script("addEventListener('pageshow', e => { window.restored = e.persisted })")
@@ -468,7 +472,86 @@ def check_failed_identity(browser, origin, cached):
         check_titles(page, session, "我的待办 · AI 运营工作台")
 
 
+def check_read_access(browser, origin, role, failure):
+    with desktop(browser, origin) as (page, session):
+        page.add_init_script("""
+            const read = Storage.prototype.getItem
+            Storage.prototype.getItem = function (key) {
+                if (window.blockReads && this === sessionStorage) {
+                    window.blocked = true
+                    throw new DOMException('unavailable', 'SecurityError')
+                }
+                return read.call(this, key)
+            }
+            window.blockReads = %s
+        """ % ("true" if failure == "startup" else "false"))
+        page.goto(origin + ("/#/goods" if role == "cs" else "/#/inbox"))
+        actor = page.get_by_label("切换演示身份")
+        market = page.get_by_label("店铺范围")
+        if failure == "startup":
+            expect(page.get_by_text("重新选择", exact=False)).to_be_visible()
+        elif failure == "later":
+            page.evaluate("window.blockReads = true")
+        actor.select_option(role)
+        if role == "qa":
+            market.select_option("us")
+        expect(page.locator(".counter")).to_have_text("3")
+        if failure:
+            assert page.evaluate("window.blocked")
+        if role == "cs":
+            # The first route change occurs just as storage becomes readable.
+            page.evaluate("window.blockReads = false")
+            page.locator('nav a[href="#/inbox"]').click()
+            expect(page).to_have_url(origin + "/#/inbox")
+            expect(page.locator(".task")).to_have_count(3)
+        page.get_by_role("link", name="我负责 1").click()
+        expect(page).to_have_url(origin + "/#/inbox?mine=1")
+        expect(page.locator(".task")).to_have_count(1)
+        expect(actor).to_have_value(role)
+        expect(market).to_have_value("us")
+        expect(page.locator(".breadcrumb")).to_contain_text("US-109" if role == "qa" else "CS-204")
+        page.evaluate("window.blockReads = false")
+        page.get_by_role("link", name="全部 3").click()
+        expect(page.locator(".task")).to_have_count(3)
+        expect(page.locator('a[href*="JP-"]')).to_have_count(0)
+        check_titles(page, session, "我的待办 · AI 运营工作台")
+
+
+def check_missing_between_pages(browser, origin, cached, key, remove):
+    with desktop(browser, origin) as (page, session):
+        page.goto(origin + "/assets/")
+        page.evaluate("key => sessionStorage.setItem(key, key === 'demo.market' ? 'us' : 'op:us    ')", key)
+        page.add_init_script("addEventListener('pageshow', e => { window.restored = e.persisted })")
+        page.goto(origin + "/#/inbox?mine=1")
+        expect(page.get_by_label("店铺范围")).to_have_value("us")
+        if remove:
+            page.evaluate("key => sessionStorage.removeItem(key)", key)
+        page.goto(origin + "/index.html#/inbox?mine=1")
+        for back in (False, True):
+            if back:
+                page.go_back(wait_until="commit" if cached else "load")
+                assert page.evaluate("window.restored") is cached
+            if remove:
+                expect(page.get_by_text("重新选择", exact=False)).to_be_visible()
+                expect(page.locator("article, .task, .counter, .results a")).to_have_count(0)
+            else:
+                expect(page.get_by_label("店铺范围")).to_have_value("us")
+                expect(page.locator(".task")).to_have_count(1)
+                expect(page.locator(".breadcrumb")).to_contain_text("US-103")
+            expect(page.locator('a[href*="JP-"]')).to_have_count(0)
+            check_titles(page, session, "我的待办 · AI 运营工作台")
+
+
 def check_scope_history(browser, origin, cached):
+    check_no_slot(browser, origin, cached, True, navigation=False)
+    print(cached, "缺少 Navigation API 且无存储余量时，身份变更后返回核验通过")
+    for scope in ("guest", "all"):
+        check_restored_page(browser, origin, scope, cached=cached, navigation=False)
+        print(cached, scope, "缺少 Navigation API，存储正常时跨页核验通过")
+    for key in ("demo.market", "demo.scope"):
+        for remove in (True, False):
+            check_missing_between_pages(browser, origin, cached, key, remove)
+            print(cached, key, remove, "跨页前单店偏好保留与丢失核验通过")
     check_failed_identity(browser, origin, cached)
     print(cached, "身份保存失败后跨页提示与重新确认核验通过")
     for saved in ("us", "jp"):
@@ -560,6 +643,10 @@ if __name__ == "__main__":
             with pw.chromium.launch(executable_path=args.chromium,
                                     ignore_default_args=["--disable-back-forward-cache"]) as browser:
                 check_scope_history(browser, origin, cached=True)
+                for role in ("qa", "cs"):
+                    for failure in ("startup", "later", None):
+                        check_read_access(browser, origin, role, failure)
+                        print(role, failure, "读取异常与正常筛选核验通过")
                 check_search_after_filter(browser, origin)
                 print("筛选首帧打开搜索核验通过")
                 for role in ("guest", "cs"):
