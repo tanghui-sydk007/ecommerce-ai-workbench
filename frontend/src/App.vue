@@ -68,6 +68,10 @@ const current = computed(() => {
   if (target) return visible.value.find(t => t.workspace === target.workspace && t.id === target.id)
   return queue.value[0]
 })
+const detailTitle = computed(() => {
+  const task = route.value.target && current.value
+  return task ? `${pages[task.workspace]} · ${task.id}` : undefined
+})
 const ticket = computed(() => desk.value?.tasks.find(t => t === current.value))
 const product = computed(() => ticket.value?.workspace === 'goods' ? ticket.value : undefined)
 const productKey = computed(() => [desk.value?.merchant, member.value, product.value?.id,
@@ -137,13 +141,15 @@ watch(desk, (value, previous) => {
     reverse.value = false
   }
 })
-watch(heading, title => { document.title = title + ' · AI 运营工作台' }, { immediate: true })
+watch(() => detailTitle.value ?? heading.value, title => {
+  document.title = title + ' · AI 运营工作台'
+}, { immediate: true })
 watch(actor, () => { market.value = markets.value[0] ?? 'all' })
-watch([actor, market], () => {
+watch([actor, market], ([nextActor], [previousActor]) => {
   // Never carry an open source or search across a demo scope change.
   if (search.value?.open) search.value.close()
   query.value = ''
-  const path = listLink(page.value)
+  const path = listLink(page.value, nextActor === previousActor && route.value.mine)
   history.replaceState(null, '', path)
   route.value = readRoute(path)
   try {
@@ -308,7 +314,8 @@ onUnmounted(() => {
       </section>
       <TaskDetail v-if="current" :key="[member, market, current.id, ticket?.evidenceRevision].join('-')" :task="current"
                   :shared="shared" :recheck="shared ? reload : undefined"
-                  :return-url="listLink(page, route.mine)" :origin="heading" :explicit="!!route.target">
+                  :return-url="listLink(page, route.mine)" :origin="heading" :detail-title="detailTitle"
+                  :outside-list="page !== 'settings' && !queue.includes(current)">
         <div v-if="product" class="product-links" aria-label="商品操作">
           <a v-if="importsLink" :href="importsLink"><Document />商品资料核对<ArrowRight /></a>
           <a v-if="reviewLink" :href="reviewLink"><Tickets />审定与供货<ArrowRight /></a>

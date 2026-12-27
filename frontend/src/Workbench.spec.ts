@@ -46,6 +46,7 @@ it('待办、搜索与业务页指向同一记录，从筛选外的记录返回�
   expect(location.hash).toBe('#/inbox?mine=1')
   expect(document.querySelector('.items')?.textContent).toBe(original)
   await follow('.task[href*="US-103"]')
+  expect(document.querySelector('.breadcrumb')?.textContent).not.toContain('不在当前列表中')
   const title = document.querySelector('article h2')!.textContent
   expect(document.querySelector('.sources')?.textContent).toContain('新批说明书 B2')
   await follow('nav a[href="#/goods"]')
@@ -53,6 +54,61 @@ it('待办、搜索与业务页指向同一记录，从筛选外的记录返回�
   expect(document.querySelector('article h2')?.textContent).toBe(title)
   await follow('nav a[href="#/cases"]')
   expect(document.querySelector('.task[href*="US-103"]')).toBeNull()
+})
+
+it('跨模块打开列表外记录，刷新仍标明所属模块，返回原筛选', async () => {
+  mount('#/goods?mine=1')
+  const original = document.querySelector('.items')!.textContent
+  await follow('.results a[href*="CS-204"]')
+  expect(location.hash).toBe('#/cases/CS-204?from=goods&mine=1')
+  function checkDetail() {
+    expect(document.title).toContain('问题处理 · CS-204')
+    expect(document.querySelector('.breadcrumb')?.textContent).toContain('问题处理 · CS-204')
+    expect(document.querySelector('article')?.textContent).toContain('不在当前列表中')
+    expect(document.querySelector('.task[aria-current="true"]')).toBeNull()
+    expect(document.querySelector('.items')?.textContent).toBe(original)
+  }
+  checkDetail()
+  app.unmount()
+  mount(location.hash)
+  checkDetail()
+  await follow('.breadcrumb a')
+  expect(location.hash).toBe('#/goods?mine=1')
+  expect(document.querySelector('.items')?.textContent).toBe(original)
+  expect(document.querySelector('article')?.textContent).not.toContain('不在当前列表中')
+  expect(document.title).not.toContain('CS-204')
+})
+
+it('只切店铺时保留我负责，清除原详情和搜索，切换身份时仍重置', async () => {
+  sessionStorage.setItem('demo.market', 'us')
+  mount('#/inbox?mine=1', 'qa')
+  const input = document.querySelector<HTMLInputElement>('.dialog-head input')!
+  input.value = 'CS-204'
+  input.dispatchEvent(new Event('input'))
+  await nextTick()
+  await follow('.results a[href*="CS-204"]')
+  await choose('店铺范围', 'jp')
+  expect(location.hash).toBe('#/inbox?mine=1')
+  expect(input.value).toBe('')
+  expect(document.querySelectorAll('.task')).toHaveLength(1)
+  expect(document.querySelector('.breadcrumb')?.textContent).toContain('JP-117')
+  expect(document.querySelector('.results a[href*="CS-204"]')).toBeNull()
+  await choose('切换演示身份', 'op')
+  expect(location.hash).toBe('#/inbox')
+  expect(document.querySelectorAll('.task')).toHaveLength(5)
+})
+
+it('新店没有我负责的事项时保留空列表，主动查看全部才显示其他人的事项', async () => {
+  sessionStorage.setItem('demo.market', 'jp')
+  mount('#/cases/JP-024?from=cases&mine=1')
+  await choose('店铺范围', 'us')
+  expect(location.hash).toBe('#/cases?mine=1')
+  expect(document.querySelector('.filters [aria-current="true"]')?.textContent).toContain('我负责 0')
+  expect(document.querySelector('.items')?.textContent).toContain('暂无匹配事项')
+  expect(document.querySelector('article, .task')).toBeNull()
+  await follow('.items .empty a')
+  expect(location.hash).toBe('#/cases')
+  expect(document.querySelector('.breadcrumb')?.textContent).toContain('CS-204')
 })
 
 it('客服只看美国站，原文和同款提示均不带出日本站记录', async () => {
@@ -71,6 +127,7 @@ it.each(['#/cases/JP-024?from=inbox&actor=op', '#/goods/CS-204', '#/cases/missin
     mount(hash, 'cs')
     expect(document.querySelector('article')).toBeNull()
     expect(document.body.textContent).toContain('无法打开')
+    expect(document.title).not.toMatch(/JP-024|CS-204|missing/)
     expect(document.body.textContent).not.toContain('45 mm')
   },
 )
