@@ -167,6 +167,112 @@ def check_full_storage(browser, origin, role):
             check_denied(page, session, role)
 
 
+# 首次启动前填满存储。保留少量余量、完全没有余量和只有一项旧偏好分别核验。
+STARTUP_CASES = (
+    ({}, 15, "guest"),
+    ({}, 13, "us"),
+    ({"actor": "op"}, 0, "cs"),
+    ({"market": "jp"}, 0, "us"),
+    ({"actor": "op"}, 0, None),
+    ({"market": "jp"}, 0, None),
+    ({}, 0, None),
+    ({"actor": "op", "market": "jp"}, 0, None),
+    ({"actor": "op", "market": "all"}, 0, "guest"),
+)
+
+
+def check_startup(browser, origin, legacy, room, choice):
+    with desktop(browser, origin) as (page, session):
+        page.goto(origin + "/assets/")
+        page.evaluate("""([legacy, room]) => {
+            for (const [key, value] of Object.entries(legacy)) sessionStorage.setItem('demo.' + key, value)
+            sessionStorage.setItem('keep', 'untouched')
+            if (room) sessionStorage.setItem('pad', 'x'.repeat(room - 3))
+        }""", [legacy, room])
+        fill_session_storage(page)
+        page.evaluate("sessionStorage.removeItem('pad')")
+        page.add_init_script("addEventListener('pageshow', e => { window.restored = e.persisted })")
+        page.goto(origin + "/#/inbox")
+        identity = page.get_by_label("切换演示身份")
+        market = page.get_by_label("店铺范围")
+        expect(identity).to_have_value("op")
+        expect(market).to_have_value(legacy.get("market", "all"))
+        if choice:
+            (market if choice == "us" else identity).select_option(choice)
+        actor = choice if choice in ("guest", "cs") else "op"
+        shop = "us" if choice in ("us", "cs") else legacy.get("market", "all")
+
+        def check_scope():
+            expect(identity).to_have_value(actor)
+            if actor == "guest":
+                expect(page.locator("article, .task, .counter, .results a")).to_have_count(0)
+            else:
+                expect(market).to_have_value(shop)
+                expect(page.locator(".task")).to_have_count({"us": 3, "jp": 2, "all": 5}[shop])
+                if shop == "us":
+                    expect(page.locator('a[href*="JP-"]')).to_have_count(0)
+                if shop == "jp":
+                    expect(page.locator('a[href*="US-"], a[href*="CS-"]')).to_have_count(0)
+            assert page.evaluate("sessionStorage.getItem('keep')") == "untouched"
+
+        check_scope()
+        page.reload()
+        check_scope()
+        if not choice:
+            open_detail(page, "JP-024")
+        link = page.url
+        page.goto(origin + "/index.html#/inbox")
+        check_scope()
+        page.go_back(wait_until="commit")
+        expect(page).to_have_url(link)
+        assert page.evaluate("window.restored"), "未命中首次打开的缓存页"
+        check_scope()
+        if not choice:
+            expect(page.locator("article .breadcrumb")).to_contain_text("问题处理 · JP-024")
+            check_titles(page, session, "问题处理 · AI 运营工作台")
+        else:
+            check_titles(page, session, "我的待办 · AI 运营工作台")
+
+
+def check_retry(browser, origin, saved, local):
+    with desktop(browser, origin) as (page, session):
+        page.add_init_script("addEventListener('pageshow', e => { window.restored = e.persisted })")
+        page.goto(origin + "/#/inbox")
+        market = page.get_by_label("店铺范围")
+        market.select_option(saved)
+        # 已有定长槽位时正常替换不增加配额。只让本页这次写入失败。
+        page.evaluate("""() => {
+            const write = Storage.prototype.setItem
+            window.resumeWrites = () => { Storage.prototype.setItem = write }
+            Storage.prototype.setItem = () => {
+                window.failedWrite = true
+                throw new DOMException('full', 'QuotaExceededError')
+            }
+        }""")
+        market.select_option(local)
+        page.evaluate("window.resumeWrites()")
+        assert page.evaluate("window.failedWrite")
+        expect(market).to_have_value(local)
+        page.goto(origin + "/index.html#/inbox")
+        expect(market).to_have_value(saved)
+        page.go_back(wait_until="commit")
+        assert page.evaluate("window.restored")
+        expect(market).to_have_value(local)
+        page.go_forward(wait_until="commit")
+        expect(market).to_have_value(saved)
+        market.select_option("all")
+        market.select_option(saved)
+        page.reload()
+        expect(market).to_have_value(saved)
+        page.go_back(wait_until="commit")
+        assert page.evaluate("window.restored")
+        expect(market).to_have_value(saved)
+        expect(page.locator(".task")).to_have_count(2 if saved == "jp" else 3)
+        expect(page.locator(".breadcrumb")).to_contain_text("JP-024" if saved == "jp" else "US-103")
+        expect(page.locator('a[href*="JP-"]' if saved == "us" else 'a[href*="US-"]')).to_have_count(0)
+        check_titles(page, session, "我的待办 · AI 运营工作台")
+
+
 def check_consecutive(browser, origin, forward):
     with desktop(browser, origin) as (page, session):
         inbox = origin + "/#/inbox"
@@ -233,6 +339,12 @@ if __name__ == "__main__":
                 for scope in scopes:
                     check_restored_page(browser, origin, scope, cached=True, full=True)
                     print(scope, "写满后跨文档恢复核验通过")
+                for legacy, room, choice in STARTUP_CASES:
+                    check_startup(browser, origin, legacy, room, choice)
+                    print(legacy, room, choice, "首次存储不足时刷新与恢复核验通过")
+                for saved, local in (("jp", "us"), ("us", "jp")):
+                    check_retry(browser, origin, saved, local)
+                    print(saved, local, "写入失败后保留本页选择、另一页重新保存同值核验通过")
                 for forward in (False, True):
                     check_consecutive(browser, origin, forward)
                     print("连续前进" if forward else "连续后退", "受限与恢复可见的标题核验通过")

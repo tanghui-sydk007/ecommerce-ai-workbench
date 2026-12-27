@@ -189,6 +189,50 @@ it('保存店铺失败后保留本页范围，另一页后来成功切到访客�
   expect(document.querySelector('article, .task, .results a')).toBeNull()
 })
 
+it.each([['jp', 'us'], ['us', 'jp']] as const)('切店写入失败后，另一页重新保存 %s 仍覆盖本页的 %s', async (saved, local) => {
+  mount('#/inbox')
+  await choose('店铺范围', saved)
+  await withFullStorage(() => choose('店铺范围', local))
+  const selected = () => document.querySelector<HTMLSelectElement>('[aria-label="店铺范围"]')!.value
+  await restoreCachedPage()
+  expect(selected()).toBe(local)
+  await restoreCachedPage(() => {
+    const other = createPreviewScope()
+    other.read('open')
+    other.save('op', 'all')
+    other.save('op', saved)
+  })
+  expect(selected()).toBe(saved)
+  expect(document.querySelector('.breadcrumb')?.textContent).toContain(saved === 'jp' ? 'JP-024' : 'US-103')
+  expect(document.querySelector(local === 'jp' ? 'a[href*="JP-"]' : 'a[href*="US-"]')).toBeNull()
+})
+
+it.each([['qa', null], [null, 'jp'], [null, null]])('无法预留时，未改变的偏好 %s / %s 不会在后退时变成访客', async (role, shop) => {
+  history.replaceState(null, '', '#/cases/JP-024')
+  if (role) sessionStorage.setItem('demo.actor', role)
+  if (shop) sessionStorage.setItem('demo.market', shop)
+  await withFullStorage(() => {
+    app = createApp(App)
+    app.mount(document.body)
+  })
+  await restoreCachedPage()
+  expect(document.querySelector<HTMLSelectElement>('[aria-label="切换演示身份"]')?.value).toBe(role ?? 'op')
+  expect(document.querySelector<HTMLSelectElement>('[aria-label="店铺范围"]')?.value).toBe(shop ?? 'all')
+  expect(document.querySelector('article')?.textContent).toContain('JP-024')
+})
+
+it('写入失败后刷新本页仍保持受限，其他文档成功保存后再按保存值恢复', async () => {
+  mount('#/inbox')
+  await choose('店铺范围', 'jp')
+  await withFullStorage(() => choose('切换演示身份', 'guest'))
+  app.unmount()
+  app = createApp(App)
+  app.mount(document.body)
+  expect(document.querySelector('article, .task, .results a')).toBeNull()
+  await restoreCachedPage(() => createPreviewScope().save('op', 'jp'))
+  expect(document.querySelector('article')?.textContent).toContain('JP-024')
+})
+
 it('首次打开时无法预留空间也保留原来的受限身份', async () => {
   sessionStorage.setItem('demo.actor', 'guest')
   await withFullStorage(() => {
