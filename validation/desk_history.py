@@ -1027,6 +1027,81 @@ def check_forced_replay(browser, origin, cached, after_save):
         check_saved_us(page, session, "cs")
 
 
+def check_legacy_guest(browser, origin, legacy, cached, route):
+    # Use a real develop build at the alternate entry, sharing the tab's
+    # origin. All preference changes below go through the two pages' controls.
+    with desktop(browser, origin) as (page, session):
+        page.route(origin + "/index.html", lambda r: r.fulfill(path=legacy / "index.html"))
+        for asset in (legacy / "assets").iterdir():
+            page.route(origin + "/assets/" + asset.name, lambda r, _request, file=asset: r.fulfill(path=file))
+        page.add_init_script("addEventListener('pageshow', e => { window.restored = e.persisted })")
+        older = origin + "/index.html#/inbox"
+        current = origin + "/#/inbox"
+        actor = page.get_by_label("切换演示身份")
+        market = page.get_by_label("店铺范围")
+        wait = "commit" if cached else "load"
+
+        page.goto(older)
+        actor.select_option("guest")
+        expect(page.locator(".task, article")).to_have_count(0)
+        page.goto(current)
+        actor.select_option("op")
+        market.select_option("jp")
+        page.reload()
+        expect(page.locator(".task")).to_have_count(2)
+
+        if route == "forward":
+            page.go_back(wait_until=wait)
+            expect(page).to_have_url(older)
+        else:
+            page.goto(older)
+        if route != "unchanged":
+            actor.select_option("qa")
+            actor.select_option("guest")
+            expect(page.locator(".task, article")).to_have_count(0)
+        if route == "detail":
+            page.goto(origin + "/#/cases/JP-024")
+        else:
+            move = page.go_forward if route == "forward" else page.go_back
+            move(wait_until=wait)
+            expect(page).to_have_url(current)
+            assert page.evaluate("window.restored") is cached
+
+        def search(code, count):
+            page.keyboard.press("Control+k")
+            page.locator("dialog[open] input").fill(code)
+            expect(page.locator(".results a")).to_have_count(count)
+            page.keyboard.press("Escape")
+
+        if route != "unchanged":
+            for reload in (False, True):
+                if reload:
+                    page.reload()
+                expect(actor).to_have_value("guest")
+                expect(page.locator(".task, article, .counter, .sources")).to_have_count(0)
+                expect(page.locator("body")).not_to_contain_text("45 mm")
+                title = "AI 运营工作台" if route == "detail" else "我的待办 · AI 运营工作台"
+                check_titles(page, session, title)
+                search("JP-024", 0)
+            actor.select_option("op")
+            market.select_option("jp")
+        expect(market).to_have_value("jp")
+        expect(page.locator(".task")).to_have_count(2)
+        search("JP-024", 1)
+        market.select_option("us")
+        page.reload()
+        check_saved_us(page, session, "op")
+        search("JP-024", 0)
+        search("CS-204", 1)
+
+
+def check_legacy_entries(browser, origin, legacy, cached):
+    if legacy:
+        for route in ("forward", "back", "detail", "unchanged"):
+            check_legacy_guest(browser, origin, legacy, cached, route)
+            print(cached, route, "旧页访客与未改选、切店搜索对照通过")
+
+
 def check_scope_history(browser, origin, cached):
     for setup in ("both", "retry", "market", "actor", "room"):
         check_legacy_save(browser, origin, cached, setup)
@@ -1145,6 +1220,7 @@ def check_consecutive(browser, origin, forward):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--chromium")
+    parser.add_argument("--legacy-dist", type=Path, help="同源对照用的旧版 frontend/dist")
     args = parser.parse_args()
     if not __debug__ or not (DIST / "index.html").is_file():
         parser.error("请先构建前端并启用 Python 断言。")
@@ -1156,6 +1232,7 @@ if __name__ == "__main__":
             scopes = ("guest", "cs", "us", "all")
             # 未命中缓存时，浏览器仍可能单独恢复旧的表单值。
             with pw.chromium.launch(executable_path=args.chromium, args=["--disable-back-forward-cache"]) as browser:
+                check_legacy_entries(browser, origin, args.legacy_dist, cached=False)
                 check_scope_history(browser, origin, cached=False)
                 for scope in scopes:
                     check_restored_page(browser, origin, scope, cached=False)
@@ -1163,6 +1240,7 @@ if __name__ == "__main__":
             # Playwright 默认禁用了前进后退缓存，恢复用例必须实际命中缓存。
             with pw.chromium.launch(executable_path=args.chromium,
                                     ignore_default_args=["--disable-back-forward-cache"]) as browser:
+                check_legacy_entries(browser, origin, args.legacy_dist, cached=True)
                 check_scope_history(browser, origin, cached=True)
                 for crossing in (True, False):
                     for failure in (True, False):

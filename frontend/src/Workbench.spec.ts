@@ -349,6 +349,40 @@ it.each([['qa', null], [null, 'jp']])('无法预留时，未改变的偏好 %s /
   expect(document.querySelector('article')?.textContent).toContain('JP-024')
 })
 
+it.each(['restore', 'reload', 'open'])('旧页再次写回相同访客偏好，%s 不得恢复原店详情', async mode => {
+  const legacy = (actor: string) => {
+    sessionStorage.setItem('demo.actor', actor)
+    sessionStorage.setItem('demo.market', 'all')
+  }
+  legacy('guest')
+  mount('#/inbox', 'guest')
+  await choose('切换演示身份', 'op')
+  await choose('店铺范围', 'jp')
+  await follow('.task')
+  remount()
+  expect(document.querySelector('.breadcrumb')?.textContent).toContain('JP-024')
+
+  const returnToGuest = () => {
+    legacy('qa')
+    legacy('guest')
+  }
+  if (mode === 'restore') await restoreCachedPage(returnToGuest)
+  else {
+    returnToGuest()
+    if (mode === 'open') history.replaceState(null, '', location.href)
+    remount()
+  }
+  expect(document.querySelector('article, .task, .counter, .results a')).toBeNull()
+  expect(document.title).toBe('AI 运营工作台')
+  remount()
+  expect(document.querySelector('article, .task, .counter, .results a')).toBeNull()
+  await choose('切换演示身份', 'op')
+  await choose('店铺范围', 'us')
+  remount()
+  expect(document.querySelectorAll('.task')).toHaveLength(3)
+  expect(document.querySelector('a[href*="JP-"]')).toBeNull()
+})
+
 it.each(['guest', 'cs', 'us'])('已存日店后旧页面改选 %s，返回和重载不显示旧日店', async choice => {
   mount('#/inbox?mine=1')
   await choose('店铺范围', 'jp')
