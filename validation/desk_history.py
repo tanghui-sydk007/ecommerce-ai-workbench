@@ -338,6 +338,115 @@ def check_retry(browser, origin, saved, local):
         check_titles(page, session, "我的待办 · AI 运营工作台")
 
 
+def check_recreated(browser, origin, cached, saved):
+    # New document removes the preference and explicitly saves the original shop.
+    with desktop(browser, origin) as (page, session):
+        page.add_init_script("addEventListener('pageshow', e => { window.restored = e.persisted })")
+        page.goto(origin + "/#/inbox")
+        market = page.get_by_label("店铺范围")
+        market.select_option(saved)
+        fail_selection(page, market, "all")
+        expect(page.locator(".task")).to_have_count(5)
+        page.goto(origin + "/index.html#/inbox")
+        expect(market).to_have_value(saved)
+        page.evaluate("sessionStorage.removeItem('demo.scope')")
+        market.select_option(saved)
+        page.reload()
+        expect(market).to_have_value(saved)
+        page.go_back(wait_until="commit" if cached else "load")
+        assert page.evaluate("window.restored") is cached
+        for reload in (False, True):
+            if reload:
+                page.reload()
+            expect(market).to_have_value(saved)
+            expect(page.locator(".task")).to_have_count(2 if saved == "jp" else 3)
+            expect(page.locator('a[href*="JP-"]' if saved == "us" else 'a[href*="US-"]')).to_have_count(0)
+            check_titles(page, session, "我的待办 · AI 运营工作台")
+
+
+def check_no_slot(browser, origin, cached, change):
+    with desktop(browser, origin) as (page, session):
+        page.goto(origin + "/assets/")
+        fill_session_storage(page)
+        page.add_init_script("addEventListener('pageshow', e => { window.restored = e.persisted })")
+        page.goto(origin + "/#/inbox")
+        open_detail(page, "JP-024")
+        link = page.url
+        page.goto(origin + "/index.html#/inbox")
+        actor = page.get_by_label("切换演示身份")
+        expect(actor).to_have_value("op")
+        if change:
+            actor.select_option("guest")
+            expect(page.locator("article, .task")).to_have_count(0)
+        page.go_back(wait_until="commit" if cached else "load")
+        expect(page).to_have_url(link)
+        assert page.evaluate("window.restored") is cached
+        for reload in (False, True):
+            if reload:
+                page.reload()
+            if change:
+                expect(actor).to_have_value("guest")
+                check_denied(page, session, "guest")
+                expect(page.get_by_text("重新选择", exact=False)).to_be_visible()
+            else:
+                expect(page.locator("article .breadcrumb")).to_contain_text("问题处理 · JP-024")
+                check_titles(page, session, "问题处理 · AI 运营工作台")
+        page.go_forward(wait_until="commit" if cached else "load")
+        expect(actor).to_have_value("guest" if change else "op")
+        expect(page.locator(".task")).to_have_count(0 if change else 5)
+
+
+def check_same_url(browser, origin, role):
+    with desktop(browser, origin) as (page, session):
+        page.goto(origin + "/assets/")
+        fill_session_storage(page)
+        page.goto(origin + "/#/inbox")
+        page.evaluate("history.pushState(null, '', location.href)")
+        actor = page.get_by_label("切换演示身份")
+        actor.select_option(role)
+        page.evaluate("addEventListener('popstate', () => { window.popped = true }, {once: true})")
+        page.go_back()
+        page.wait_for_function("window.popped")
+        expect(actor).to_have_value(role)
+        page.reload()
+        expect(actor).to_have_value(role)
+        expect(page.locator(".task")).to_have_count(0 if role == "guest" else 3)
+        expect(page.locator('a[href*="JP-"]')).to_have_count(0)
+        check_titles(page, session, "我的待办 · AI 运营工作台")
+
+
+def check_missing_reload(browser, origin, choice):
+    with desktop(browser, origin) as (page, session):
+        page.goto(origin + "/#/inbox")
+        actor = page.get_by_label("切换演示身份")
+        if choice == "us":
+            page.get_by_label("店铺范围").select_option(choice)
+        else:
+            actor.select_option(choice)
+        expect(page.locator('a[href*="JP-"]')).to_have_count(0)
+        page.evaluate("sessionStorage.clear()")
+        for _ in range(2):
+            page.reload()
+            expect(actor).to_have_value("guest")
+            expect(page.locator("article, .task, .counter, .results a")).to_have_count(0)
+            expect(page.get_by_text("重新选择", exact=False)).to_be_visible()
+        actor.select_option("op")
+        expect(page.get_by_text("重新选择", exact=False)).to_have_count(0)
+        page.reload()
+        expect(page.locator(".task")).to_have_count(5)
+        open_detail(page, "JP-024")
+        check_titles(page, session, "问题处理 · AI 运营工作台")
+
+
+def check_scope_history(browser, origin, cached):
+    for saved in ("us", "jp"):
+        check_recreated(browser, origin, cached, saved)
+        print(saved, cached, "删除后重新保存原店核验通过")
+    for change in (True, False):
+        check_no_slot(browser, origin, cached, change)
+        print(change, cached, "无保存空间时跨文档返回核验通过")
+
+
 def check_consecutive(browser, origin, forward):
     with desktop(browser, origin) as (page, session):
         inbox = origin + "/#/inbox"
@@ -386,12 +495,20 @@ if __name__ == "__main__":
             scopes = ("guest", "cs", "us", "all")
             # 未命中缓存时，浏览器仍可能单独恢复旧的表单值。
             with pw.chromium.launch(executable_path=args.chromium, args=["--disable-back-forward-cache"]) as browser:
+                check_scope_history(browser, origin, cached=False)
                 for scope in scopes:
                     check_restored_page(browser, origin, scope, cached=False)
                     print(scope, "跨文档重新加载核验通过")
             # Playwright 默认禁用了前进后退缓存，恢复用例必须实际命中缓存。
             with pw.chromium.launch(executable_path=args.chromium,
                                     ignore_default_args=["--disable-back-forward-cache"]) as browser:
+                check_scope_history(browser, origin, cached=True)
+                for role in ("guest", "cs"):
+                    check_same_url(browser, origin, role)
+                    print(role, "同址后退再刷新核验通过")
+                for choice in ("guest", "cs", "us"):
+                    check_missing_reload(browser, origin, choice)
+                    print(choice, "偏好丢失重载与重新选择核验通过")
                 for role in ("guest", "admin", "cs", "op"):
                     check(browser, origin, role)
                     print(role, "前进后退与标题核验通过")

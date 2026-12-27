@@ -268,6 +268,62 @@ it('有预留记录后清空偏好不能当成从未预留', async () => {
   expect(document.querySelector('article, .task, .results a')).toBeNull()
 })
 
+function remount() {
+  app.unmount()
+  app = createApp(App)
+  app.mount(document.body)
+}
+
+it.each(['us', 'jp'] as const)('写失败后另一页删除再保存 %s，页面重建不恢复旧的全部店铺', async shop => {
+  mount('#/inbox')
+  await choose('店铺范围', shop)
+  await withFullStorage(() => choose('店铺范围', 'all'))
+  expect(document.querySelectorAll('.task')).toHaveLength(5)
+  sessionStorage.clear()
+  createPreviewScope().save('op', shop)
+  remount()
+  expect(document.querySelector<HTMLSelectElement>('[aria-label="店铺范围"]')?.value).toBe(shop)
+  expect(document.querySelectorAll('.task')).toHaveLength(shop === 'us' ? 3 : 2)
+})
+
+it.each(['guest', 'cs', 'us'] as const)('保存的受限范围 %s 丢失后，重载先提示重新选择', async choice => {
+  mount('#/inbox')
+  await choose(choice === 'us' ? '店铺范围' : '切换演示身份', choice)
+  sessionStorage.clear()
+  for (let i = 0; i < 2; i++) {
+    remount()
+    expect(document.querySelector('article, .task, .counter, .results a')).toBeNull()
+    expect(document.body.textContent).toContain('重新选择')
+  }
+  await choose('切换演示身份', 'op')
+  remount()
+  expect(document.body.textContent).not.toContain('重新选择')
+  expect(document.querySelectorAll('.task')).toHaveLength(5)
+})
+
+it('同址后退只触发 popstate 时，刷新仍使用本页未保存的访客身份', async () => {
+  mount('#/inbox')
+  const previous = history.state
+  history.pushState(null, '', location.href)
+  await withFullStorage(() => choose('切换演示身份', 'guest'))
+  history.replaceState(previous, '', location.href)
+  window.dispatchEvent(new PopStateEvent('popstate', { state: previous }))
+  remount()
+  expect(document.querySelector('article, .task, .results a')).toBeNull()
+})
+
+it('只有旧版店铺偏好时，丢失店铺再刷新不能回到全部店铺', () => {
+  sessionStorage.setItem('demo.market', 'us')
+  history.replaceState(null, '', '#/cases/JP-024')
+  app = createApp(App)
+  app.mount(document.body)
+  expect(document.body.textContent).toContain('当前范围无法打开')
+  sessionStorage.removeItem('demo.market')
+  remount()
+  expect(document.querySelector('article, a[href*="JP-"]')).toBeNull()
+  expect(document.body.textContent).toContain('重新选择')
+})
+
 it('首次打开时无法预留空间也保留原来的受限身份', async () => {
   sessionStorage.setItem('demo.actor', 'guest')
   await withFullStorage(() => {
