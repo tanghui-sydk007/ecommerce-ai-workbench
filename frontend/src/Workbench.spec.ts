@@ -370,6 +370,44 @@ it.each([false, true])('没有导航接口，另一页切访客写失败后旧�
   expect(document.querySelectorAll('.task')).toHaveLength(2)
 })
 
+it('缺少导航接口且两页先后保存失败，本页临时店铺不能盖过另一页切访客', async () => {
+  vi.stubGlobal('navigation', undefined)
+  mount('#/inbox')
+  await choose('店铺范围', 'jp')
+  await withFullStorage(() => choose('店铺范围', 'all'))
+  await restoreCachedPage()
+  expect(document.querySelectorAll('.task')).toHaveLength(5)
+  await withFullStorage(() => restoreCachedPage(() => {
+    const other = createPreviewScope()
+    expect(other.read('open')).toEqual(['op', 'jp'])
+    other.save('guest', 'all')
+  }))
+  for (const reload of [false, true]) {
+    if (reload) remount()
+    expect(document.querySelector('article, .task, .counter, .results a')).toBeNull()
+    expect(document.body.textContent).toContain('重新选择')
+  }
+})
+
+it('仅店铺记录写失败时，另一页仍能确认原店铺，本页保留临时选择', async () => {
+  mount('#/inbox?mine=1')
+  await choose('店铺范围', 'jp')
+  const setItem = Storage.prototype.setItem
+  const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
+    if (key === 'demo.scope') throw new DOMException('full', 'QuotaExceededError')
+    setItem.call(this, key, value)
+  })
+  try {
+    await choose('店铺范围', 'us')
+  } finally {
+    write.mockRestore()
+  }
+  expect(createPreviewScope().read('open')).toEqual(['op', 'jp'])
+  await restoreCachedPage()
+  expect(document.querySelector('.breadcrumb')?.textContent).toContain('US-103')
+  expect(document.querySelectorAll('.task')).toHaveLength(1)
+})
+
 it('写入失败后刷新本页仍保持受限，其他文档成功保存后再按保存值恢复', async () => {
   mount('#/inbox')
   await choose('店铺范围', 'jp')
