@@ -569,19 +569,29 @@ def check_new_preference(browser, origin, cached):
 def check_cross_page(browser, origin, cached, kind, action, direct=False):
     with desktop(browser, origin) as (page, session):
         page.add_init_script("addEventListener('pageshow', e => { window.restored = e.persisted })")
-        if kind == "no-api":
+        crossing = kind in ("foreign", "full", "reserved", "legacy-full", "blocked")
+        if kind == "blocked":
+            page.add_init_script("""Object.defineProperty(window, 'localStorage', {
+                get() { throw new DOMException('blocked', 'SecurityError') }
+            })""")
+        if kind in ("no-api", "no-room"):
             page.add_init_script("Object.defineProperty(window, 'navigation', {value: undefined})")
-        if kind == "full":
+        if kind in ("full", "legacy-full", "no-room"):
             page.goto(origin + "/assets/")
-            fill_session_storage(page)
+            if kind != "full":
+                page.evaluate("sessionStorage.setItem('demo.market', 'jp')")
+            if kind != "legacy-full":
+                fill_session_storage(page)
         page.goto(origin + "/#/inbox?mine=1")
         actor = page.get_by_label("切换演示身份")
         market = page.get_by_label("店铺范围")
-        if kind != "full":
+        if kind in ("reserved", "legacy-full"):
+            fill_session_storage(page)
+        elif kind not in ("full", "no-room"):
             market.select_option("jp")
         open_detail(page, "JP-024")
         link = page.url
-        if kind in ("foreign", "full"):
+        if crossing:
             # A second origin in the same tab splits the Navigation API history.
             # Fulfil this one document locally. No request leaves the test browser.
             bridge = origin.replace("127.0.0.1", "localhost") + "/bridge"
@@ -613,7 +623,7 @@ def check_cross_page(browser, origin, cached, kind, action, direct=False):
             page.evaluate("history.go(-2)")
             page.wait_for_url(link, wait_until="commit" if cached else "load")
         else:
-            if kind in ("foreign", "full"):
+            if crossing:
                 page.go_back(wait_until="commit" if cached else "load")
                 expect(page).to_have_url(bridge)
             page.go_back(wait_until="commit" if cached else "load")
@@ -639,6 +649,8 @@ def check_cross_page(browser, origin, cached, kind, action, direct=False):
                 check_denied(page, session, "guest")
                 expect(page.locator(".task, .counter, .results a")).to_have_count(0)
         if action:
+            if kind == "no-room":
+                page.evaluate("sessionStorage.clear()")
             if actor.input_value() == "guest":
                 actor.select_option("op")
             market.select_option("jp")
@@ -695,6 +707,7 @@ def check_identical_entries(browser, origin, direction, access):
 
 CROSS_PAGE_CASES = (
     ("legacy", "guest"), ("legacy", "us"), ("legacy", None),
+    ("no-room", "failed"), ("reserved", "guest"), ("legacy-full", "guest"), ("blocked", "guest"),
     ("no-api", "failed"), ("no-api", "guest"), ("no-api", None), ("notify", "failed"),
     ("full", "guest"), ("full", "us"),
     ("foreign", "guest"), ("foreign", "us"), ("foreign", None),
