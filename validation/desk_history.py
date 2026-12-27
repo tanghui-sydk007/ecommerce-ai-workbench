@@ -566,6 +566,144 @@ def check_new_preference(browser, origin, cached):
         check_titles(page, session, "我的待办 · AI 运营工作台")
 
 
+def visit_bridge(page, origin):
+    # A different origin splits the same-tab navigation log. Serve it locally.
+    bridge = origin.replace("127.0.0.1", "localhost") + "/bridge"
+    page.route(bridge, lambda r: r.fulfill(content_type="text/html", body="<title>Bridge</title>"))
+    page.goto(bridge)
+    assert page.evaluate("location.origin") != origin
+    return bridge
+
+
+def check_hidden(page, session, *, prompt):
+    check_denied(page, session, "guest")
+    expect(page.locator(".task, .counter, .sources, .results a")).to_have_count(0)
+    if prompt:
+        expect(page.get_by_text("重新选择", exact=False)).to_be_visible()
+
+
+def check_fresh_detail(page, session, origin, prompt=True):
+    # A new document has no previous history.state for this URL.
+    page.goto(origin + "/index.html#/cases/JP-024")
+    check_hidden(page, session, prompt=prompt)
+    page.reload()
+    check_hidden(page, session, prompt=prompt)
+    page.get_by_label("切换演示身份").select_option("op")
+    page.get_by_label("店铺范围").select_option("jp")
+    page.reload()
+    expect(page.locator(".task")).to_have_count(2)
+    expect(page.get_by_text("重新选择", exact=False)).to_have_count(0)
+    open_detail(page, "JP-024")
+    check_titles(page, session, "问题处理 · AI 运营工作台")
+
+
+def check_guest_return(browser, origin, cached, refresh):
+    with desktop(browser, origin) as (page, session):
+        page.add_init_script("addEventListener('pageshow', e => { window.restored = e.persisted })")
+        page.goto(origin + "/#/inbox")
+        page.get_by_label("店铺范围").select_option("jp")
+        open_detail(page, "JP-024")
+        link = page.url
+        bridge = visit_bridge(page, origin)
+        page.goto(origin + "/index.html#/inbox")
+        if refresh:
+            page.reload()
+        page.get_by_label("切换演示身份").select_option("guest")
+        expect(page.locator(".task, article")).to_have_count(0)
+        page.go_back(wait_until="commit" if cached else "load")
+        expect(page).to_have_url(bridge)
+        page.go_back(wait_until="commit" if cached else "load")
+        expect(page).to_have_url(link)
+        assert page.evaluate("window.restored") is cached
+        # Check after the browser can deliver storage events queued before reload.
+        page.evaluate("new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
+        check_hidden(page, session, prompt=cached)
+        page.keyboard.press("Control+k")
+        page.locator("dialog[open] input").fill("JP-024")
+        expect(page.locator(".results a")).to_have_count(0)
+        page.keyboard.press("Escape")
+        check_fresh_detail(page, session, origin, prompt=cached)
+
+
+def check_agent_transfer(browser, origin, crossing, failure):
+    with desktop(browser, origin) as (page, session):
+        if not crossing:
+            page.add_init_script("Object.defineProperty(window, 'navigation', {value: undefined})")
+        if failure:
+            page.add_init_script("""if (location.pathname === '/') {
+                const read = Storage.prototype.getItem
+                window.blockReads = true
+                Storage.prototype.getItem = function (key) {
+                    if (window.blockReads && this === sessionStorage) {
+                        throw new DOMException('unavailable', 'SecurityError')
+                    }
+                    return read.call(this, key)
+                }
+            }""")
+        page.goto(origin + "/#/inbox")
+        if failure:
+            expect(page.get_by_text("重新选择", exact=False)).to_be_visible()
+        actor = page.get_by_label("切换演示身份")
+        actor.select_option("cs")
+        expect(page.locator(".task")).to_have_count(3)
+        page.evaluate("window.blockReads = false")
+        if crossing:
+            visit_bridge(page, origin)
+        page.goto(origin + "/index.html#/inbox")
+        for reload in (False, True):
+            if reload:
+                page.reload()
+            if failure:
+                expect(page.get_by_text("重新选择", exact=False)).to_be_visible()
+                expect(page.locator("article, .task, .counter, .results a")).to_have_count(0)
+            else:
+                expect(actor).to_have_value("cs")
+                expect(page.locator(".task")).to_have_count(3)
+            expect(page.locator('a[href*="JP-"]')).to_have_count(0)
+        if failure:
+            actor.select_option("cs")
+        page.get_by_role("link", name="我负责 1").click()
+        page.reload()
+        expect(actor).to_have_value("cs")
+        expect(page.locator(".task")).to_have_count(1)
+        expect(page.locator(".breadcrumb")).to_contain_text("CS-204")
+
+
+def check_compact_selection(browser, origin, cached, action):
+    with desktop(browser, origin) as (page, session):
+        if action == "failed":
+            page.add_init_script("Object.defineProperty(window, 'navigation', {value: undefined})")
+        page.add_init_script("addEventListener('pageshow', e => { window.restored = e.persisted })")
+        page.goto(origin + "/assets/")
+        # Leave room for the actual two-unit record, then free the filler.
+        page.evaluate("sessionStorage.setItem('pad', 'x'.repeat(9))")
+        fill_session_storage(page)
+        page.evaluate("sessionStorage.removeItem('pad')")
+        page.goto(origin + "/#/inbox")
+        page.get_by_label("店铺范围").select_option("jp")
+        assert page.evaluate("sessionStorage.getItem('demo.scope')?.length === 2")
+        page.evaluate("Object.keys(sessionStorage).filter(k => k.length === 1).forEach(k => sessionStorage.removeItem(k))")
+        open_detail(page, "JP-024")
+        if action == "legacy":
+            page.goto(origin + "/assets/")
+            page.evaluate("sessionStorage.setItem('demo.actor', 'guest'); sessionStorage.setItem('demo.market', 'all')")
+        else:
+            page.goto(origin + "/index.html#/inbox")
+            expect(page.get_by_label("店铺范围")).to_have_value("jp")
+            if action == "failed":
+                fail_selection(page, page.get_by_label("切换演示身份"), "guest")
+        page.go_back(wait_until="commit" if cached else "load")
+        assert page.evaluate("window.restored") is cached
+        if action:
+            check_hidden(page, session, prompt=True)
+            check_fresh_detail(page, session, origin)
+        else:
+            page.reload()
+            expect(page.locator(".task")).to_have_count(2)
+            expect(page.locator(".breadcrumb")).to_contain_text("JP-024")
+            check_titles(page, session, "问题处理 · AI 运营工作台")
+
+
 def check_cross_page(browser, origin, cached, kind, action, direct=False):
     with desktop(browser, origin) as (page, session):
         page.add_init_script("addEventListener('pageshow', e => { window.restored = e.persisted })")
@@ -592,12 +730,7 @@ def check_cross_page(browser, origin, cached, kind, action, direct=False):
         open_detail(page, "JP-024")
         link = page.url
         if crossing:
-            # A second origin in the same tab splits the Navigation API history.
-            # Fulfil this one document locally. No request leaves the test browser.
-            bridge = origin.replace("127.0.0.1", "localhost") + "/bridge"
-            page.route(bridge, lambda r: r.fulfill(content_type="text/html", body="<title>Bridge</title>"))
-            page.goto(bridge)
-            assert page.evaluate("location.origin") != origin
+            bridge = visit_bridge(page, origin)
         if kind == "legacy":
             # The develop preview persists these two fields without touching demo.scope.
             page.goto(origin + "/assets/")
@@ -716,6 +849,12 @@ CROSS_PAGE_CASES = (
 
 
 def check_scope_history(browser, origin, cached):
+    for refresh in (True, False):
+        check_guest_return(browser, origin, cached, refresh)
+        print(cached, refresh, "跨来源改选后返回与新文档核验通过")
+    for action in ("legacy", "failed", None):
+        check_compact_selection(browser, origin, cached, action)
+        print(cached, action, "紧凑记录切换和正常对照核验通过")
     for case in CROSS_PAGE_CASES:
         check_cross_page(browser, origin, cached, *case)
         print(cached, case, "跨页恢复、刷新与正常访问核验通过")
@@ -824,6 +963,10 @@ if __name__ == "__main__":
             with pw.chromium.launch(executable_path=args.chromium,
                                     ignore_default_args=["--disable-back-forward-cache"]) as browser:
                 check_scope_history(browser, origin, cached=True)
+                for crossing in (True, False):
+                    for failure in (True, False):
+                        check_agent_transfer(browser, origin, crossing, failure)
+                        print(crossing, failure, "客服选择跨页及确认核验通过")
                 for role in ("qa", "cs"):
                     for failure in ("startup", "later", None):
                         check_read_access(browser, origin, role, failure)

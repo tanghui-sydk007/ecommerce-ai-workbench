@@ -408,6 +408,57 @@ it('仅店铺记录写失败时，另一页仍能确认原店铺，本页保留�
   expect(document.querySelectorAll('.task')).toHaveLength(1)
 })
 
+it.each(['cs', 'qa'] as const)('读取异常时选择 %s，其他文档不能凭恢复可读回到全部店铺', async role => {
+  const reads = blockReads()
+  try {
+    mount('#/inbox')
+    await choose('切换演示身份', role)
+    if (role === 'qa') await choose('店铺范围', 'us')
+    expect(document.querySelectorAll('.task')).toHaveLength(3)
+  } finally {
+    reads.mockRestore()
+  }
+  const other = createPreviewScope()
+  expect(other.read('open')).toEqual(['guest', 'all'])
+  expect(other.reselect.value).toBe(true)
+  other.save('cs', 'us')
+  expect(createPreviewScope().read('open')).toEqual(['cs', 'us'])
+})
+
+it('范围缺失后重新打开另一页仍需明确重选，旧字段不会解除提示', async () => {
+  mount('#/inbox')
+  await choose('店铺范围', 'jp')
+  await restoreCachedPage(() => sessionStorage.clear())
+  expect(document.body.textContent).toContain('重新选择')
+  for (const legacy of [false, true]) {
+    if (legacy) sessionStorage.setItem('demo.actor', 'op')
+    const other = createPreviewScope()
+    expect(other.read('open')).toEqual(['guest', 'all'])
+    expect(other.reselect.value).toBe(true)
+  }
+  await choose('切换演示身份', 'cs')
+  expect(createPreviewScope().read('open')).toEqual(['cs', 'us'])
+})
+
+it.each(['guest', 'failed', 'keep'])('旧紧凑单店记录跨文档改选后核实最新选择 %s', async action => {
+  vi.stubGlobal('navigation', undefined)
+  sessionStorage.setItem('demo.scope', String.fromCharCode(0xe002, 1))
+  mount('#/cases/JP-024')
+  expect(document.querySelector('.breadcrumb')?.textContent).toContain('JP-024')
+  if (action === 'guest') {
+    sessionStorage.setItem('demo.actor', 'guest')
+    sessionStorage.setItem('demo.market', 'all')
+  } else if (action === 'failed') {
+    const other = createPreviewScope()
+    expect(other.read('open')).toEqual(['op', 'jp'])
+    await withFullStorage(() => other.save('guest', 'all'))
+    other.suspend()
+  }
+  const fresh = createPreviewScope()
+  expect(fresh.read('open')).toEqual(action === 'keep' ? ['op', 'jp'] : ['guest', 'all'])
+  expect(fresh.reselect.value).toBe(action !== 'keep')
+})
+
 it('写入失败后刷新本页仍保持受限，其他文档成功保存后再按保存值恢复', async () => {
   mount('#/inbox')
   await choose('店铺范围', 'jp')
