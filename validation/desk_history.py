@@ -385,10 +385,18 @@ def check_no_slot(browser, origin, cached, change, navigation="both", free=False
         fill_session_storage(page)
         page.add_init_script("addEventListener('pageshow', e => { window.restored = e.persisted })")
         page.goto(origin + "/#/inbox")
+        actor = page.get_by_label("切换演示身份")
+        # No slot and no tab log: even a fresh document cannot tell
+        # whether an earlier selection failed. Require an explicit start.
+        if navigation == "none":
+            expect(page.get_by_text("重新选择", exact=False)).to_be_visible()
+            actor.select_option("op")
         open_detail(page, "JP-024")
         link = page.url
         page.goto(origin + "/index.html#/inbox")
-        actor = page.get_by_label("切换演示身份")
+        if navigation != "both":
+            expect(page.get_by_text("重新选择", exact=False)).to_be_visible()
+            actor.select_option("op")
         expect(actor).to_have_value("op")
         if change:
             actor.select_option("guest")
@@ -411,6 +419,9 @@ def check_no_slot(browser, origin, cached, change, navigation="both", free=False
         page.go_forward(wait_until="commit" if cached else "load")
         expect(actor).to_have_value("guest" if change else "op")
         expect(page.locator(".task")).to_have_count(0 if change else 5)
+        if navigation == "none":
+            page.goto(origin + "/#/cases/JP-024")
+            check_hidden(page, session, prompt=True)
 
 
 def check_same_url(browser, origin, role):
@@ -669,9 +680,30 @@ def check_agent_transfer(browser, origin, crossing, failure):
         expect(page.locator(".breadcrumb")).to_contain_text("CS-204")
 
 
+def check_missing_confirmation(browser, origin, cached, lost):
+    with desktop(browser, origin) as (page, session):
+        page.add_init_script("""Object.defineProperty(window, 'navigation', {value: undefined})
+            addEventListener('pageshow', e => { window.restored = e.persisted })""")
+        page.goto(origin + "/#/inbox")
+        page.get_by_label("店铺范围").select_option("jp")
+        if lost:
+            page.evaluate("sessionStorage.removeItem('demo.scope')")
+        else:
+            fail_selection(page, page.get_by_label("切换演示身份"), "cs")
+            expect(page.locator(".task")).to_have_count(3)
+        page.goto(origin + "/index.html#/inbox")
+        expect(page.get_by_text("重新选择", exact=False)).to_be_visible()
+        expect(page.locator("article, .task, .counter, .results a")).to_have_count(0)
+        page.go_back(wait_until="commit" if cached else "load")
+        assert page.evaluate("window.restored") is cached
+        expect(page.get_by_text("重新选择", exact=False)).to_be_visible()
+        expect(page.locator("article, .task, .counter, .results a")).to_have_count(0)
+        check_fresh_detail(page, session, origin)
+
+
 def check_compact_selection(browser, origin, cached, action):
     with desktop(browser, origin) as (page, session):
-        if action == "failed":
+        if action in ("failed", "full"):
             page.add_init_script("Object.defineProperty(window, 'navigation', {value: undefined})")
         page.add_init_script("addEventListener('pageshow', e => { window.restored = e.persisted })")
         page.goto(origin + "/assets/")
@@ -682,7 +714,9 @@ def check_compact_selection(browser, origin, cached, action):
         page.goto(origin + "/#/inbox")
         page.get_by_label("店铺范围").select_option("jp")
         assert page.evaluate("sessionStorage.getItem('demo.scope')?.length === 2")
-        page.evaluate("Object.keys(sessionStorage).filter(k => k.length === 1).forEach(k => sessionStorage.removeItem(k))")
+        free_space = "Object.keys(sessionStorage).filter(k => k.length === 1).forEach(k => sessionStorage.removeItem(k))"
+        if action != "full":
+            page.evaluate(free_space)
         open_detail(page, "JP-024")
         if action == "legacy":
             page.goto(origin + "/assets/")
@@ -690,12 +724,16 @@ def check_compact_selection(browser, origin, cached, action):
         else:
             page.goto(origin + "/index.html#/inbox")
             expect(page.get_by_label("店铺范围")).to_have_value("jp")
-            if action == "failed":
+            if action in ("failed", "full"):
                 fail_selection(page, page.get_by_label("切换演示身份"), "guest")
         page.go_back(wait_until="commit" if cached else "load")
         assert page.evaluate("window.restored") is cached
         if action:
             check_hidden(page, session, prompt=True)
+            if action == "full":
+                page.goto(origin + "/index.html#/cases/JP-024")
+                check_hidden(page, session, prompt=True)
+                page.evaluate(free_space)
             check_fresh_detail(page, session, origin)
         else:
             page.reload()
@@ -766,7 +804,11 @@ def check_cross_page(browser, origin, cached, kind, action, direct=False):
         for reload in (False, True):
             if reload:
                 page.reload()
-            if action is None:
+            # A frozen copy behind a different origin cannot prove that
+            # nothing changed. Only explicit selection may clear the prompt.
+            if cached and crossing:
+                check_hidden(page, session, prompt=True)
+            elif action is None:
                 expect(market).to_have_value("jp")
                 expect(page.locator(".breadcrumb")).to_contain_text("问题处理 · JP-024")
                 expect(page.locator(".task")).to_have_count(1)
@@ -781,7 +823,7 @@ def check_cross_page(browser, origin, cached, kind, action, direct=False):
             else:
                 check_denied(page, session, "guest")
                 expect(page.locator(".task, .counter, .results a")).to_have_count(0)
-        if action:
+        if action or (cached and crossing):
             if kind == "no-room":
                 page.evaluate("sessionStorage.clear()")
             if actor.input_value() == "guest":
@@ -852,7 +894,10 @@ def check_scope_history(browser, origin, cached):
     for refresh in (True, False):
         check_guest_return(browser, origin, cached, refresh)
         print(cached, refresh, "跨来源改选后返回与新文档核验通过")
-    for action in ("legacy", "failed", None):
+    for lost in (True, False):
+        check_missing_confirmation(browser, origin, cached, lost)
+        print(cached, lost, "无导航接口时丢失保存值或返回旧的临时选择核验通过")
+    for action in ("legacy", "failed", "full", None):
         check_compact_selection(browser, origin, cached, action)
         print(cached, action, "紧凑记录切换和正常对照核验通过")
     for case in CROSS_PAGE_CASES:

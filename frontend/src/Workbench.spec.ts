@@ -309,7 +309,23 @@ it.each([['jp', 'us'], ['us', 'jp']] as const)('切店写入失败后，另一�
   expect(document.querySelector(local === 'jp' ? 'a[href*="JP-"]' : 'a[href*="US-"]')).toBeNull()
 })
 
-it.each([['qa', null], [null, 'jp'], [null, null]])('无法预留时，未改变的偏好 %s / %s 不会在后退时变成访客', async (role, shop) => {
+it('没有存储空间、偏好和导航接口时，请求重选并在明确选择后恢复', async () => {
+  vi.stubGlobal('navigation', undefined)
+  history.replaceState(null, '', '#/inbox')
+  await withFullStorage(() => {
+    app = createApp(App)
+    app.mount(document.body)
+  })
+  expect(document.querySelector('article, .task, .counter, .results a')).toBeNull()
+  expect(document.body.textContent).toContain('重新选择')
+  await restoreCachedPage()
+  expect(document.body.textContent).toContain('重新选择')
+  await choose('切换演示身份', 'op')
+  remount()
+  expect(document.querySelectorAll('.task')).toHaveLength(5)
+})
+
+it.each([['qa', null], [null, 'jp']])('无法预留时，未改变的偏好 %s / %s 不会在后退时变成访客', async (role, shop) => {
   history.replaceState(null, '', '#/cases/JP-024')
   if (role) sessionStorage.setItem('demo.actor', role)
   if (shop) sessionStorage.setItem('demo.market', shop)
