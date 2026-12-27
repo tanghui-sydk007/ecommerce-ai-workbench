@@ -75,6 +75,8 @@ python3 -m http.server 3000 --bind 127.0.0.1 --directory prototype
 
 另开一次空白演示，按[换批操作步骤](./docs/商品与内容.md#review)从 US-103 进入「商品资料核对」。先登记旧批供货并交付两份稿，再切换美店供货。按[专项脚本](./validation/products.py)复跑时，用最新合包执行 `python3 -I -B -X utf8 validation/products.py --bulk`。浏览器准备方法同下方共用骨架验收。
 
+换批后从「多语言稿件」打开[换批清单](./docs/商品与内容.md#cutover)，核对两站稿件中要改、保留和缺证的位置。在「页面与素材核验」登记一次实见，复制售后链接，由有权同事打开同一记录。用最新合包执行 `python3 -I -B -X utf8 validation/cutover.py`，复查旧单、日文手稿、页面回退和撤权。
+
 复跑 [R1A 逐项验收](./docs/商品路径验收.md)时，运行 `python3 -I -B -X utf8 validation/r1a.py`。它会在临时目录独立构建和验证，使用同一成品重启、换人和撤权，在 `.local/validation/r1a-*/results.json` 留下逐项结果。已有系统 Chromium 可加 `--chromium /usr/bin/chromium`。下方离线检查只核对样例与检查入口，不计入实测通过数。
 
 [待办](./backend/src/main/java/io/github/aiops/workbench/assignment/Assignments.java)按原对象保留唯一位置和交接历史。认领与变更按当前授权、预期修订和请求号核对。失去办理权后，同事可重新认领。[共用执行器](./backend/src/main/java/io/github/aiops/workbench/generation/Generations.java)只在当前处理人发起时运行两种[固定响应](./backend/src/main/java/io/github/aiops/workbench/generation/FixedCapability.java)。Redis 负责限流，PostgreSQL 保存任务、尝试、预算和人工版本。每个商家每天按 UTC 分配 100 个模拟单位。结果未知先保留额度，核对回执前不能重发。候选和手工稿分开保存，迟到结果仅供对比。

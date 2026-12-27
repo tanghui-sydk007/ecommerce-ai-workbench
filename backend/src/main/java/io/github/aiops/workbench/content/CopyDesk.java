@@ -119,6 +119,21 @@ public class CopyDesk {
         if (visible.stream().noneMatch(l -> l.mapping().equals(mapping))) throw new AccessDeniedException("Unavailable");
     }
 
+    public CutoverChecklist cutover(ObjectKey target) {
+        revisions.lockForRead(target);
+        var visible = listings(target, false);
+        var now = OffsetDateTime.now(clock);
+        return new CutoverChecklist(now, visible.stream().map(listing -> {
+            var mapping = listing.mapping();
+            var basis = rules.basis(target, mapping, now);
+            var latest = history(target, mapping).stream().filter(e -> e.operation() == Operation.SAVE)
+                    .findFirst().orElse(null);
+            if (latest == null) return CutoverChecklist.project(basis, 0, null, null, null);
+            var report = rules.assess(basis, latest.draft(), latest.stated());
+            return CutoverChecklist.project(basis, latest.draftVersion(), latest.draft(), latest.report(), report);
+        }).toList());
+    }
+
     public State read(ObjectKey target, String mapping) {
         revisions.lockForRead(target);
         boolean limited = !access.visible(target.workspace(), Field.ORIGINAL, Action.READ).contains(target);

@@ -5,8 +5,10 @@ import { ArrowDown, ArrowRight, Box, ChatLineRound, Close, Files, House, Lock,
 import AnswerDesk from './features/advice/AnswerDesk.vue'
 import type { Directory, Question, Result as Answer } from './features/advice/advice'
 import ContentDesk from './features/content/ContentDesk.vue'
+import ObservationPage from './features/content/ObservationPage.vue'
+import type { Observation } from './features/content/display'
 import CopyTrace from './features/content/CopyTrace.vue'
-import type { Change as CopyChange, State as CopyState } from './features/content/content'
+import type { Change as CopyChange, State as CopyState, Checklist } from './features/content/content'
 import CaseDesk from './features/cases/CaseDesk.vue'
 import DemoLogin from './features/collaboration/DemoLogin.vue'
 import TaskCollaboration from './features/collaboration/TaskCollaboration.vue'
@@ -35,7 +37,7 @@ function preference<T extends string>(key: string, options: readonly T[], fallba
   } catch { return fallback }
 }
 
-const { enabled: shared, desk, busy, notice, signIn, signOut, reload, submit, resource, downloadFile, caseResource, caseFile } = useDesk()
+const { enabled: shared, desk, busy, notice, signIn, signOut, reload, submit, resource, observation, downloadFile, caseResource, caseFile } = useDesk()
 const actor = ref(preference('actor', Object.keys(people) as Actor[], 'op'))
 const member = computed(() => desk.value?.actor ?? actor.value)
 const merchant = computed(() => desk.value?.merchant ?? '海岬家居')
@@ -71,7 +73,7 @@ const current = computed(() => {
 const ticket = computed(() => desk.value?.tasks.find(t => t === current.value))
 const product = computed(() => ticket.value?.workspace === 'goods' ? ticket.value : undefined)
 const productKey = computed(() => [desk.value?.merchant, member.value, product.value?.id,
-  product.value?.owner, product.value?.revision, route.value.mapping, route.value.history].join('-'))
+  product.value?.owner, product.value?.revision, route.value.mapping, route.value.history, route.value.owned].join('-'))
 const materials = computed(() => product.value?.canReadMaterials ? product.value : undefined)
 const reviewLink = computed(() => materials.value && recordLink(materials.value, route.value) + '&panel=review')
 const importsLink = computed(() => materials.value && recordLink(materials.value, route.value) + '&panel=imports')
@@ -92,6 +94,14 @@ async function loadImports(body?: Submission) {
 
 async function loadCopies(mapping?: string, change?: CopyChange) {
   if (product.value) return resource<CopyState>(product.value, 'copies', change, change ? undefined : mapping)
+}
+
+async function loadChecklist() {
+  if (materials.value) return resource<Checklist>(materials.value, 'cutover')
+}
+
+async function loadObservation(mapping: string, reference: string) {
+  if (materials.value) return observation<Observation>(materials.value, mapping, reference)
 }
 
 async function download(mapping: string, id: string, name: string) {
@@ -246,10 +256,15 @@ onUnmounted(() => {
       <p>{{ desk ? '请联系管理员补充授权。' : '请联系管理员授权，或切换演示身份。' }}</p><a href="#/settings">查看管理设置</a>
     </main>
 
+    <ObservationPage v-else-if="desk && product && route.panel === 'observation'" :key="productKey"
+                     :task="product" :mapping="route.mapping" :reference="route.observation" :busy="busy"
+                     :return-url="recordLink(product, route)" :load="loadObservation" />
+
     <ContentDesk v-else-if="desk && product && route.panel === 'content'"
                  :key="productKey" :task="product" :editable="product.canReadMaterials && product.owner === desk.actor" :busy="busy"
                  :return-url="recordLink(product, route)" :review-url="reviewLink"
-                 :load="loadCopies" :download="download" />
+                 :load="loadCopies" :download="download" :checklist="loadChecklist"
+                 :observation-url="recordLink(product) + '?panel=observation'" />
 
     <AnswerDesk v-else-if="desk && product && reviewLink && route.panel === 'advice'"
                 :key="productKey" :task="product" :busy="busy" :return-url="recordLink(product, route)"
@@ -257,7 +272,7 @@ onUnmounted(() => {
 
     <ReviewDesk v-else-if="desk && product && importsLink && route.panel === 'review'" :key="productKey"
                 :task="product" :editable="product.owner === desk.actor" :busy="busy" :load="review" :lookup="resolve"
-                :initial-mapping="route.mapping" :show-history="route.history"
+                :initial-mapping="route.mapping" :show-history="route.history" :owned="route.owned"
                 :return-url="recordLink(product, route)" :imports-url="importsLink">
       <template #trace="{ decision }">
         <CopyTrace :decision="decision" :load="loadCopies" :busy="busy" />

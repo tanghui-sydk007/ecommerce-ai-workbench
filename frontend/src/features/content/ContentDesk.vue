@@ -4,14 +4,17 @@ import { ArrowLeft, ArrowRight, Download } from '@element-plus/icons-vue'
 import { displayKey, type Task } from '../desk/model'
 import CopyEditor from './CopyEditor.vue'
 import CheckReport from './CheckReport.vue'
+import CutoverPanel from './CutoverPanel.vue'
 import DisplayDesk from './DisplayDesk.vue'
 import { actorName, copy, fields, positions, same, targets, validLine, when, type Change, type Delivery,
-  type Draft, type Field, type Run, type State } from './content'
+  type Checklist, type Draft, type Field, type Run, type State } from './content'
 import './content.css'
 
 const props = defineProps<{
   task: Task, editable: boolean, busy: boolean, returnUrl: string, reviewUrl?: string,
   load: (mapping?: string, change?: Change) => Promise<State | undefined>,
+  checklist?: () => Promise<Checklist | undefined>,
+  observationUrl?: string,
   download: (mapping: string, id: string, name: string) => Promise<boolean>,
 }>()
 
@@ -26,6 +29,7 @@ const edits = reactive(new Map<string, Edit>())
 const state = shallowRef<State>()
 const display = inject(displayKey, null)
 const inspecting = ref(false)
+const comparing = ref(false)
 const inspectedShop = ref('')
 let returnShop: string | undefined
 const edit = computed(() => state.value && edits.get(state.value.mapping))
@@ -122,6 +126,13 @@ async function read(mapping?: string) {
   }
 }
 
+function returnToDraft(mapping?: string) {
+  comparing.value = false
+  inspecting.value = false
+  state.value = undefined
+  void read(mapping)
+}
+
 function toggleInspection() {
   if (busy.value) return
   if (!inspecting.value) {
@@ -129,9 +140,7 @@ function toggleInspection() {
     inspecting.value = true
     return
   }
-  inspecting.value = false
-  state.value = undefined
-  void read(returnShop)
+  returnToDraft(returnShop)
 }
 
 function limitShops(visible: string[]) {
@@ -151,6 +160,7 @@ watch([() => props.task, () => props.busy, () => props.editable], ([task, isBusy
   const mapping = inspecting.value ? returnShop : state.value?.mapping
   if (inspecting.value) state.value = undefined
   inspecting.value = false
+  comparing.value = false
   loaded = task
   void read(mapping)
 }, { immediate: true })
@@ -232,12 +242,19 @@ async function downloadFile(item: Delivery) {
       <header class="group">
         <a :href="returnUrl"><ArrowLeft />返回原事项</a>
         <a v-if="historyLink" :href="historyLink">审定与供货<ArrowRight /></a>
-        <button v-if="display && reviewUrl && state" class="outline" :disabled="busy" @click="toggleInspection">
+        <button v-if="checklist && reviewUrl && state && !inspecting" class="outline" :disabled="busy"
+                @click="comparing ? returnToDraft(state.mapping) : comparing = true">
+          {{ comparing ? '返回文案与交付' : '换批清单' }}
+        </button>
+        <button v-if="display && reviewUrl && state && !comparing" class="outline" :disabled="busy" @click="toggleInspection">
           {{ inspecting ? '返回文案与交付' : '页面与素材核验' }}
         </button>
         <span>{{ task.id }} · {{ task.title }}</span>
       </header>
-      <DisplayDesk v-if="inspecting && display && reviewUrl && state" :task="task" :editable="editable"
+      <CutoverPanel v-if="comparing && checklist && reviewUrl" :busy="busy" :load="checklist" :review-url="reviewUrl"
+                    @open="returnToDraft" @visible="limitShops" />
+      <DisplayDesk v-else-if="inspecting && display && reviewUrl && state" :task="task" :editable="editable"
+                   :observation-url="observationUrl"
                    :busy="busy" :initial="state.mapping" :load="display" @shop="inspectedShop = $event" @visible="limitShops" />
       <template v-else>
       <div class="heading group">

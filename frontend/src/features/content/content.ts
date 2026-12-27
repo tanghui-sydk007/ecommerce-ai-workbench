@@ -17,6 +17,17 @@ export interface Reference {
   value: string
   unit: string
 }
+export interface Checklist {
+  checkedAt: string
+  shops: {
+    listing: State['listings'][number]
+    supply: { version: number, lots: string[], from: string, until: string | null,
+      evidenceId: string, reason: string, active: boolean } | null
+    draftVersion: number
+    rows: { field: Field, text: string, action: 'CHANGE' | 'KEEP' | 'NEEDS_EVIDENCE',
+      reason: string, saved: Reference[], current: Reference[] }[]
+  }[]
+}
 export interface Line {
   field: Field
   status: keyof typeof checks

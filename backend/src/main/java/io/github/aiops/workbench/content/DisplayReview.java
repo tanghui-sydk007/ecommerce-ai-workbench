@@ -53,6 +53,11 @@ public final class DisplayReview {
                 && (!supplied(item.operation()) || target.operation().equals(item.operation()));
     }
 
+    // The same winning original as finding(), including its time-window and dispute checks.
+    Evidence currentObservation() {
+        return conflict ? null : observation;
+    }
+
     Finding finding() {
         Kind delivery = receipt == null || receiptConflict ? Kind.UNKNOWN : receipt.kind();
         Status current = current();

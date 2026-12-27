@@ -12,6 +12,8 @@ import io.github.aiops.workbench.assignment.Assignments;
 import io.github.aiops.workbench.content.CopyDesk;
 import io.github.aiops.workbench.content.CopyDesk.Operation;
 import io.github.aiops.workbench.content.CopyRules.Draft;
+import io.github.aiops.workbench.content.CutoverChecklist;
+import io.github.aiops.workbench.content.CutoverChecklist.Action;
 import io.github.aiops.workbench.facts.FactImports;
 import io.github.aiops.workbench.facts.FactParser;
 import io.github.aiops.workbench.facts.FactQuery.Use;
@@ -100,6 +102,62 @@ class R1aCutoverIT extends R1aFixture {
         assertThrows(CopyDesk.Conflict.class, () -> copies.apply(target, new CopyDesk.Change(
                 UUID.randomUUID(), mapping, current.version(), Operation.EXPORT, null, null)));
         assertEquals(current.version(), copies.read(target, mapping).version());
+    }
+
+    @Test
+    void checklistUsesSupplyInstantAndNeverRewritesEitherShop() {
+        var now = OffsetDateTime.parse(context().required("clock").asString());
+        prepare(now);
+        var us = deliver(US);
+        deliver(JP);
+        var jp = copies.read(target, JP);
+        var switchAt = now.plusMinutes(6);
+        schedule(US, now.plusMinutes(5), switchAt);
+        at(switchAt.minusSeconds(30));
+        var before = copies.cutover(target);
+        assertEquals(2, before.shops().size());
+        assertEquals(8, before.shops().stream().flatMap(s -> s.rows().stream())
+                .filter(r -> r.action() == Action.KEEP).count());
+        at(switchAt);
+        var after = copies.cutover(target);
+        var first = after.shops().getFirst();
+        assertEquals(US, first.listing().mapping());
+        assertEquals(List.of("LOT-2"), first.supply().lots());
+        assertEquals(switchAt.toInstant(), first.supply().from().toInstant());
+        assertEquals(List.of(Action.KEEP, Action.KEEP, Action.CHANGE, Action.KEEP),
+                first.rows().stream().map(CutoverChecklist.Row::action).toList());
+        var spec = first.rows().get(2);
+        assertEquals("spec", spec.field());
+        assertEquals("[15,35]", spec.saved().getFirst().value());
+        assertEquals("[15,32]", spec.current().getFirst().value());
+        assertEquals(us.draft().spec(), spec.text());
+        assertEquals(before.shops().getLast(), after.shops().getLast());
+        assertEquals(jp, copies.read(target, JP));
+        assertEquals(us.version(), copies.read(target, US).version());
+        assertEquals(us.draft(), copies.read(target, US).draft());
+    }
+
+    @Test
+    void missingOrMixedEvidenceCannotAuthorizeAReplacement() {
+        var now = OffsetDateTime.parse(context().required("clock").asString());
+        prepare(now);
+        assertTrue(copies.cutover(target).shops().stream().flatMap(s -> s.rows().stream())
+                .allMatch(r -> r.action() == Action.NEEDS_EVIDENCE));
+        deliver(US);
+        schedule(US, now, now.plusMinutes(1));
+        login(auditor);
+        var window = supply.read(target, US).windows().getLast();
+        supply.update(target, new FactSupply.Change(UUID.randomUUID(), 2, US, List.of("LOT-1", "LOT-2"),
+                now.plusMinutes(2), null, window.evidenceId(), "旧批和新批同时供货"));
+        login(editor);
+        at(now.plusMinutes(3));
+        var shop = copies.cutover(target).shops().getFirst();
+        assertEquals(Action.NEEDS_EVIDENCE, shop.rows().get(2).action());
+        assertEquals(Action.KEEP, shop.rows().getFirst().action());
+        var grant = catalog.scope(target, JP, io.github.aiops.workbench.security.AccessControl.Action.READ);
+        admin(editor, db -> db.sql("delete from object_access where object_id=? and operation='READ'")
+                .param(grant.objectId()).update());
+        assertEquals(List.of(US), copies.cutover(target).shops().stream().map(s -> s.listing().mapping()).toList());
     }
 
     @Test

@@ -12,12 +12,12 @@ import './review.css'
 
 const props = defineProps<{
   task: Task, editable: boolean, busy: boolean, returnUrl: string, importsUrl: string,
-  initialMapping?: string, showHistory?: boolean,
+  initialMapping?: string, showHistory?: boolean, owned?: boolean,
   load: (mapping?: string, change?: Change) => Promise<ReviewState | undefined>,
   lookup: (input: Lookup) => Promise<Result | undefined>,
 }>()
 const tabs = { decide: '逐项审定', supply: '供货范围', query: '依据试查', history: '变更记录' }
-const tab = ref<keyof typeof tabs>(props.showHistory ? 'history' : 'decide')
+const tab = ref<keyof typeof tabs>(props.owned ? 'query' : props.showHistory ? 'history' : 'decide')
 const state = shallowRef<ReviewState>()
 const root = ref<HTMLElement>()
 const status = ref('')
@@ -96,7 +96,8 @@ async function save(change: Change) {
         <p v-if="!editable">仅供查看。请在原事项认领或由当前处理人转交，获权后再审定。</p>
         <p>适用时间含起点、不含终点，按填写的 UTC 偏移记录。批准新值后，现售范围仍须按供货凭据单独确认。</p>
         <div :key="revision" class="panels" :class="{ 'review-history': history }">
-          <LookupPanel v-if="tab === 'query'" :state="state" :listing="listing" :rows="rows" :busy="busy" :lookup="lookup" />
+          <LookupPanel v-if="tab === 'query'" :state="state" :listing="listing" :rows="rows" :busy="busy"
+                       :lookup="lookup" :owned="owned" />
           <template v-else>
             <DecisionPanel v-if="tab === 'decide' && editable" :state="state" :listing="listing" :rows="rows" :busy="busy" @save="save" />
             <SupplyPanel v-if="tab === 'supply' && editable" :state="state" :listing="listing" :rows="rows" :busy="busy" @save="save" />

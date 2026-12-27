@@ -29,7 +29,13 @@ export type Finding = {
 export type Step = {
   version: number, actor: string, recordedAt: string, evidence: Evidence | null, note: string, after: Finding,
 }
-export type Item = { id: string, target: Target, finding: Finding, until: string | null, history: Step[] }
+export type Item = {
+  id: string, target: Target, finding: Finding, until: string | null, history: Step[], observationRef?: string | null,
+}
+export type Observation = Pick<Target, 'location' | 'goal' | 'locale' | 'expected'> & Pick<Finding, 'display' | 'current'> & {
+  reference: string, version: number, listing: Listing, targetRevision: string, observedRevision?: string | null,
+  method: keyof typeof methods, sourceRevision: string, observedAt: string, receivedAt: string, value: string, coverage: 'CLEAR',
+}
 export type Coverage = { listing: Listing, missing: number, match: number, mismatch: number, pending: number }
 export type DisplayState = {
   mapping: string, version: number, items: Item[], coverage: Coverage[], duplicate: boolean, staff: Record<string, string>,
