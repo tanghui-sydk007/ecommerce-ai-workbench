@@ -203,7 +203,95 @@ def cleared(browser, port, op, colleague, action):
     print("清稿对照", action, "两店均无前次手改。", flush=True)
 
 
-def exercise(browser, port, op, colleague, project, tenant):
+def check_edits(page, label, keep_japan):
+    ui.ready(page)
+    expect(shop(page).locator("option")).to_have_count(2)
+    selected = shop(page).input_value()
+    values = {}
+    for mapping in ("L-JP", "L-US"):
+        select(page, mapping)
+        values[mapping] = title(page).input_value()
+        ui.capture(page, label + "-" + mapping)
+    page.close()
+    print(label, "返回", selected, "美日手改", [values[m] == DRAFTS[m] for m in DRAFTS], flush=True)
+    return (values["L-US"] == DRAFTS["L-US"] and
+            values["L-JP"] == (DRAFTS["L-JP"] if keep_japan else "") and
+            (not keep_japan or selected == "L-JP"))
+
+
+def search(browser, port, op, mode):
+    page = prepare(browser, port, op, "L-JP")
+    path = "**/api/demo/" + demo.PRODUCT + "cutover"
+    held = []
+    failures = []
+    if mode == "ready":
+        inspect(page, "L-JP", "list")
+    else:
+        page.route(path, lambda route: held.append(route), times=1)
+        page.on("requestfailed", lambda r: failures.append(r.failure) if r.url.endswith("/cutover") else None)
+        with page.expect_request(path):
+            button(page, "换批清单").click()
+        expect(page.locator(".cutover [role=status]")).to_be_visible()
+        assert len(held) == 1
+    with page.expect_response("**/api/demo/desk") as fresh:
+        page.keyboard.press("Control+k")
+    assert fresh.value.status == 200
+    if held:
+        if mode == "delay":
+            page.wait_for_timeout(420)  # Deliberately release the delayed read after the shortcut.
+        held[0].continue_()
+    expect(page.locator("dialog[open]")).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(page.locator("dialog[open]")).to_have_count(0)
+    expect(shop(page)).to_be_visible()
+    print("清单", mode, "搜索回读", fresh.value.status, "中断", failures, flush=True)
+    return check_edits(page, "search-" + mode, True)
+
+
+def denied_reference(browser, port, op, project, tenant, order):
+    page = prepare(browser, port, op, "L-JP")
+    inspect(page, "L-JP", "display")
+    page.get_by_role("link", name="查看售后引用").click()
+    expect(page.get_by_test_id("observed-value")).to_have_text("35 mm")
+    ui.ready(page)
+    reads = []
+    page.on("response", lambda r: reads.append(("observation" if "/observations/" in r.url
+                                               else r.url.split("?")[0].split("/")[-1], r.status))
+            if "/api/demo/" in r.url else None)
+
+    def unavailable():
+        expect(page.locator(".citation [role=alert]")).to_contain_text("引用不可用")
+        expect(page.get_by_test_id("observed-value")).to_have_count(0)
+        ui.ready(page)
+        assert ("observation", 403) in reads
+        print("引用", order, "返回前", reads, flush=True)
+
+    if order == "wrong-ref":
+        # A missing reference also returns 403, even with both shops still authorized.
+        page.evaluate("url => location.replace(url)", page.url.split("&observation=")[0] + "&observation=" + str(UUID(int=0)))
+        unavailable()
+    else:
+        other = switch_away(page)
+        with without_shop(project, tenant, "L-JP"):
+            with page.expect_response("**/api/demo/desk"):
+                page.bring_to_front()
+            page.wait_for_function("document.hasFocus()")
+            other.close()
+            unavailable()
+            if order == "return-first":
+                page.go_back()
+                expect(shop(page)).to_have_value("L-US")
+                expect(shop(page).locator("option")).to_have_count(1)
+                expect(title(page)).to_have_value(DRAFTS["L-US"])
+                ui.ready(page)
+    if order == "return-first":
+        button(page, "刷新").click()
+    else:
+        page.go_back()
+    return check_edits(page, "citation-" + order, order == "wrong-ref")
+
+
+def exercise(browser, port, op, colleague, project, tenant, interruptions):
     goal, records = display.samples()
     create = display.command(0, "CREATE", target=goal)
     demo.request(port, op, display.PATH, create)
@@ -211,13 +299,12 @@ def exercise(browser, port, op, colleague, project, tenant):
                          display.command(1, "RECORD", targetId=create["requestId"], evidence=records[2]))
     assert saved["items"][0]["observationRef"]
     original = {m: demo.request(port, op, COPIES + "?mapping=" + m) for m in DRAFTS}
-    results = [citation(browser, port, op, path) for path in ("direct", "back", "task")]
-    for start in DRAFTS:
-        for panel in ("list", "display", "focus"):
-            for refresh in ([False] if panel == "focus" else [True, False]):
-                results.append(changed(browser, port, op, project, tenant, start, panel, refresh))
-    for action in ("leave", "switch", "401"):
-        cleared(browser, port, op, colleague, action)
+    if interruptions:
+        results = [search(browser, port, op, mode) for mode in ("hold", "hold-again", "delay", "ready")]
+        for order in ("restore-first", "return-first", "wrong-ref"):
+            results.append(denied_reference(browser, port, op, project, tenant, order))
+    else:
+        results = round_trips(browser, port, op, colleague, project, tenant)
     for mapping, state in original.items():
         assert demo.request(port, op, COPIES + "?mapping=" + mapping) == state
     assert demo.request(port, op, display.READ) == saved
@@ -225,10 +312,22 @@ def exercise(browser, port, op, colleague, project, tenant):
     assert all(results)
 
 
+def round_trips(browser, port, op, colleague, project, tenant):
+    results = [citation(browser, port, op, path) for path in ("direct", "back", "task")]
+    for start in DRAFTS:
+        for panel in ("list", "display", "focus"):
+            for refresh in ([False] if panel == "focus" else [True, False]):
+                results.append(changed(browser, port, op, project, tenant, start, panel, refresh))
+    for action in ("leave", "switch", "401"):
+        cleared(browser, port, op, colleague, action)
+    return results
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--jar", type=Path, default=ROOT / dev.JAR)
     parser.add_argument("--chromium")
+    parser.add_argument("--interruptions", action="store_true", help="验证加载中搜索、引用失效及撤权与返回的先后顺序")
     args = parser.parse_args()
     if not __debug__:
         sys.exit("请勿禁用 Python 断言。")
@@ -247,7 +346,7 @@ def main():
             print("Chromium", browser.version, ui.OUT.relative_to(ROOT), flush=True)
             with smoke.running(jar, toolchain.java(env), env | db | settings) as port:
                 exercise(browser, port, settings["WORKBENCH_DEMO_EASTOP"], settings["WORKBENCH_DEMO_EASTCS"], project,
-                         settings["SPRING_FLYWAY_PLACEHOLDERS_EAST"])
+                         settings["SPRING_FLYWAY_PLACEHOLDERS_EAST"], args.interruptions)
         finally:
             browser.close()
 

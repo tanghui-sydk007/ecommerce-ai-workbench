@@ -160,7 +160,7 @@ async function chooseShop(mapping: string) {
 }
 
 async function withEdits() {
-  const scope = { japan: true, expireJapanOnRead: false, expired: false, denied: [] as string[] }
+  const scope = { japan: true, expireJapanOnRead: false, expired: false, denied: [] as string[], stale: false }
   api.mockImplementation(async path => {
     const url = new URL(String(path), location.href)
     if (scope.expired) return new Response(null, { status: 401 })
@@ -171,10 +171,13 @@ async function withEdits() {
     const shops = listings.map(listing => ({ listing, supply: null, draftVersion: 1, rows: [] }))
     if (url.pathname.endsWith('/cutover')) return Response.json({ checkedAt: at, shops })
     if (mapping === 'L-JP' && scope.expireJapanOnRead) scope.japan = false
-    if (mapping === 'L-JP' && !scope.japan) {
+    const citation = url.pathname.includes('/display/observations/')
+    if ((mapping === 'L-JP' && !scope.japan) || (citation && scope.stale)) {
       scope.denied.push(url.pathname)
       return new Response(null, { status: 403 })
     }
+    if (citation) return Response.json({ reference: url.pathname.split('/').pop(), listing: { mapping },
+      location: { kind: 'FIELD', slot: 'spec' }, value: '35 mm', current: 'MATCH', version: 1 })
     if (url.pathname.endsWith('/display')) return Response.json({ mapping, coverage: shops, items: [] })
     if (url.pathname.endsWith('/review')) return Response.json({ mapping, listings, imports: { candidates: [] },
       proofs: [], reviews: { decisions: [] }, supply: { windows: [] } })
@@ -190,6 +193,77 @@ async function withEdits() {
   await edit('日店手改')
   return scope
 }
+
+it('搜索中断换批读取时不能当作空目录，关闭后仍在原店并保留两店手稿', async () => {
+  await withEdits()
+  api.mockImplementationOnce((_, init) => new Promise((_, reject) => {
+    init!.signal!.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')))
+  }))
+  click('换批清单')
+  await settle()
+  expect(find('.cutover [role=status]')).toBeTruthy()
+  const signal = api.mock.lastCall![1]!.signal!
+  window.dispatchEvent(new KeyboardEvent('keydown', { ctrlKey: true, key: 'k' }))
+  await settle()
+  expect(signal.aborted).toBe(true)
+  find<HTMLDialogElement>('dialog[open]').close()
+  expect(editorShop().value).toBe('L-JP')
+  expect(copyTitle()).toBe('日店手改')
+  await chooseShop('L-US')
+  expect(copyTitle()).toBe('美店手改')
+  expect(api.mock.calls.every(([, init]) => init?.method === 'GET')).toBe(true)
+})
+
+it.each(['focus', 'manual', 'between', 'stale'])('引用核对返回 403，先恢复店权再返回，只清理已失权店铺 %s', async mode => {
+  const scope = await withEdits()
+  await navigate('#/goods/US-103?panel=observation&mapping=L-JP&observation=00000000-0000-4000-8000-000000000001')
+  expect(find('[data-testid=observed-value]').textContent).toBe('35 mm')
+  scope.stale = mode === 'stale'
+  scope.expireJapanOnRead = mode === 'between'
+  scope.japan = scope.stale || scope.expireJapanOnRead
+  if (mode === 'focus') window.dispatchEvent(new Event('focus'))
+  else click('重新核对')
+  await settle()
+  expect(scope.denied).toHaveLength(1)
+  expect(find('[data-testid=observed-value]')).toBeNull()
+  expect(find('.citation [role=alert]').textContent).toContain('引用不可用')
+  scope.japan = true
+  scope.expireJapanOnRead = false
+  await navigate(goodsContent)
+  expect(sessionStorage.getItem('workbench.collaboration')).toBe(code)
+  await chooseShop('L-US')
+  expect(copyTitle()).toBe('美店手改')
+  await chooseShop('L-JP')
+  expect(copyTitle()).toBe(scope.stale ? '日店手改' : 'L-JP 已保存')
+  expect(api.mock.calls.every(([, init]) => init?.method === 'GET')).toBe(true)
+})
+
+it('查看美店实见时日店范围收窄，恢复授权后只保留美店手稿', async () => {
+  const scope = await withEdits()
+  scope.japan = false
+  await navigate('#/goods/US-103?panel=observation&mapping=L-US&observation=00000000-0000-4000-8000-000000000002')
+  expect(find('[data-testid=observed-value]').textContent).toBe('35 mm')
+  scope.japan = true
+  await navigate(goodsContent)
+  await chooseShop('L-US')
+  expect(copyTitle()).toBe('美店手改')
+  await chooseShop('L-JP')
+  expect(copyTitle()).toBe('L-JP 已保存')
+  expect(scope.denied).toEqual([])
+})
+
+it('清单确实返回空目录时退出编辑范围，店铺重新出现不带回手稿', async () => {
+  await withEdits()
+  api.mockResolvedValueOnce(Response.json({ checkedAt: at, shops: [] }))
+  click('换批清单')
+  await settle()
+  expect(find('.cutover [role=alert]')).toBeTruthy()
+  click('返回文案与交付')
+  await settle()
+  expect(copyTitle()).toBe('L-US 已保存')
+  await chooseShop('L-JP')
+  expect(copyTitle()).toBe('L-JP 已保存')
+})
 
 it('查旧单往返只在当前事项内保留分店手改，不写浏览器存储，换人或离开事项后丢弃', async () => {
   await withEdits()
