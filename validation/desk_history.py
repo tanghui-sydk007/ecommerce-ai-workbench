@@ -374,10 +374,13 @@ def check_recreated(browser, origin, cached, saved, tight=False):
             check_titles(page, session, "我的待办 · AI 运营工作台")
 
 
-def check_no_slot(browser, origin, cached, change, navigation=True):
+def check_no_slot(browser, origin, cached, change, navigation="both", free=False):
     with desktop(browser, origin) as (page, session):
-        if not navigation:
+        if navigation == "none":
             page.add_init_script("Object.defineProperty(window, 'navigation', { value: undefined })")
+        elif navigation == "first":
+            page.add_init_script("""if (location.pathname === '/index.html')
+                Object.defineProperty(window, 'navigation', { value: undefined })""")
         page.goto(origin + "/assets/")
         fill_session_storage(page)
         page.add_init_script("addEventListener('pageshow', e => { window.restored = e.persisted })")
@@ -390,6 +393,8 @@ def check_no_slot(browser, origin, cached, change, navigation=True):
         if change:
             actor.select_option("guest")
             expect(page.locator("article, .task")).to_have_count(0)
+            if free:
+                page.evaluate("sessionStorage.clear()")
         page.go_back(wait_until="commit" if cached else "load")
         expect(page).to_have_url(link)
         assert page.evaluate("window.restored") is cached
@@ -517,8 +522,10 @@ def check_read_access(browser, origin, role, failure):
         check_titles(page, session, "我的待办 · AI 运营工作台")
 
 
-def check_missing_between_pages(browser, origin, cached, key, remove):
+def check_missing_between_pages(browser, origin, cached, key, remove, navigation=True):
     with desktop(browser, origin) as (page, session):
+        if not navigation:
+            page.add_init_script("Object.defineProperty(window, 'navigation', { value: undefined })")
         page.goto(origin + "/assets/")
         page.evaluate("key => sessionStorage.setItem(key, key === 'demo.market' ? 'us' : 'op:us    ')", key)
         page.add_init_script("addEventListener('pageshow', e => { window.restored = e.persisted })")
@@ -542,9 +549,31 @@ def check_missing_between_pages(browser, origin, cached, key, remove):
             check_titles(page, session, "我的待办 · AI 运营工作台")
 
 
+def check_new_preference(browser, origin, cached):
+    # A tab may learn about a legacy single-shop preference after its first visit.
+    with desktop(browser, origin) as (page, session):
+        page.add_init_script("addEventListener('pageshow', e => { window.restored = e.persisted })")
+        page.goto(origin + "/#/inbox?mine=1")
+        expect(page.locator(".task")).to_have_count(2)
+        page.evaluate("sessionStorage.setItem('demo.market', 'us')")
+        page.goto(origin + "/index.html#/inbox")
+        expect(page.get_by_label("店铺范围")).to_have_value("us")
+        page.evaluate("sessionStorage.removeItem('demo.market')")
+        page.go_back(wait_until="commit" if cached else "load")
+        assert page.evaluate("window.restored") is cached
+        expect(page.get_by_text("重新选择", exact=False)).to_be_visible()
+        expect(page.locator("article, .task, .counter, .results a")).to_have_count(0)
+        check_titles(page, session, "我的待办 · AI 运营工作台")
+
+
 def check_scope_history(browser, origin, cached):
-    check_no_slot(browser, origin, cached, True, navigation=False)
-    print(cached, "缺少 Navigation API 且无存储余量时，身份变更后返回核验通过")
+    for navigation, free in (("none", False), ("none", True), ("first", False)):
+        check_no_slot(browser, origin, cached, True, navigation, free)
+        print(cached, navigation, free, "无存储余量且跨页通知不完整，身份变更后返回核验通过")
+    check_new_preference(browser, origin, cached)
+    print(cached, "另一页首次读到的单店偏好丢失后返回核验通过")
+    check_missing_between_pages(browser, origin, cached, "demo.market", True, navigation=False)
+    print(cached, "无导航接口时旧单店偏好丢失核验通过")
     for scope in ("guest", "all"):
         check_restored_page(browser, origin, scope, cached=cached, navigation=False)
         print(cached, scope, "缺少 Navigation API，存储正常时跨页核验通过")
