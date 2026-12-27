@@ -11,6 +11,7 @@ export const previewShops: Record<Actor, readonly Shop[]> = {
 }
 
 const scopeKey = 'demo.scope'
+const checkKey = 'demo.scope.check'
 const actorKey = 'demo.actor'
 const marketKey = 'demo.market'
 type Scope = [Actor, Market]
@@ -33,8 +34,10 @@ function selection(actor: string | null, market: string | null): Scope {
 }
 
 type Legacy = { actor: boolean, market: boolean, reserved: boolean }
-type Baseline = { stamp: string, legacy?: Legacy }
-type Snapshot = Baseline & { key: string, scope: Scope, compact: boolean }
+type RecordState = { stamp: string, legacy?: Legacy }
+type Baseline = RecordState & { fields: string, checked?: string }
+type RecordValue = RecordState & { key: string, scope: Scope, compact: boolean }
+type Snapshot = RecordValue & Baseline & { conflict: boolean }
 // Only an invalidation notice is shared through same-tab navigation entries.
 // Neither a history entry nor its ordering can grant access to a shop.
 type Change = { sequence: number } & (
@@ -57,13 +60,11 @@ function reserveSlot(marker: string) {
   return null
 }
 
-function snapshot(reserve: boolean): Snapshot {
+function readRecord(reserve: boolean, actor: string | null, market: string | null): RecordValue {
   let entry = sessionStorage.getItem(scopeKey)
-  const actor = sessionStorage.getItem(actorKey)
-  const market = sessionStorage.getItem(marketKey)
   // If a full tab had only a legacy preference, it was replaced in place.
   for (const [key, value] of [[scopeKey, entry], [actorKey, actor], [marketKey, market]] as const) {
-    if (!value || (value.length !== 2 && (value.length !== width || !/^[0-9a-f]+$/.test(value.slice(1))))) continue
+    if (!value || (value.length !== 2 && (value.length !== width || !/^!?[0-9a-f]+$/.test(value.slice(1))))) continue
     const scope = choices[value.charCodeAt(0) - firstCode]
     if (scope) return { key, stamp: value, scope, compact: value.length === 2 }
   }
@@ -95,14 +96,42 @@ function snapshot(reserve: boolean): Snapshot {
   }
 }
 
+// The legacy preview only writes demo.actor and demo.market. Keep a witness
+// of those fields alongside the saved choice. Losing the witness or seeing
+// a conflicting legacy edit invalidates the choice, never grants another.
+function nonce() {
+  const id = crypto.getRandomValues(new Uint32Array(4))
+  return Array.from(id, n => n.toString(16).padStart(8, '0')).join('')
+}
+
+function confirm(fields: string, token = nonce()) {
+  try {
+    sessionStorage.setItem(checkKey, token + fields)
+    if (sessionStorage.getItem(checkKey) === token + fields) return token
+  } catch { /* A full tab may only fit the choice, without its witness. */ }
+}
+
+function snapshot(reserve: boolean): Snapshot {
+  const actor = sessionStorage.getItem(actorKey)
+  const market = sessionStorage.getItem(marketKey)
+  const record = readRecord(reserve, actor, market)
+  const fields = JSON.stringify([record.key === actorKey ? null : actor, record.key === marketKey ? null : market])
+  const required = record.stamp.length === width && record.stamp[1] === '!'
+  const witness = sessionStorage.getItem(checkKey)
+  let checked = witness && /^[0-9a-f]{32}\[/.test(witness) ? witness.slice(0, 32) : undefined
+  if (!checked && !required && reserve) checked = confirm(fields)
+  const conflict = required && (!checked || witness?.slice(32) !== fields || checked.slice(1) !== record.stamp.slice(2))
+  return { ...record, fields, checked, conflict }
+}
+
+function baseline({ stamp, legacy, fields, checked }: Baseline): Baseline {
+  return { stamp, legacy, fields, checked }
+}
+
 function lostPreference(before?: Legacy, after?: Legacy) {
   if (!after) return false
   return !before || (before.reserved && !after.reserved) ||
     (before.actor && !after.actor) || (before.market && !after.market)
-}
-
-function withoutSlot(legacy?: Legacy) {
-  return legacy && !legacy.reserved && !legacy.actor && !legacy.market
 }
 
 function latestChange(current?: Change) {
@@ -115,12 +144,26 @@ function latestChange(current?: Change) {
   return current
 }
 
-// If storage cannot record a change, every other document of this preview
-// must have participated in the tab log. An unmarked entry could have
-// switched identities while this page was frozen (or before a cold return).
+function hasHistoryGap() {
+  // Chromium may include the initial blank page in history.length. A larger
+  // gap can hide a same-origin document beyond a different origin.
+  return !!window.navigation && history.length > window.navigation.entries().length + 1
+}
+
+// Across a site boundary Chromium may resume a frozen copy of sessionStorage.
+// The departing document can corroborate an unchanged record by echoing its
+// random witness. Never send the choice, legacy fields, URL or a replacement.
+function echo(checked: string) {
+  const key = 'demo.resume.' + checked
+  try {
+    localStorage.setItem(key, '')
+    localStorage.removeItem(key)
+  } catch { /* A missing echo cannot confirm a frozen record. */ }
+}
+
 function hasTabLog() {
   const nav = window.navigation
-  if (!nav?.currentEntry) return false
+  if (!nav?.currentEntry || hasHistoryGap()) return false
   const root = new URL('.', location.href).href
   return nav.entries().every(entry => {
     if (entry.sameDocument || !entry.url || entry.getState()?.previewChange) return true
@@ -130,7 +173,7 @@ function hasTabLog() {
   })
 }
 
-function encode(scope: Scope, saved: Snapshot, sequence: number) {
+function encode(scope: Scope, saved: Snapshot, sequence: number, checked?: string) {
   const index = choices.findIndex(([role, shop]) => role === scope[0] && shop === scope[1])
   if (index < 0) throw new Error('Unknown preview choice')
   const code = String.fromCharCode(firstCode + index)
@@ -140,20 +183,35 @@ function encode(scope: Scope, saved: Snapshot, sequence: number) {
     const revision = saved.stamp.length === 2 ? saved.stamp.charCodeAt(1) + 1 : sequence
     return code + String.fromCharCode(revision % 0xd800)
   }
-  const id = crypto.getRandomValues(new Uint32Array(4))
-  return code + Array.from(id, n => n.toString(16).padStart(8, '0')).join('')
+  return code + (checked ? '!' + checked.slice(1) : nonce())
 }
 
 // Check the saved record before considering a page-local selection. Navigation
 // entries carry presence and invalidation only, never a role or a shop to grant.
-function needsChoice(previous: PageState, saved: Snapshot, change?: Change) {
-  if (saved.scope === denied) return true
+type Activation = 'open' | 'reload' | 'restore' | 'unverified'
+
+function needsChoice(previous: PageState, saved: Snapshot, mode: Activation, change?: Change) {
+  const before = previous.against
+  const same = before?.stamp === saved.stamp
+  const own = same && !!previous.pending && previous.change?.sequence === change?.sequence
+  // A failed shop write leaves the witness in place. Its later disappearance
+  // is evidence of another selection, even without a tab change log.
+  const removedHere = own && previous.change?.result === 'unconfirmed' && !saved.checked
+  if (saved.scope === denied || (saved.conflict && !removedHere)) return true
+  if (same && mode === 'unverified') return true
+  if (same && before?.checked && before.checked !== saved.checked && !removedHere) return true
+  if (same && !saved.legacy && before?.fields !== undefined && before.fields !== saved.fields) return true
   if (previous.against && lostPreference(previous.against.legacy, saved.legacy)) return true
   if (change?.result === 'observed' && lostPreference(change.legacy, saved.legacy)) return true
 
   // A returning document cannot distinguish a pristine tab from a failed
   // identity change if neither a writable slot nor a change log exists.
-  if (withoutSlot(previous.against?.legacy) && saved.legacy && !hasTabLog()) return true
+  if (same && !saved.checked && !hasTabLog()) {
+    // The selecting page knows it removed its own witness. Other pages
+    // cannot use the same evidence to revive the old selection.
+    const localReload = mode === 'reload' && window.navigation?.currentEntry
+    if (!own || (!before?.checked && !localReload)) return true
+  }
   if (change && change.sequence !== previous.change?.sequence) {
     if (change.result === 'unconfirmed') return true
     // A fresh page may still use a saved single shop after a failed shop switch.
@@ -168,17 +226,17 @@ function needsChoice(previous: PageState, saved: Snapshot, change?: Change) {
 
 type Preview = { scope: Scope, page: PageState }
 
-function recover(previous: PageState): Preview {
+function recover(previous: PageState, mode: Activation): Preview {
   const change = latestChange(previous.change)
   try {
     // Reserving on return could mask a failed choice followed by a quota change.
     const saved = snapshot(!previous.against && !change)
     const { stamp, legacy } = saved
     const page: PageState = {
-      against: { stamp, legacy },
+      against: baseline(saved),
       change: change ?? { sequence: 1, result: 'observed', legacy },
     }
-    if (needsChoice(previous, saved, change)) {
+    if (needsChoice(previous, saved, mode, change)) {
       return { scope: denied, page: { ...page, uncertain: true } }
     }
     // After ruling out loss, publish any newly observed fields too.
@@ -189,6 +247,7 @@ function recover(previous: PageState): Preview {
     }
     if (change?.sequence === previous.change?.sequence && previous.against?.stamp === stamp) {
       page.pending = previous.pending
+      if (page.pending) page.against = previous.against
     }
     return { scope: selection(...(page.pending ?? saved.scope)), page }
   } catch {
@@ -201,13 +260,21 @@ function persist(previous: PageState, scope: Scope): PageState {
   let saved: Snapshot | undefined
   try {
     saved = snapshot(true)
-    const stamp = encode(scope, saved, sequence)
+    // Do not invalidate a confirmed shop if only the choice write fails.
+    const checked = saved.checked ? nonce() : confirm(saved.fields)
+    const stamp = encode(scope, saved, sequence, checked)
     sessionStorage.setItem(saved.key, stamp)
     if (sessionStorage.getItem(saved.key) !== stamp) throw new Error('Preview choice was not saved')
-    return { against: { stamp }, change: { sequence, result: 'saved' } }
+    if (saved.checked && checked && !confirm(saved.fields, checked)) throw new Error('Unconfirmed preview choice')
+    return { against: { stamp, fields: saved.fields, checked }, change: { sequence, result: 'saved' } }
   } catch {
-    const against = saved ? { stamp: saved.stamp, legacy: saved.legacy } : previous.against
+    const against = saved ? baseline(saved) : previous.against
     const localShop = saved && saved.scope[0] === scope[0] && saved.scope[1] !== 'all'
+    if (!localShop) {
+      // Removing only our witness needs no quota and also reaches documents
+      // without Navigation API. Keep the original preference intact.
+      try { sessionStorage.removeItem(checkKey) } catch { /* Fall back to the tab notice. */ }
+    }
     const change: Change = { sequence, result: localShop ? 'localShop' : 'unconfirmed' }
     return { against, change, pending: scope }
   }
@@ -218,27 +285,55 @@ export function createPreviewScope() {
   // selection or a document activation can replace the active scope.
   const active = shallowRef<Preview>({ scope: ['op', 'all'], page: {} })
 
+  let awaiting: PageState | undefined
+
   function read(mode: 'open' | 'restore', local?: PageState): Scope {
-    active.value = recover(mode === 'open' ? local ?? {} : active.value.page)
+    let activation: Activation = mode
+    if (mode === 'open') {
+      const timing = performance.getEntriesByType?.('navigation')[0] as PerformanceNavigationTiming | undefined
+      if (timing?.type === 'reload') activation = 'reload'
+    } else if (hasHistoryGap()) {
+      activation = 'unverified'
+    }
+    const previous = mode === 'open' ? local ?? {} : active.value.page
+    active.value = recover(previous, activation)
+    const current = active.value.page
+    awaiting = activation === 'unverified' && current.uncertain && previous.against?.checked &&
+      current.against?.checked === previous.against.checked && current.against.stamp === previous.against.stamp
+      ? previous : undefined
     return active.value.scope
   }
 
   function save(actor: Actor, market: Market) {
+    awaiting = undefined
     const scope = selection(actor, market)
     active.value = { scope, page: persist(active.value.page, scope) }
   }
 
   function suspend() {
-    // Retry a transient first reservation while this page still owns the
-    // selection. Once away we can no longer tell whether a switch was missed.
+    awaiting = undefined
     const { scope, page } = active.value
-    if (window.navigation || page.pending || page.uncertain || !withoutSlot(page.against?.legacy)) return
+    if (page.pending || page.uncertain || !page.against) return
+    const before = page.against
+    const retry = !window.navigation && !before.checked
+    if (!retry && !hasHistoryGap()) return
     try {
-      const { stamp, legacy } = snapshot(true)
-      if (legacy?.reserved && stamp === page.against?.stamp) {
-        active.value = { scope, page: { ...page, against: { stamp, legacy } } }
-      }
+      // Retry a transient first reservation before leaving, never on return.
+      const saved = snapshot(retry)
+      if (saved.conflict || saved.scope === denied || !saved.checked || saved.stamp !== before.stamp) return
+      if (retry) active.value = { scope, page: { ...page, against: baseline(saved) } }
+      else if (saved.checked === before.checked && saved.fields === before.fields) echo(saved.checked)
     } catch { /* Leave the page unconfirmed. */ }
+  }
+
+  function observe(event: StorageEvent) {
+    // Direct history.go() can deliver the event after the first frame.
+    // A new selection or departure cancels this particular recovery.
+    const checked = awaiting?.against?.checked
+    if (!awaiting || !checked || event.newValue !== '' || event.key !== 'demo.resume.' + checked) return
+    active.value = recover(awaiting, 'restore')
+    awaiting = undefined
+    remember()
   }
 
   function remember(url?: string) {
@@ -251,7 +346,7 @@ export function createPreviewScope() {
   }
 
   return {
-    read, save, remember, suspend,
+    read, save, remember, suspend, observe,
     actor: computed(() => active.value.scope[0]),
     market: computed(() => active.value.scope[1]),
     reselect: computed(() => !!active.value.page.uncertain),

@@ -117,7 +117,9 @@ const query = ref('')
 const search = ref<HTMLDialogElement>()
 const matches = computed(() => searchTasks(visible.value, query.value))
 
+let activeHash = location.hash
 function refresh() {
+  activeHash = location.hash
   if (search.value?.open) search.value.close()
   route.value = readRoute(location.hash)
   if (!shared && !history.state?.previewChoice) previewScope.remember()
@@ -144,13 +146,14 @@ watch(desk, (value, previous) => {
     reverse.value = false
   }
 })
-watch([route, tabModule], ([, title]) => {
-  const next = title ? title + ' · AI 运营工作台' : 'AI 运营工作台'
+function publishTitle() {
+  const next = tabModule.value ? tabModule.value + ' · AI 运营工作台' : 'AI 运营工作台'
   // Consecutive entries can share a DOM title but have different cached tab titles.
   // Chromium ignores an identical assignment, so publish a change within this turn.
   if (document.title === next) document.title = '工作台'
   document.title = next
-}, { immediate: true })
+}
+watch([route, tabModule], publishTitle, { immediate: true })
 
 function changeScope(source: 'actor' | 'market', event: Event) {
   const value = (event.target as HTMLSelectElement).value
@@ -161,6 +164,7 @@ function changeScope(source: 'actor' | 'market', event: Event) {
   query.value = ''
   const path = listLink(page.value, source === 'market' && route.value.mine)
   previewScope.remember(path)
+  activeHash = location.hash
   route.value = readRoute(path)
 }
 
@@ -170,17 +174,23 @@ function hidePreview(event: PageTransitionEvent) {
   if (event.persisted) cached.value = true
 }
 
-// Same-document navigation carries the live choice, even for same-URL
-// traversal without a hashchange. Only an activated document needs recovery.
-function carryPreviewScope() {
-  previewScope.remember()
-  query.value = ''
+function traverse() {
+  if (cached.value) return
+  if (!shared) {
+    previewScope.remember()
+    query.value = ''
+  }
+  // Identical URLs have no hashchange, but Chromium restores a title per
+  // history entry. For a changed hash publish only after the route refresh.
+  if (activeHash === location.hash) publishTitle()
 }
 
 function restorePreview(event: PageTransitionEvent) {
   if (!event.persisted) return
   previewScope.read('restore')
-  carryPreviewScope()
+  previewScope.remember()
+  query.value = ''
+  activeHash = location.hash
   route.value = readRoute(location.hash)
   cached.value = false
 }
@@ -188,15 +198,17 @@ function restorePreview(event: PageTransitionEvent) {
 onMounted(() => {
   if (!shared) {
     previewScope.remember()
-    window.addEventListener('popstate', carryPreviewScope)
+    window.addEventListener('storage', previewScope.observe)
     window.addEventListener('pagehide', hidePreview)
     window.addEventListener('pageshow', restorePreview)
   }
+  window.addEventListener('popstate', traverse)
   window.addEventListener('hashchange', refresh)
   window.addEventListener('keydown', keyboard)
 })
 onUnmounted(() => {
-  window.removeEventListener('popstate', carryPreviewScope)
+  window.removeEventListener('popstate', traverse)
+  window.removeEventListener('storage', previewScope.observe)
   window.removeEventListener('pagehide', hidePreview)
   window.removeEventListener('pageshow', restorePreview)
   window.removeEventListener('hashchange', refresh)
