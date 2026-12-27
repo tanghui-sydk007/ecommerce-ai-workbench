@@ -45,12 +45,15 @@ export interface Ticket extends Task {
   }
 }
 
-export interface Desk {
+export interface Desk<ImageTarget = unknown> {
   merchant: string
   actor: Operator
   tasks: Ticket[]
   hasCaseInbox?: boolean
   hasUsCases?: boolean
+  productMappings?: string[]
+  imageTarget?: ImageTarget | null
+  usTotals?: { total: number, ended: number, closed: number, reopened: number } | null
 }
 
 export type Command =
@@ -72,9 +75,9 @@ function payload(task: Ticket, command: Command) {
 
 const sessionKey = 'workbench.collaboration'
 
-export function useDesk(onShopDenied?: (task: Ticket, mapping?: string) => void) {
+export function useDesk<ImageTarget = unknown>(onShopDenied?: (task: Ticket, mapping?: string) => void) {
   const enabled = new URLSearchParams(location.search).get('demo') === '1'
-  const desk = shallowRef<Desk>()
+  const desk = shallowRef<Desk<ImageTarget>>()
   const busy = ref(false)
   const notice = ref('')
   let credential = ''
@@ -175,7 +178,7 @@ export function useDesk(onShopDenied?: (task: Ticket, mapping?: string) => void)
     }
   }
 
-  function acceptDesk(result: Desk) {
+  function acceptDesk(result: Desk<ImageTarget>) {
     if (!['op', 'cs'].includes(result.actor) || !result.merchant || !Array.isArray(result.tasks)) throw new Error()
     desk.value = result
   }
@@ -198,10 +201,11 @@ export function useDesk(onShopDenied?: (task: Ticket, mapping?: string) => void)
     return result
   }
 
-  provide(displayKey, async <T>(task: Task, mapping: string, body?: object) => {
+  async function loadDisplay<T>(task: Task, mapping: string, body?: object) {
     const current = desk.value?.tasks.find(t => t === task && t.canReadMaterials)
     if (current) return resource<T>(current, 'display', body, body ? undefined : mapping)
-  })
+  }
+  provide(displayKey, loadDisplay)
 
   async function observation<T>(task: Ticket, mapping: string, reference: string) {
     if (!desk.value?.tasks.includes(task) || !task.canReadMaterials || !mapping ||
@@ -281,5 +285,5 @@ export function useDesk(onShopDenied?: (task: Ticket, mapping?: string) => void)
       abortAll()
     })
   }
-  return { enabled, desk, busy, notice, signIn, signOut, reload, submit, resource, observation, downloadFile, caseResource, caseFile }
+  return { enabled, desk, busy, notice, signIn, signOut, reload, submit, resource, observation, loadDisplay, downloadFile, caseResource, caseFile }
 }

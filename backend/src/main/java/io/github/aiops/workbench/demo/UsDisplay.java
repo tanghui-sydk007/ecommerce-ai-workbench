@@ -1,5 +1,6 @@
 package io.github.aiops.workbench.demo;
 
+import java.time.Clock;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.List;
@@ -8,10 +9,12 @@ import java.util.UUID;
 
 import io.github.aiops.workbench.assignment.Assignments;
 import io.github.aiops.workbench.cases.CorrectionDesk;
+import io.github.aiops.workbench.cases.CorrectionRules;
 import io.github.aiops.workbench.cases.CorrectionRules.CorrectionStatus;
 import io.github.aiops.workbench.cases.CorrectionRules.DisplayState;
 import io.github.aiops.workbench.cases.CorrectionRules.SubmissionState;
 import io.github.aiops.workbench.cases.CorrectionRules.TargetSpec;
+import io.github.aiops.workbench.content.CopyRules;
 import io.github.aiops.workbench.content.DisplayDesk;
 import io.github.aiops.workbench.content.DisplaySource.Goal;
 import io.github.aiops.workbench.content.DisplaySource.Media;
@@ -30,19 +33,57 @@ import org.springframework.stereotype.Component;
 @Component
 @Profile("demo")
 record UsDisplay(DemoAccounts accounts, Catalog catalog, AccessControl access, DisplayDesk display,
-                 Assignments assignments)
+                 Assignments assignments, CopyRules rules, Clock clock)
         implements CorrectionDesk.LinkedDisplay {
     static final String MAPPING = "L-US";
     static final Position POSITION = new Position(Media.IMAGE, "image-2", "40,80,310,90");
-    static final String GOAL = "en-us-b-lot-2-max";
-    static final String EXPECTED = "32 mm";
+    private static final String GOAL = "en-us-b-max/";
+    private static final String LEGACY_GOAL = "en-us-b-lot-2-max";
     static final String LOCALE = "en-US";
     private static final Catalog.Listing LISTING = new Catalog.Listing(MAPPING, "CABLE-01", "B", "US");
-    private static final Target CURRENT = new Target(POSITION, LOCALE, "LOT-2", EXPECTED,
-            "换批后的实物上限", Goal.CURRENT, null, null);
+    record Supply(String lot, String expected, Instant since, long version, String gap) {
+        boolean ready() { return gap == null; }
 
-    List<Long> invalidated(DisplayDesk.Recorded event) {
-        return display.invalidated(event, CURRENT, UsInbox.SWITCH.toInstant());
+        String key() { return CorrectionRules.normalizeGoalKey(GOAL + version + "/" + expected); }
+
+        boolean matches(String key, String batch, String value, Instant start) {
+            // Older links have no window version. They still require an exact live lot, value and start.
+            return ready() && (key().equals(key) || LEGACY_GOAL.equals(key))
+                    && lot.equals(batch) && expected.equals(value) && since.equals(start);
+        }
+
+        Target suggestion() {
+            return ready() ? new Target(POSITION, LOCALE, lot + "-v" + version, expected,
+                    "现售 " + lot + " · 供货 v" + version + " · 已审厚度上限", Goal.CURRENT, null, null) : null;
+        }
+    }
+
+    // Resolve the shop at server time. A supply window is never a substitute for the ticket's label.
+    Supply supply(ObjectKey material) {
+        if (!visible(material)) return null;
+        var basis = rules.basis(material, MAPPING, OffsetDateTime.now(clock));
+        var facts = basis.thickness();
+        if (facts.window() == null || facts.lots().isEmpty()) {
+            return new Supply(null, null, null, 0, "待核供货，请先登记有效供货凭据");
+        }
+        var start = facts.window().from().toInstant();
+        long version = facts.window().version();
+        if (facts.lots().size() != 1) return new Supply(null, null, start, version, "混供待核，不能采用单批上限");
+        var expected = CopyRules.approvedMaximum(basis);
+        return new Supply(facts.lots().getFirst(), expected, start, version,
+                expected == null ? "请核对本站已审的完整厚度范围" : null);
+    }
+
+    static boolean supported(String key) {
+        return key.startsWith(GOAL) || LEGACY_GOAL.equals(key);
+    }
+
+    // Re-evaluate each original obligation against its own frozen window, even after another cutover.
+    List<Long> invalidated(DisplayDesk.Recorded event, TargetSpec spec) {
+        if (!supported(spec.goalKey())) return List.of();
+        var target = new Target(POSITION, LOCALE, spec.targetRev(), spec.expectedValue(),
+                "结案时核实的夹持上限", Goal.CURRENT, null, null);
+        return display.invalidated(event, target, spec.changedAt());
     }
 
     boolean supports(ObjectKey material, String mapping) {
@@ -64,23 +105,23 @@ record UsDisplay(DemoAccounts accounts, Catalog catalog, AccessControl access, D
     public Optional<CorrectionStatus> current(UUID merchant, UUID store, TargetSpec target) {
         if (!store.equals(UsInbox.SHOP)
                 || !MAPPING.equals(target.mapping()) || !POSITION.slot().equals(target.slotKey())
-                || !GOAL.equals(target.goalKey())) return Optional.empty();
+                || !supported(target.goalKey())) return Optional.empty();
         var material = accounts.merchants.stream().filter(m -> merchant.equals(m.id()))
                 .map(DemoAccounts.Merchant::materials).findFirst();
-        if (material.isEmpty() || !EXPECTED.equals(target.expectedValue()) || !"LOT-2".equals(target.targetRev())) {
-            return Optional.of(pending());
-        }
-        return Optional.of(observation(material.get()).status());
+        return Optional.of(material.map(m -> observation(m, target.expectedValue(), target.changedAt()).status())
+                .orElseGet(UsDisplay::pending));
     }
 
-    record Observation(CorrectionStatus status, long version, String reference, UUID actor, boolean readable) {
-        Observation(CorrectionStatus status, long version, String reference) {
-            this(status, version, reference, null, true);
+    record Observation(CorrectionStatus status, long version, String reference, UUID actor,
+                       boolean readable, UUID locationId, UUID observationRef) {
+        static Observation missing(boolean readable) {
+            return new Observation(pending(), 0, null, null, readable, null, null);
         }
     }
 
-    Observation observation(ObjectKey material) {
-        return visible(material) ? project(display.read(material, MAPPING)) : new Observation(pending(), 0, null, null, false);
+    Observation observation(ObjectKey material, String expected, Instant since) {
+        return visible(material) ? project(display.read(material, MAPPING), expected, since)
+                : Observation.missing(false);
     }
 
     private static CorrectionStatus pending() {
@@ -92,34 +133,37 @@ record UsDisplay(DemoAccounts accounts, Catalog catalog, AccessControl access, D
                 state == DisplayState.MATCH, false, false, List.of());
     }
 
-    static Observation project(DisplayDesk.State page) {
-        var result = new Observation(pending(), 0, null);
+    static Observation project(DisplayDesk.State page, String expected, Instant since) {
+        var result = Observation.missing(true);
         if (!MAPPING.equals(page.mapping())) return result;
         for (var item : page.items()) {
             if (item.until() != null || !POSITION.equals(item.target().location())
                     || !LOCALE.equals(item.target().locale())) continue;
             var finding = item.finding();
+            if (result.locationId() == null && expected.equals(item.target().expected())) {
+                result = new Observation(pending(), 0, null, null, true, item.id(), null);
+            }
             if (finding.asOf() == null) continue;
             var at = OffsetDateTime.parse(finding.asOf()).toInstant();
             var latest = result.status().asOf();
-            if (!at.isAfter(UsInbox.SWITCH.toInstant()) || latest != null && at.isBefore(latest)) continue;
+            if (!at.isAfter(since) || latest != null && at.isBefore(latest)) continue;
             // Multiple goals at the same place share observations. Compare the actual value against
             // the case's frozen batch limit, independent of the product editor's target or receipt.
             var state = switch (finding.current()) {
                 case CONFLICT -> DisplayState.CONFLICT;
-                case MATCH, MISMATCH -> EXPECTED.equals(finding.value()) ? DisplayState.MATCH : DisplayState.MISMATCH;
+                case MATCH, MISMATCH -> expected.equals(finding.value()) ? DisplayState.MATCH : DisplayState.MISMATCH;
                 default -> DisplayState.UNVERIFIED;
             };
             if (at.equals(latest) && state != result.status().currentDisplay()) state = DisplayState.CONFLICT;
             if (state == DisplayState.CONFLICT) {
-                result = new Observation(result(state, null, at), 0, null);
+                result = new Observation(result(state, null, at), 0, null, null, true, item.id(), null);
                 continue;
             }
             // A later receipt, unrelated slot or close increments the ledger. Pin the observation itself.
             var step = item.observation(LISTING);
-            if (step == null) return new Observation(pending(), 0, null);
+            if (step == null) return Observation.missing(true);
             result = new Observation(result(state, finding.value(), at), step.version(), step.evidence().reference(),
-                    step.actor(), true);
+                    step.actor(), true, item.id(), item.observationRef());
         }
         return result;
     }

@@ -5,8 +5,10 @@ import { ArrowDown, ArrowRight, Box, ChatLineRound, Close, Files, House, Lock,
 import AnswerDesk from './features/advice/AnswerDesk.vue'
 import type { Directory, Question, Result as Answer } from './features/advice/advice'
 import ContentDesk from './features/content/ContentDesk.vue'
+import DisplayDesk from './features/content/DisplayDesk.vue'
+import { useMarket } from './features/collaboration/useMarket'
 import ObservationPage from './features/content/ObservationPage.vue'
-import type { Observation } from './features/content/display'
+import type { Observation, Target } from './features/content/display'
 import CopyTrace from './features/content/CopyTrace.vue'
 import { CopySession, openShop, type Change as CopyChange, type State as CopyState, type Checklist } from './features/content/content'
 import CaseDesk from './features/cases/CaseDesk.vue'
@@ -31,23 +33,20 @@ import './workbench.css'
 const icons = { inbox: Files, goods: Box, cases: ChatLineRound, settings: Setting }
 const kinds = { 规格差异: Switch, 客户来信: ChatLineRound, 图片纠正: Picture, 多语文案: Tickets }
 
-const { enabled: shared, desk, busy, notice, signIn, signOut, reload, submit, resource, observation, downloadFile, caseResource, caseFile } =
-  useDesk((task, mapping) => {
+const { enabled: shared, desk, busy, notice, signIn, signOut, reload, submit, resource, observation, loadDisplay, downloadFile, caseResource, caseFile } =
+  useDesk<Target>((task, mapping) => {
     if (task === product.value) copySession.value?.discard(mapping)
   })
 const previewScope = createPreviewScope()
 if (!shared) previewScope.read('open', history.state?.previewChoice)
-const { actor, market, reselect } = previewScope
+const { actor, reselect } = previewScope
 const reselectHint = '无法确认当前预览范围。请在右上角重新选择演示身份，再确认店铺。'
 const member = computed(() => desk.value?.actor ?? actor.value)
 const merchant = computed(() => desk.value?.merchant ?? '海岬家居')
-const granted = computed(() => shared ? [...new Set(desk.value?.tasks.map(t => t.shop))] : previewShops[actor.value])
-const shopNames = computed(() => {
-  const names = new Set(granted.value.map(s => shops[s]))
-  if (desk.value?.hasCaseInbox) names.add(shops.jp)
-  if (desk.value?.hasUsCases) names.add(shops.us)
-  return [...names].join('、')
-})
+const localDemo = !shared && ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname)
+const { granted, market, changeMarket, showUs, showJapan } =
+  useMarket(desk, shared, previewScope.market, () => previewShops[actor.value])
+const shopNames = computed(() => granted.value.map(s => shops[s]).join('、'))
 const profile = computed(() => people[member.value])
 const markets = computed<Market[]>(() => {
   const allowed = granted.value
@@ -56,7 +55,9 @@ const markets = computed<Market[]>(() => {
 const route = ref(readRoute(location.hash))
 const page = computed(() => route.value.page)
 const heading = computed(() => page.value === 'health' ? '服务状态' : pages[page.value])
-const visible = computed(() => shared ? desk.value?.tasks ?? [] : visibleTasks(actor.value, market.value))
+const visible = computed(() => shared
+  ? desk.value?.tasks.filter(t => market.value === 'all' || t.shop === market.value) ?? []
+  : visibleTasks(actor.value, market.value))
 const scoped = computed(() => visible.value.filter(t => page.value === 'inbox' || page.value === t.workspace))
 const mine = computed(() => scoped.value.filter(t => t.owner === member.value))
 const reverse = ref(false)
@@ -65,8 +66,12 @@ const queue = computed(() => {
   return reverse.value ? items.slice().reverse() : items
 })
 const casePanel = computed(() => shared && route.value.target?.workspace === 'cases' && route.value.panel === 'contacts')
+const jpProduct = computed(() => market.value === 'jp' && desk.value?.productMappings?.includes('L-JP')
+  ? desk.value.tasks.find(t => t.workspace === 'goods' && t.canReadMaterials) : undefined)
 const current = computed(() => {
   const target = route.value.target
+  if (target?.workspace === 'goods' && target.id === jpProduct.value?.id && route.value.mapping === 'L-JP' &&
+      (route.value.panel === 'content' || route.value.panel === 'review')) return jpProduct.value
   if (target) return visible.value.find(t => t.workspace === target.workspace && t.id === target.id)
   return queue.value[0]
 })
@@ -85,7 +90,7 @@ const ticket = computed(() => desk.value?.tasks.find(t => t === current.value))
 const product = computed(() => ticket.value?.workspace === 'goods' ? ticket.value : undefined)
 const assignmentKey = computed(() => JSON.stringify([desk.value?.merchant, member.value, product.value?.id,
   product.value?.owner, product.value?.revision, product.value?.canReadMaterials]))
-const productKey = computed(() => [assignmentKey.value, route.value.mapping, route.value.history, route.value.owned].join('-'))
+const productKey = computed(() => [assignmentKey.value, route.value.mapping, route.value.place, route.value.ticket, route.value.observation, route.value.history, route.value.owned].join('-'))
 const materials = computed(() => product.value?.canReadMaterials ? product.value : undefined)
 // A draft belongs to an explicit assignment, independent of which panel is mounted.
 const copyScope = computed(() => route.value.target && materials.value && materials.value.owner === desk.value?.actor
@@ -93,7 +98,14 @@ const copyScope = computed(() => route.value.target && materials.value && materi
 const copySession = ref<CopySession>()
 watch(copyScope, scope => { copySession.value = scope ? new CopySession() : undefined }, { immediate: true })
 const reviewLink = computed(() => materials.value && recordLink(materials.value, route.value) + '&panel=review')
+const productReturn = computed(() => product.value && product.value !== jpProduct.value
+  ? recordLink(product.value, route.value) : listLink(page.value, route.value.mine))
 const importsLink = computed(() => materials.value && recordLink(materials.value, route.value) + '&panel=imports')
+
+const imageLink = computed(() => materials.value && market.value !== 'jp' && desk.value?.productMappings?.includes('L-US')
+  ? recordLink(materials.value, route.value) + '&panel=display&mapping=L-US' : undefined)
+const caseLink = computed(() => showUs.value && route.value.ticket
+  ? '#/cases/us/' + encodeURIComponent(route.value.ticket) + '?panel=contacts&from=' + page.value : undefined)
 
 async function review(mapping?: string, change?: Change) {
   const task = materials.value
@@ -201,13 +213,17 @@ watch([route, tabModule], publishTitle, { immediate: true })
 
 function changeScope(source: 'actor' | 'market', event: Event) {
   const value = (event.target as HTMLSelectElement).value
-  if (source === 'actor') previewScope.save(value as Actor, 'all')
+  if (shared) changeMarket(value as Market)
+  else if (source === 'actor') previewScope.save(value as Actor, 'all')
   else previewScope.save(actor.value, value as Market)
   // Never carry an open source or search across a demo scope change.
   if (search.value?.open) search.value.close()
   query.value = ''
   const path = listLink(page.value, source === 'market' && route.value.mine)
-  previewScope.remember(path)
+  if (shared) {
+    history.replaceState(null, '', path)
+    void reload()
+  } else previewScope.remember(path)
   activeHash = location.hash
   route.value = readRoute(path)
 }
@@ -268,17 +284,17 @@ onUnmounted(() => {
         <span class="merchant"><ShopIcon />{{ merchant }}<ArrowRight /></span>
         <span v-if="casePanel">问题处理 · 客服待办</span>
         <span v-else-if="product && route.panel">商品事项 · {{ product.id }}</span>
-        <span v-else-if="desk && shopNames">{{ shopNames }}</span>
         <label v-else-if="markets.length" class="choice">
           {{ shops[market] }}<ArrowDown v-if="markets.length > 1" />
-          <select :value="market" autocomplete="off" aria-label="店铺范围" :disabled="markets.length === 1"
+          <select :value="market" autocomplete="off" aria-label="店铺范围" :disabled="markets.length === 1 || (shared && busy)"
                   @change="changeScope('market', $event)">
             <option v-for="shop in markets" :key="shop" :value="shop">{{ shops[shop] }}</option>
           </select>
         </label>
         <span v-else>无店铺权限</span>
       </div>
-      <span class="demo-label">{{ desk ? '协作演示' : '演示数据' }}</span>
+      <a v-if="localDemo" class="demo-label" href="?demo=1#/inbox" title="需启用本机协作演示并重新核对授权">进入协作演示<ArrowRight /></a>
+      <span v-else class="demo-label">{{ desk ? '协作演示' : '演示数据' }}</span>
       <button class="search-trigger" :disabled="shared && !visible.length" aria-label="搜索工作台" @click="openSearch">
         <Search /><span>搜索任务、SKU 或编号</span><kbd>Ctrl K</kbd>
       </button>
@@ -321,7 +337,7 @@ onUnmounted(() => {
           <dt>真实身份源</dt><dd>未接入</dd>
           <dt>AI 模型及店铺渠道</dt><dd>未接入</dd>
         </dl>
-        <a v-if="desk" class="imports-link" href="#/cases/japan?panel=contacts&from=cases">客服岗位与待办<ArrowRight /></a>
+        <a v-if="showJapan" class="imports-link" href="#/cases/japan?panel=contacts&from=cases">客服岗位与待办<ArrowRight /></a>
         <p v-if="desk">固定响应仅用于流程演示。请在事项详情选择本次运行方式。草稿仅内部保存。</p>
         <p v-else>演示身份只影响本页样例。正式店铺权限由服务端核验。</p>
         <a class="primary" href="#/health"><Monitor />检查服务状态</a>
@@ -331,17 +347,10 @@ onUnmounted(() => {
       <ConnectorPanel />
     </main>
 
-    <UsCases v-else-if="desk && casePanel && route.target?.id.split('/')[0] === 'us'" :session="desk"
+    <UsCases v-else-if="desk && casePanel && showUs && route.target?.id.split('/')[0] === 'us'" :session="desk"
              :target="route.target.id" :busy="busy" :origin="page" :load="caseResource" />
-    <CaseDesk v-else-if="desk && casePanel && route.target" :session="desk" :busy="busy"
+    <CaseDesk v-else-if="desk && casePanel && showJapan && route.target && route.target.id.split('/')[0] !== 'us'" :session="desk" :busy="busy"
               :target="route.target.id" :origin="page" :load="caseResource" :download="caseFile" />
-
-    <main v-else-if="desk && (desk.hasCaseInbox || desk.hasUsCases) && !markets.length && !route.target && (page === 'inbox' || page === 'cases')" class="empty">
-      <ChatLineRound /><h1>{{ heading }}</h1>
-      <p>查看来信，认领或继续处理获准的工单。</p>
-      <a v-if="desk.hasUsCases" class="primary" :href="'#/cases/us?panel=contacts&from=' + page">美店投诉工单<ArrowRight /></a>
-      <a v-if="desk.hasCaseInbox" class="primary" :href="'#/cases/japan?panel=contacts&from=' + page">日店客服待办<ArrowRight /></a>
-    </main>
 
     <main v-else-if="!markets.length" class="empty">
       <Lock /><h1>当前身份没有业务权限</h1>
@@ -350,24 +359,40 @@ onUnmounted(() => {
       <a href="#/settings">查看管理设置</a>
     </main>
 
-    <ObservationPage v-else-if="desk && product && route.panel === 'observation'" :key="productKey"
+    <main v-else-if="desk && route.panel === 'display'" class="content-desk">
+      <div class="bounds">
+        <header class="group">
+          <a v-if="caseLink" :href="caseLink">返回原工单</a>
+          <a :href="product ? recordLink(product, route) : listLink(page)">返回原事项</a>
+          <a v-if="reviewLink" :href="reviewLink + '&mapping=L-US&history=1'">审定与供货</a>
+        </header>
+        <DisplayDesk v-if="materials && imageLink && route.mapping === 'L-US'" :key="productKey"
+                     :task="materials" :editable="materials.owner === desk.actor" :busy="busy" :load="loadDisplay"
+                     initial="L-US" focused :focus-id="route.place" :suggestion="desk.imageTarget"
+                     :observation-url="recordLink(materials) + '?panel=observation'" />
+        <p v-else role="alert">当前范围无法打开这条记录</p>
+      </div>
+    </main>
+
+    <ObservationPage :case-url="caseLink" v-else-if="desk && product && route.panel === 'observation'" :key="productKey"
                      :task="product" :mapping="route.mapping" :reference="route.observation" :busy="busy"
-                     :return-url="recordLink(product, route)" :load="loadObservation" />
+                     :return-url="productReturn" :load="loadObservation" />
 
     <ContentDesk v-else-if="desk && product && route.panel === 'content'"
                  :key="productKey" :task="product" :editable="product.canReadMaterials && product.owner === desk.actor" :busy="busy"
-                 :return-url="recordLink(product, route)" :review-url="reviewLink"
+                 :return-url="productReturn" :review-url="reviewLink"
+                 :initial-mapping="route.mapping" :image-url="imageLink"
                  :load="loadCopies" :download="download" :checklist="loadChecklist" :session="copySession"
                  :observation-url="recordLink(product) + '?panel=observation'" />
 
     <AnswerDesk v-else-if="desk && product && reviewLink && route.panel === 'advice'"
-                :key="productKey" :task="product" :busy="busy" :return-url="recordLink(product, route)"
+                :key="productKey" :task="product" :busy="busy" :return-url="productReturn"
                 :review-url="reviewLink" :load="directory" :ask="ask" />
 
     <ReviewDesk v-else-if="desk && product && importsLink && route.panel === 'review'" :key="productKey"
                 :task="product" :editable="product.owner === desk.actor" :busy="busy" :load="review" :lookup="resolve"
                 :initial-mapping="route.mapping" :show-history="route.history" :owned="route.owned"
-                :return-url="recordLink(product, route)" :imports-url="importsLink">
+                :return-url="productReturn" :imports-url="importsLink">
       <template #trace="{ decision }">
         <CopyTrace :decision="decision" :load="loadCopies" :busy="busy" />
       </template>
@@ -375,7 +400,7 @@ onUnmounted(() => {
 
     <FactReview v-else-if="desk && product && reviewLink && route.panel === 'imports'" :key="productKey"
                 :task="product" :editable="product.owner === desk.actor" :busy="busy"
-                :return-url="recordLink(product, route)" :load="loadImports" :review-url="reviewLink" />
+                :return-url="productReturn" :load="loadImports" :review-url="reviewLink" />
 
     <main v-else class="workspace" :class="{ opened: route.target, standalone: page === 'settings' }">
       <section v-if="page !== 'settings'" class="queue" aria-label="事项列表">
@@ -390,11 +415,17 @@ onUnmounted(() => {
         <a v-if="page === 'goods' && importsLink" class="imports-link" :href="importsLink">
           <Document />导入与核对<ArrowRight />
         </a>
-        <a v-if="desk?.hasUsCases && (page === 'inbox' || page === 'cases')" class="imports-link"
+        <a v-if="jpProduct && (page === 'inbox' || page === 'goods')" class="imports-link"
+           :href="recordLink(jpProduct, route) + '&panel=content&mapping=L-JP'">日店商品文案<ArrowRight /></a>
+        <a v-if="showUs && (page === 'inbox' || page === 'cases')" class="imports-link"
            :href="'#/cases/us?panel=contacts&from=' + page">
           <Tickets />美店投诉工单<ArrowRight />
         </a>
-        <a v-if="desk && (page === 'inbox' || page === 'cases')" class="imports-link"
+        <p v-if="showUs && desk?.usTotals?.total && (page === 'inbox' || page === 'cases')" class="us-totals">
+          沟通结束 {{ desk.usTotals.ended }}/{{ desk.usTotals.total }} · 已结案 {{ desk.usTotals.closed }}/{{ desk.usTotals.total }}
+          <span v-if="desk.usTotals.reopened"> · 重开 {{ desk.usTotals.reopened }}</span>
+        </p>
+        <a v-if="showJapan && (page === 'inbox' || page === 'cases')" class="imports-link"
            :href="'#/cases/japan?panel=contacts&from=' + page">
           <ChatLineRound />日店客服待办<ArrowRight />
         </a>
@@ -413,8 +444,9 @@ onUnmounted(() => {
             </span>
           </a>
           <div v-if="!queue.length" class="empty">
-            <Files /><h2>暂无匹配事项</h2>
-            <a v-if="route.mine" :href="listLink(page)">查看全部</a>
+            <Files /><h2>{{ !scoped.length && desk ? '当前范围没有共享事项' : '暂无匹配事项' }}</h2>
+            <p v-if="!scoped.length && desk && (page === 'inbox' || page === 'cases') && (showUs || showJapan)">请从上方店铺入口查看工单。</p>
+            <a v-else-if="route.mine" :href="listLink(page)">查看全部</a>
             <p v-else>请检查店铺范围。</p>
           </div>
         </div>
@@ -427,6 +459,7 @@ onUnmounted(() => {
           <a v-if="importsLink" :href="importsLink"><Document />商品资料核对<ArrowRight /></a>
           <a v-if="reviewLink" :href="reviewLink"><Tickets />审定与供货<ArrowRight /></a>
           <a :href="recordLink(product, route) + '&panel=content'"><EditPen />多语言稿件<ArrowRight /></a>
+          <a v-if="imageLink" :href="imageLink"><Picture />核对美店图二<ArrowRight /></a>
           <a v-if="product.canReadMaterials" :href="recordLink(product, route) + '&panel=advice'"><ChatLineRound />员工试问<ArrowRight /></a>
         </div>
         <TaskCollaboration v-if="ticket && desk" :ticket="ticket" :actor="desk.actor" :busy="busy"

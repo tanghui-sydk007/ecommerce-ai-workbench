@@ -6,6 +6,14 @@ import './cases.css'
 
 const states = { UNVERIFIED: '待实见', MATCH: '实见相符', MISMATCH: '实见不符', CONFLICT: '记录冲突', UNCLEAR: '待复核' }
 type Operation = 'CLAIM' | 'LINK' | 'END' | 'SPLIT' | 'VERIFY' | 'CLOSE'
+interface Supply {
+  lot: string | null
+  expected: string | null
+  gap: string | null
+  since: string | null
+  version: number
+}
+
 interface Trace { by: string | null, at: string }
 interface Row {
   claims: Trace[]
@@ -17,7 +25,12 @@ interface Row {
   result: string | null
   version: number
   assignment: number
-  picture: { id: string, slot: string, region: string, expected: string, state: keyof typeof states,
+  supply: Supply | null
+  labelLot: string | null
+  canLink: boolean
+  targetChanged: boolean
+  picture: { task: string | null, locationId: string | null, observationRef: string | null,
+    id: string, slot: string, region: string, expected: string | null, state: keyof typeof states,
     value: string | null, asOf: string | null, version: number, reference: string | null, readable: boolean, linked: number, owner: string | null, due: string } | null
   supplement: string | null
   excluded: string | null
@@ -54,6 +67,21 @@ function at(value: string) {
 
 function link(id?: string) {
   return '#/cases/us' + (id ? '/' + id : '') + '?panel=contacts&from=' + props.origin
+}
+
+function productLink(r: Row, observation = false) {
+  const p = r.picture
+  if (!p?.readable || !p.task) return
+  const params = new URLSearchParams({ from: props.origin, mapping: 'L-US', ticket: r.item.id })
+  if (observation) {
+    if (!p.observationRef) return
+    params.set('panel', 'observation')
+    params.set('observation', p.observationRef)
+  } else {
+    params.set('panel', 'display')
+    if (p.locationId) params.set('place', p.locationId)
+  }
+  return '#/goods/' + encodeURIComponent(p.task) + '?' + params
 }
 
 function status(r: Row) {
@@ -151,7 +179,7 @@ watch(() => props.session, read, { immediate: true })
             接手记录 · {{ at(claim.at) }} · {{ claim.by || '经办同事' }}
           </p>
           <p lang="en-US" class="excerpt">{{ row.excerpt }}</p>
-          <p>订购 B 款 · 换批后供货 LOT-2 · {{ row.label ? row.label + ' 已核 B / LOT-2' : row.verified ? '已核实错发' : '收货实物须另核' }}</p>
+          <p>订购 B 款 · {{ row.label ? row.label + ' 已核 B / ' + row.labelLot : row.verified ? '已核实错发' : '收货实物须另核' }}</p>
           <small>买家陈述无法证明购买时页面。此处不认定责任或承诺补发。</small>
 
           <section v-if="row.shipping || row.excluded">
@@ -164,11 +192,18 @@ watch(() => props.session, read, { immediate: true })
           </section>
           <section v-else>
             <h3>图二夹持上限 · {{ row.label ? '核对错图' : '疑似同因' }}</h3>
+            <p v-if="!row.supply">当前无权查看商品供货。</p>
+            <p v-else-if="row.supply.gap">{{ row.supply.gap }}</p>
+            <p v-else>现售 {{ row.supply.lot }} · 已审上限 {{ row.supply.expected }} · 供货 v{{ row.supply.version }}
+              <span v-if="row.supply.since"> · {{ at(row.supply.since) }} 起</span>
+              <strong v-if="row.labelLot && row.labelLot !== row.supply.lot">实物与现售不一致，请按实物另核。</strong>
+            </p>
+            <p v-if="row.targetChanged && row.supply && !row.closed" class="rollback">供货依据已变，须复核原关联，暂不能结案。</p>
             <template v-if="row.picture">
               <p>同一改图事项 · 关联 {{ row.picture.linked }} 单 · {{ at(row.picture.due) }} 截止</p>
               <dl>
                 <dt>核验位置</dt><dd>L-US · B · en-US · {{ row.picture.slot }}（{{ row.picture.region }}）</dd>
-                <dt>换批目标</dt><dd>上限 {{ row.picture.expected }} · 只核当前页面</dd>
+                <dt>换批目标</dt><dd>{{ row.picture.expected || '当前不可见' }} · 只核当前页面</dd>
                 <dt>商品实见</dt>
                 <dd v-if="!row.picture.readable">当前无权查看</dd>
                 <dd v-else>{{ states[row.picture.state] }}
@@ -178,11 +213,15 @@ watch(() => props.session, read, { immediate: true })
                   <template v-if="row.picture.reference"> · {{ row.picture.reference }} · v{{ row.picture.version }}</template>
                 </dd>
               </dl>
+              <p v-if="productLink(row)" class="proof-links">
+                <a :href="productLink(row)">查看图二核验位置<ArrowRight /></a>
+                <a v-if="productLink(row, true)" :href="productLink(row, true)">查看本次实见<ArrowRight /></a>
+              </p>
               <small v-if="row.picture.readable">运营在商品的「页面与素材核验」登记实见后，刷新即可回读。受理回执不能证明页面已变更。</small>
             </template>
             <template v-else>
-              <p>新批上限 32 mm。已有同一位置的改图事项时沿用原记录。</p>
-              <button v-if="mine" :disabled="busy" @click="write('LINK')">关联图二核验</button>
+              <p v-if="row.canLink">已有相同供货依据和位置的改图事项时沿用原记录。</p>
+              <button v-if="mine && row.canLink" :disabled="busy" @click="write('LINK')">关联图二核验</button>
             </template>
             <details v-if="row.supplement">
               <summary>查看本单发货补证</summary>

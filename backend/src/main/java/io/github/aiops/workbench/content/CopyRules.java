@@ -64,6 +64,13 @@ public class CopyRules {
         return facts.resolve(target, new FactQuery.Query(mapping, field, Purpose.CONTENT, at, FactQuery.Use.CURRENT, null));
     }
 
+    /** Same complete, approved interval used for the product specification. */
+    public static String approvedMaximum(Basis basis) {
+        if (!basis.thickness().pending().isEmpty()) return null;
+        var range = CopyTemplate.Range.common(references(basis.listing(), "thickness", basis.thickness()));
+        return range == null ? null : range.max().toPlainString() + " mm";
+    }
+
     public Draft generate(Basis basis) {
         var template = CopyTemplate.forListing(basis.listing());
         var range = CopyTemplate.Range.common(references(basis.listing(), "thickness", basis.thickness()));

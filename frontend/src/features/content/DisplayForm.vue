@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed, ref, shallowRef } from 'vue'
 import { blank, fromFile, kinds, manual, media, methods, place, purposes, ranges,
-  type Evidence, type Input, type Item, type Listing } from './display'
+  type Evidence, type Input, type Item, type Listing, type Target } from './display'
 
-const props = defineProps<{ shop: Listing, item?: Item, busy: boolean }>()
+const props = defineProps<{ shop: Listing, item?: Item, busy: boolean, suggestion?: Target | null }>()
 const emit = defineEmits<{ save: [input: Input], cancel: [] }>()
-const goal = ref(blank(props.shop))
+const goal = ref(props.suggestion
+  ? { ...props.suggestion, location: { ...props.suggestion.location } }
+  : blank(props.shop))
 const proof = ref(manual(props.shop, props.item?.target ?? goal.value))
 const location = computed(() => props.item ? proof.value.location : goal.value.location)
 const imported = shallowRef<Evidence>()
