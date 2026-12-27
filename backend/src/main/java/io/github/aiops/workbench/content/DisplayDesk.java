@@ -48,7 +48,20 @@ public class DisplayDesk {
 
     public record Step(long version, UUID actor, Instant recordedAt, Command action, Evidence evidence,
                        String note, Finding after, boolean disputed, boolean historyOnly) {}
-    public record Item(UUID id, Target target, Finding finding, Instant until, List<Step> history) {}
+    public record Item(UUID id, Target target, Finding finding, Instant until, List<Step> history) {
+        /** Select the same original as the review, including ties, without attributing it to the goal owner. */
+        public Step observation(Listing listing) {
+            if (until != null || finding.value() == null) return null;
+            var review = new DisplayReview(listing, target, null);
+            for (var step : history) {
+                if (!step.historyOnly() && step.evidence() != null) review.record(step.evidence(), step.disputed());
+            }
+            var actual = review.currentObservation();
+            if (actual == null || !finding.asOf().equals(actual.observedAt())
+                    || !finding.value().equals(actual.value())) return null;
+            return history.stream().filter(step -> step.evidence() == actual).findFirst().orElseThrow();
+        }
+    }
     public record CoverageRow(Listing listing, int missing, int match, int mismatch, int pending) {}
     public record State(String mapping, long version, List<CoverageRow> coverage, List<Item> items, boolean duplicate) {}
 
@@ -81,6 +94,34 @@ public class DisplayDesk {
     public State read(ObjectKey material, String mapping) {
         catalog.require(material, mapping, Action.READ);
         return state(load(material, mapping, Long.MAX_VALUE), mapping, false);
+    }
+
+    /**
+     * Compare the new proof with each original that could have justified a decision at this place.
+     * The original's interval may now be archived. A new goal alone cannot disprove the reading.
+     * Return ledger versions only, never dependent cases or copies of the evidence.
+     */
+    public List<Long> invalidated(Recorded event, Target target, Instant since) {
+        catalog.require(event.material(), event.mapping(), Action.READ);
+        var board = load(event.material(), event.mapping(), event.version()).get(event.mapping());
+        if (board == null || board.version != event.version()) throw new Conflict();
+        var timeline = board.positions.get(new Place(target.location(), target.locale()));
+        if (timeline == null || timeline.proofs.isEmpty()) return List.of();
+        var newest = timeline.proofs.getLast();
+        if (newest.version() != event.version()) return List.of();
+        var versions = new ArrayList<Long>();
+        for (var prior : timeline.proofs) {
+            if (prior.version() >= newest.version() || prior.disputed()) continue;
+            var review = new DisplayReview(board.listing, target, since, null);
+            review.record(prior.evidence(), false);
+            if (review.finding().current() != DisplayReview.Status.MATCH) continue;
+            review.record(newest.evidence(), newest.disputed());
+            var status = review.finding().current();
+            if (status == DisplayReview.Status.CONFLICT || status == DisplayReview.Status.MISMATCH) {
+                versions.add(prior.version());
+            }
+        }
+        return List.copyOf(versions);
     }
 
     // Freeze the authorized directory first. Missing inputs must not disappear in an inner join.
@@ -153,6 +194,7 @@ public class DisplayDesk {
         if (!duplicate && input.action() == Command.RECORD) {
             events.publishEvent(new Recorded(material, input.mapping(), board.version));
         }
+        authorize(material, input);
         return state(boards, input.mapping(), duplicate);
     }
 

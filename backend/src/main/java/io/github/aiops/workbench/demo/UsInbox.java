@@ -37,6 +37,9 @@ final class UsInbox implements CaseFeed {
                 ZoneId.of("America/Los_Angeles"), due, DemoAccounts.CS, List.of(mail), label);
     }
 
+    @Override
+    public boolean requiresOriginalEdit() { return true; }
+
     public List<ObjectKey> inbox(UUID merchant) {
         return TICKETS.keySet().stream().map(id -> new ObjectKey(merchant, SHOP, Workspace.CASE, id)).toList();
     }

@@ -53,6 +53,11 @@ public final class DisplayReview {
                 && (!supplied(item.operation()) || target.operation().equals(item.operation()));
     }
 
+    // The same winning original as finding(), including its time-window and dispute checks.
+    Evidence currentObservation() {
+        return conflict ? null : observation;
+    }
+
     // The same reading can establish the present value even when its revision is disputed.
     private boolean revisionConflict() {
         return target.goal() != Goal.CURRENT && (revisions.size() > 1 || operations.size() > 1);

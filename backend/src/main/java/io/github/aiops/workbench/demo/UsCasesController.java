@@ -57,7 +57,7 @@ class UsCasesController {
     record Picture(UUID id, String slot, String region, String expected, DisplayState state, String value,
                    Instant asOf, long version, String reference, boolean readable, int linked, String owner, Instant due) {}
     record Row(CaseDesk.Item item, String line, String excerpt, String label, String result, long version,
-               long assignment, Picture picture, String supplement, String excluded, boolean verified,
+               long assignment, Picture picture, String supplement, String excluded, boolean shipping, boolean verified,
                boolean editable, boolean canVerify, boolean canEnd, boolean canClose,
                List<CorrectionDesk.ClosureView> history, boolean closed, int reopened) {}
     record Inbox(List<Row> rows, boolean canSync) {}
@@ -86,7 +86,8 @@ class UsCasesController {
     @EventListener
     public void observed(DisplayDesk.Recorded event) {
         if (pages.supports(event.material(), event.mapping())) {
-            corrections.recheckDisplay(SHOP, MAPPING, POSITION.slot(), GOAL, event.version());
+            corrections.recheckDisplay(SHOP, event.material(), MAPPING, POSITION.slot(), GOAL,
+                    event.version(), pages.invalidated(event));
         }
     }
 
@@ -127,7 +128,7 @@ class UsCasesController {
         String slip = supplement(key, d);
         boolean editable = cases.canEdit(key);
         boolean mine = editable && d.item().mine();
-        boolean shipping = excluded != null && misship != null && slip != null;
+        boolean shipping = (image == null || excluded != null) && misship != null && slip != null;
         boolean verified = shipping && misship.storedStatus() == RequirementStatus.VERIFIED;
         boolean canVerify = mine && !state.closed() && shipping && misship.storedStatus() == RequirementStatus.OPEN;
         Picture picture = null;
@@ -143,17 +144,17 @@ class UsCasesController {
             picture = new Picture(target.id(), target.slotKey(), POSITION.region(), target.expectedValue(),
                     status.currentDisplay(), status.latestValue(), status.asOf(), observation.version(),
                     observation.reference(), observation.readable(), target.linkedCaseCount(),
-                    DemoAccounts.STAFF.get(target.ownerId()), target.dueAt());
+                    observation.actor() == null ? null : DemoAccounts.STAFF.get(observation.actor()), target.dueAt());
         }
         boolean canClose = mine && !state.closed() && !d.conflict() && state.eligibility().canResolve()
                 && state.communicationEnded() && communication != null && communication.satisfied()
                 && communication.storedStatus() != RequirementStatus.EXCLUDED
-                && (excluded == null ? confirmed && picture != null && image.satisfied()
-                        && picture.state() == DisplayState.MATCH && picture.version() > 0 : verified);
+                && (shipping ? verified : confirmed && picture != null && image.satisfied()
+                        && picture.state() == DisplayState.MATCH && picture.version() > 0);
         String result = d.history().stream().filter(a -> a.kind() == CaseDesk.Kind.END)
                 .map(CaseDesk.Activity::ref).findFirst().orElse(null);
         return new Row(d.item(), d.line(), d.mail().getFirst().excerpt(), confirmed ? label.proof().reference() : null,
-                result, d.version(), d.assignment(), picture, slip, excluded, verified, editable, canVerify,
+                result, d.version(), d.assignment(), picture, slip, excluded, shipping, verified, editable, canVerify,
                 mine && d.outcomeAvailable(), canClose, state.closures().stream()
                         .map(c -> c.forReader(observation.readable())).toList(), state.closed(), state.reopenCount());
     }
@@ -184,7 +185,11 @@ class UsCasesController {
         var key = key(user, id);
         var material = accounts.merchant(user).materials();
         if (!cases.canEdit(key)) throw new AccessDeniedException("Unavailable");
-        apply(user, key, material, change);
+        if (change.action() == Operation.CLAIM) assignments.requireClaimant(key);
+        else assignments.requireOwner(key);
+        var command = new CorrectionDesk.Resolution(change.requestId(), change.version(), change.assignment(),
+                change.cycle(), change.pageVersion());
+        corrections.handle(key, change.action().name(), command, () -> apply(user, key, material, change, command));
         // A grant can disappear while waiting for the assignment, product or closure lock.
         // Roll back the whole command, including its replay key, before acknowledging it.
         if (!cases.canEdit(key) || (change.action() == Operation.CLOSE && change.pageVersion() > 0
@@ -192,18 +197,7 @@ class UsCasesController {
         return new Saved(true);
     }
 
-    private void apply(Identity user, ObjectKey key, ObjectKey material, Change change) {
-        if (change.action() == Operation.CLAIM) {
-            cases.assign(feed, key, material, DemoAccounts.colleague(user), Assignments.Operation.CLAIM,
-                    new Assignments.Change(change.requestId(), change.assignment(), Assignments.Reason.HANDOFF));
-            return;
-        }
-        assignments.requireOwner(key);
-        if (change.action() == Operation.END) {
-            cases.change(feed, key, material, DemoAccounts.colleague(user), new CaseDesk.Command(change.requestId(),
-                    change.version(), change.assignment(), CaseDesk.Kind.END, null, null));
-            return;
-        }
+    private void apply(Identity user, ObjectKey key, ObjectKey material, Change change, CorrectionDesk.Resolution command) {
         // Lock before taking the decision snapshot. A concurrent rollback either wins here or reopens afterwards.
         if (change.action() == Operation.CLOSE && change.pageVersion() > 0) {
             pages.display().lockForDecision(material, MAPPING);
@@ -214,43 +208,51 @@ class UsCasesController {
             throw new AccessDeniedException("Unavailable");
         }
         var row = row(user, key, board, observation);
-        if (row.version() != change.version() || row.assignment() != change.assignment()) throw new CaseDesk.Conflict();
+        if (row.version() != change.version() || row.assignment() != change.assignment()
+                || change.cycle() != row.history().size()) throw new CaseDesk.Conflict();
         switch (change.action()) {
+            case CLAIM -> cases.assign(feed, key, material, DemoAccounts.colleague(user), Assignments.Operation.CLAIM,
+                    new Assignments.Change(change.requestId(), change.assignment(), Assignments.Reason.HANDOFF));
+            case END -> cases.change(feed, key, material, DemoAccounts.colleague(user), new CaseDesk.Command(
+                    change.requestId(), change.version(), change.assignment(), CaseDesk.Kind.END, null, null));
             case LINK -> link(row, change.requestId());
             case SPLIT -> split(row, change.requestId());
             case VERIFY -> verify(row, change.requestId(), board);
-            case CLOSE -> corrections.resolveCase(SHOP, key.objectId(), new CorrectionDesk.Resolution(change.requestId(),
-                    change.version(), change.assignment(), change.cycle(), change.pageVersion()),
-                    () -> closureReason(row, change));
-            default -> throw new IllegalArgumentException();
+            case CLOSE -> corrections.resolveCase(SHOP, key.objectId(), command, () -> closureReason(row, change));
         }
     }
 
     private void link(Row row, UUID request) {
-        if (row.picture() != null || row.excluded() != null) return;
+        if (row.shipping() || row.excluded() != null) throw new CaseDesk.Conflict();
+        if (row.picture() != null) return;
         var due = row.item().due();
         var target = corrections.dispatch(SHOP, new CorrectionDesk.DispatchRequest(request, MAPPING, POSITION.slot(),
                 GOAL, EXPECTED, "LOT-2", null, UsInbox.SWITCH.toInstant(), DemoAccounts.OP, DemoAccounts.OP, due));
         corrections.addRequirement(SHOP, row.item().id(), new CorrectionDesk.RequirementRequest(request,
                 "图二上限", ProofKind.DISPLAY_CURRENT, true, target.id(), DemoAccounts.OP, DemoAccounts.OP, due));
+        requireCommunication(row);
+    }
+
+    private void requireCommunication(Row row) {
         corrections.addRequirement(SHOP, row.item().id(), new CorrectionDesk.RequirementRequest(UUID.randomUUID(),
-                "原工单沟通", ProofKind.COMMUNICATION, true, null, null, null, due));
+                "原工单沟通", ProofKind.COMMUNICATION, true, null, null, null, row.item().due()));
     }
 
     private void split(Row row, UUID request) {
         if (row.supplement() == null) throw new CaseDesk.Conflict();
-        if (row.excluded() != null) return;
-        if (row.picture() == null) throw new CaseDesk.Conflict();
+        if (row.shipping()) return;
+        if (row.picture() == null) requireCommunication(row);
         UUID id = row.item().id();
         var updated = corrections.addRequirement(SHOP, id, new CorrectionDesk.RequirementRequest(request,
                 "核实错发", ProofKind.MISSHIP, true, null, null, null, row.item().due()));
+        if (row.picture() == null) return;
         var image = Objects.requireNonNull(requirement(updated, ProofKind.DISPLAY_CURRENT));
         corrections.excludeRequirement(SHOP, id, image.requirementId(),
                 new CorrectionDesk.ExcludeRequest(request, row.supplement() + "，该行另查错发"));
     }
 
     private void verify(Row row, UUID request, CorrectionDesk.Board board) {
-        if (row.supplement() == null || row.excluded() == null) throw new CaseDesk.Conflict();
+        if (!row.shipping()) throw new CaseDesk.Conflict();
         if (row.verified()) return;
         if (!row.canVerify()) throw new CaseDesk.Conflict();
         var state = board.cases().stream().filter(c -> c.caseId().equals(row.item().id()))
@@ -262,13 +264,13 @@ class UsCasesController {
     }
 
     private String closureReason(Row row, Change change) {
-        if (!row.canClose() || change.cycle() != row.history().size()) throw new CaseDesk.Conflict();
+        if (!row.canClose()) throw new CaseDesk.Conflict();
         String basis = row.supplement();
         if (row.picture() != null) {
             var page = row.picture();
             if (change.pageVersion() == 0 || change.pageVersion() != page.version()) throw new CaseDesk.Conflict();
             basis = row.label() + " · " + MAPPING + " / " + page.slot() + " v" + page.version()
-                    + " · 实见 " + page.value() + " · " + page.asOf();
+                    + " · 实见 " + page.value() + " · " + page.asOf() + " · 实见登记人 " + page.owner();
         } else if (change.pageVersion() != 0) {
             throw new CaseDesk.Conflict();
         }

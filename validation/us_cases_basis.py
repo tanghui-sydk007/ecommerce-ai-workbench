@@ -55,6 +55,7 @@ class Trial:
         self.write(self.product("CLOSE", targetId=self.ledger["items"][0]["id"]))
         assert self.rows()["U1"]["picture"]["version"] == 3
         self.closed = self.act("U1", "CLOSE")
+        self.pins = [self.closed["pageVersion"]]
         self.check(0)
 
     def check(self, count, closed=None):
@@ -95,7 +96,7 @@ def sequence(t, old, revision_first):
     if not old:
         # A second closure relies on a later observation. Do not reopen it for the prior interval.
         t.write(t.record(evidence("new", 38, "32 mm") | dict(observedRevision="B3"), 1))
-        t.act("U1", "CLOSE")
+        t.pins.append(t.act("U1", "CLOSE")["pageVersion"])
         t.write(t.record(evidence("old-proof", 22, "35 mm")))
         t.check(1, True)
         t.write(t.record(evidence("new-back", 42, "35 mm") | dict(observedRevision="B3"), 1))
@@ -150,9 +151,23 @@ def interrupted(t, project, old):
     print("等锁撤权，首次登记 HTTP", 200 if old else 403, "恢复重试后甲重开", t.rows()["U1"]["reopened"], flush=True)
 
 
+def check_persisted(t, project, old, count):
+    column = "NULL::bigint" if old else "b.display_version"
+    totals = provision(project, t.tenant, CS, f"""
+        SELECT 'pins=' || coalesce(string_agg({column}::text, ',' order by c.cycle), '-')
+             || '/reopens=' || (SELECT count(*) FROM case_reopening)
+             || '/copies=' || (SELECT count(*) FROM case_correction_evidence)
+        FROM case_closure_basis b JOIN case_closure c USING (merchant_id,store_id,closure_id);
+    """)
+    pins = "-" if old else ",".join(map(str, t.pins))
+    assert f"pins={pins}/reopens={count}/copies=0" in totals.stdout
+
+
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("--old", type=Path)
+    versions = cli.add_mutually_exclusive_group()
+    versions.add_argument("--old", type=Path, help="用返修前的演示成品断言旧缺陷")
+    versions.add_argument("--upgrade-from", type=Path, help="先用旧版默认配置创建 V23，再迁移并建立新的临时演示")
     cli.add_argument("--only", choices=("revision", "proof", "revoke"))
     args = cli.parse_args()
     if not __debug__:
@@ -165,6 +180,12 @@ def main():
         settings = demo.settings()
         with services.local_project(env, temporary=True) as (project, db):
             assert project.temporary
+            if args.upgrade_from:
+                dev.check_jar(args.upgrade_from)
+                with smoke.running(args.upgrade_from, toolchain.java(env), env | db):
+                    current = provision(project, settings["SPRING_FLYWAY_PLACEHOLDERS_EAST"], CS,
+                                        "SELECT 'schema=' || max(version::int) FROM flyway_schema_history WHERE success;")
+                    assert "schema=23" in current.stdout
             runtime = env | db | settings
             with smoke.running(jar, toolchain.java(env), runtime) as port:
                 trial = Trial(port, settings)
@@ -176,6 +197,7 @@ def main():
                 rows = trial.rows()
             with smoke.running(jar, toolchain.java(env), runtime) as port:
                 assert read(port, trial.cs) == rows
+                check_persisted(trial, project, bool(args.old), rows["U1"]["reopened"])
                 print(name, "重启后两单历史、沟通及状态不变。", flush=True)
 
 

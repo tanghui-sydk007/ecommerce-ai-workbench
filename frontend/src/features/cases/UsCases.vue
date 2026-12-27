@@ -15,9 +15,10 @@ interface Row {
   version: number
   assignment: number
   picture: { id: string, slot: string, region: string, expected: string, state: keyof typeof states,
-    value: string | null, asOf: string | null, version: number, reference: string | null, readable: boolean, linked: number, owner: string, due: string } | null
+    value: string | null, asOf: string | null, version: number, reference: string | null, readable: boolean, linked: number, owner: string | null, due: string } | null
   supplement: string | null
   excluded: string | null
+  shipping: boolean
   verified: boolean
   editable: boolean
   canVerify: boolean
@@ -56,7 +57,7 @@ function status(r: Row) {
   if (r.closed) return '已结案'
   if (r.canClose) return '待人工结案'
   if (r.reopened) return '已重开 · 待复核'
-  if (r.excluded) return r.verified ? '已核错发' : '错发待核'
+  if (r.shipping || r.excluded) return r.verified ? '已核错发' : '错发待核'
   if (!r.picture) return '待查原因'
   if (!r.label) return '待核实物'
   return r.picture.readable ? states[r.picture.state] : '实见不可见'
@@ -82,6 +83,12 @@ async function write(action?: Operation) {
   if (saved) await read()
 }
 
+// The parent refreshes the authorized desk on each hash change. Until it arrives, no
+// row from the preceding inbox can stand in for a fresh read of the new target.
+watch(() => props.target, () => {
+  ++epoch
+  inbox.value = undefined
+}, { flush: 'sync' })
 watch(() => props.session, read, { immediate: true })
 </script>
 
@@ -134,9 +141,9 @@ watch(() => props.session, read, { immediate: true })
           <p>订购 B 款 · 换批后供货 LOT-2 · {{ row.label ? row.label + ' 已核 B / LOT-2' : row.verified ? '已核实错发' : '收货实物须另核' }}</p>
           <small>买家陈述无法证明购买时页面。此处不认定责任或承诺补发。</small>
 
-          <section v-if="row.excluded">
-            <h3>错发跟进 · 已解除本单的错图关联</h3>
-            <p>{{ row.excluded }}</p>
+          <section v-if="row.shipping || row.excluded">
+            <h3>错发跟进<span v-if="row.excluded"> · 已解除本单的错图关联</span></h3>
+            <p>{{ row.excluded || row.supplement }}</p>
             <p v-if="row.verified">已按本订单行核实错发。补发未承诺，商品改图进度不影响本单。</p>
             <button v-else-if="mine && row.canVerify" :disabled="busy" @click="write('VERIFY')">核实本单错发</button>
             <p v-else-if="mine">请先复核本单错发证明项及依据。</p>
@@ -144,7 +151,7 @@ watch(() => props.session, read, { immediate: true })
           <section v-else>
             <h3>图二夹持上限 · {{ row.label ? '核对错图' : '疑似同因' }}</h3>
             <template v-if="row.picture">
-              <p>同一改图事项 · 关联 {{ row.picture.linked }} 单 · 商品核验人 {{ row.picture.owner }} · {{ at(row.picture.due) }} 截止</p>
+              <p>同一改图事项 · 关联 {{ row.picture.linked }} 单 · {{ at(row.picture.due) }} 截止</p>
               <dl>
                 <dt>核验位置</dt><dd>L-US · B · en-US · {{ row.picture.slot }}（{{ row.picture.region }}）</dd>
                 <dt>换批目标</dt><dd>上限 {{ row.picture.expected }} · 只核当前页面</dd>
@@ -153,20 +160,23 @@ watch(() => props.session, read, { immediate: true })
                 <dd v-else>{{ states[row.picture.state] }}
                   <template v-if="row.picture.value"> · {{ row.picture.value }}</template>
                   <template v-if="row.picture.asOf"> · {{ at(row.picture.asOf) }}</template>
+                  <template v-if="row.picture.owner"> · 实见登记人 {{ row.picture.owner }}</template>
                   <template v-if="row.picture.reference"> · {{ row.picture.reference }} · v{{ row.picture.version }}</template>
                 </dd>
               </dl>
               <small v-if="row.picture.readable">运营在商品的「页面与素材核验」登记实见后，刷新即可回读。受理回执不能证明页面已变更。</small>
-              <details v-if="row.supplement">
-                <summary>查看本单发货补证</summary>
-                <p>{{ row.supplement }}</p>
-                <button v-if="mine" :disabled="busy" @click="write('SPLIT')">解除本单错图关联，转查错发</button>
-              </details>
             </template>
             <template v-else>
               <p>新批上限 32 mm。已有同一位置的改图事项时沿用原记录。</p>
               <button v-if="mine" :disabled="busy" @click="write('LINK')">关联图二核验</button>
             </template>
+            <details v-if="row.supplement">
+              <summary>查看本单发货补证</summary>
+              <p>{{ row.supplement }}</p>
+              <button v-if="mine" :disabled="busy" @click="write('SPLIT')">
+                {{ row.picture ? '解除本单错图关联，转查错发' : '转查本单错发' }}
+              </button>
+            </details>
           </section>
           <section>
             <h3>原工单沟通</h3>
@@ -176,10 +186,10 @@ watch(() => props.session, read, { immediate: true })
           <section v-if="!row.closed" class="case-next">
             <h3>{{ row.canClose ? '必需项已核实' : '结案前还需核对' }}</h3>
             <p v-if="!row.item.ended">核对本单沟通处理结果。</p>
-            <p v-if="row.excluded && !row.verified">复核本单发货记录与订单行。</p>
-            <p v-else-if="!row.excluded && !row.label">核对本单实物和发货补证，暂不认定错图。</p>
+            <p v-if="(row.shipping || row.excluded) && !row.verified">复核本单发货记录与订单行。</p>
+            <p v-else-if="!row.shipping && !row.excluded && !row.label">核对本单实物和发货补证，暂不认定错图。</p>
             <p v-else-if="row.picture && !row.picture.readable">请由能查看商品实见的负责人复核。</p>
-            <p v-else-if="!row.excluded && row.picture?.state !== 'MATCH'">等待商品侧核实图二上限，当前不能结案。</p>
+            <p v-else-if="!row.shipping && !row.excluded && row.picture?.state !== 'MATCH'">等待商品侧核实图二上限，当前不能结案。</p>
             <p v-else-if="canClaim">请认领本单后继续核对。</p>
             <p v-else-if="!mine">当前只读，由有权负责人核对。</p>
             <p v-else-if="!row.canClose">核对本单沟通结果与必需的结案依据。</p>

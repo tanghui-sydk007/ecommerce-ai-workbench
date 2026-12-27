@@ -42,7 +42,10 @@ class DisplayController {
 
     @PostMapping
     Page update(@AuthenticationPrincipal Identity user, @PathVariable String id, @RequestBody DisplayDesk.Change change) {
-        return new Page(desk.apply(tasks.materialEdit(user, id, false), change), DemoAccounts.STAFF);
+        var result = desk.apply(tasks.materialEdit(user, id, false), change);
+        // A synchronous dependent review can wait on a case lock after the append.
+        tasks.materialEdit(user, id, false);
+        return new Page(result, DemoAccounts.STAFF);
     }
 
     @ExceptionHandler(DisplayDesk.Conflict.class)

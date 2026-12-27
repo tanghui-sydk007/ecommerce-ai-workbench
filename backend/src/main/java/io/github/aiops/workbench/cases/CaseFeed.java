@@ -56,6 +56,9 @@ public interface CaseFeed {
     record Provision(String name, List<Policy.Rule> revisions) {}
     record Attachment(String ticket, String filename, String text) {}
 
+    /** Sources with writable originals require edit authority for the entire handling workflow. */
+    default boolean requiresOriginalEdit() { return false; }
+
     List<ObjectKey> inbox(UUID merchant);
     Ticket ticket(ObjectKey key);
     List<Provision> policies(String market);

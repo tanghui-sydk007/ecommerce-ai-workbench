@@ -73,6 +73,25 @@ class DisplayDeskIT extends R1aFixture {
                 before.items().getLast().id(), null, null));
     }
 
+    @Test
+    void anArchivedOriginalCanBeDisprovedWithoutReopeningDecisionsBasedOnTheReplacement() {
+        var initial = create(JP, plan("one", "first", "09:00"));
+        var accepted = record(initial, snapshot("first", at("10:00"), at("10:01"), "one", null, "35 mm"));
+        var changed = create(JP, plan("two", "next", "10:30"));
+        var good = record(changed, snapshot("next", at("10:40"), at("10:41"), "two", null, "35 mm"));
+        var earlier = record(good, snapshot("old", at("09:50"), at("10:50"), "one", null, "45 mm"));
+        var current = plan("supply", null, null);
+        var since = java.time.OffsetDateTime.parse(at("08:30")).toInstant();
+        assertTrue(desk.invalidated(new DisplayDesk.Recorded(target, JP, earlier.version()), current, since).isEmpty());
+        var observed = snapshot("counter", at("10:00"), at("10:55"), "one", null, "45 mm");
+        var late = record(earlier, observed);
+        assertEquals(Status.CONFLICT, late.items().getFirst().finding().current());
+        assertEquals(Status.MATCH, late.items().getLast().finding().current());
+        assertEquals(List.of(accepted.version()),
+                desk.invalidated(new DisplayDesk.Recorded(target, JP, late.version()), current, since));
+        assertTrue(record(late, observed).duplicate());
+    }
+
     private static Evidence receipt(String revision, String operation) {
         return new Evidence(Kind.ACCEPTED, Method.FILE, "合成渠道", "receipt", "1", "file/receipt",
                 JP, "JP", "ja-JP", "CABLE-01", "B", IMAGE, revision, at("10:00"), at("10:01"),

@@ -324,6 +324,23 @@ public class CorrectionDesk {
                 """).params(merchantId, storeId, actorId, op, requestId, digest, targetId).update();
     }
 
+    /** A composite case operation has one result, even when several requirement commands implement it. */
+    public void handle(ObjectKey key, String action, Resolution command, Runnable operation) {
+        var actor = access.require(key, Field.ORIGINAL, Action.EDIT);
+        access.require(key, Field.ORIGINAL, Action.READ);
+        access.require(key, Field.SUMMARY, Action.READ);
+        access.require(key, Field.SUMMARY, Action.EDIT);
+        var scope = "CASE_INBOX";
+        var digest = sha256(key.objectId().toString(), action, Long.toString(command.caseVersion()),
+                Long.toString(command.assignment()), Integer.toString(command.cycle()), Long.toString(command.pageVersion()));
+        lockRequest(actor.merchantId(), key.storeId(), actor.subjectId(), scope, command.requestId());
+        if (findReplay(actor.merchantId(), key.storeId(), actor.subjectId(), scope, command.requestId(), digest) != null) {
+            return;
+        }
+        operation.run();
+        recordRequest(actor.merchantId(), key.storeId(), actor.subjectId(), scope, command.requestId(), digest, key.objectId());
+    }
+
     private boolean isCaseClosed(UUID merchantId, UUID storeId, UUID caseObjectId) {
         return jdbc.sql("""
                 select exists (
@@ -790,7 +807,7 @@ public class CorrectionDesk {
     public CaseClosureView closeCase(UUID storeId, UUID caseObjectId, CloseRequest req) {
         byte[] digest = sha256(caseObjectId.toString(), req.result().name(), req.reason().trim(),
                 Objects.toString(req.residualRisk(), "").trim(), Objects.toString(req.reviewCondition(), "").trim());
-        return closeCase(storeId, caseObjectId, req.requestId(), digest, () -> req);
+        return closeCase(storeId, caseObjectId, req.requestId(), digest, 0, () -> req);
     }
 
     public record Resolution(UUID requestId, long caseVersion, long assignment, int cycle, long pageVersion) {}
@@ -799,12 +816,12 @@ public class CorrectionDesk {
     public CaseClosureView resolveCase(UUID storeId, UUID caseObjectId, Resolution command, Supplier<String> reason) {
         var digest = sha256(caseObjectId.toString(), "RESOLVED", Long.toString(command.caseVersion()),
                 Long.toString(command.assignment()), Integer.toString(command.cycle()), Long.toString(command.pageVersion()));
-        return closeCase(storeId, caseObjectId, command.requestId(), digest, () ->
+        return closeCase(storeId, caseObjectId, command.requestId(), digest, command.pageVersion(), () ->
                 new CloseRequest(command.requestId(), ClosureResult.RESOLVED, reason.get(), null, null));
     }
 
     private CaseClosureView closeCase(UUID storeId, UUID caseObjectId, UUID requestId, byte[] digest,
-                                      Supplier<CloseRequest> decision) {
+                                      long pageVersion, Supplier<CloseRequest> decision) {
         Identity initial = requireCaseOwner(storeId, caseObjectId);
         var linkedCorrections = new TreeSet<UUID>(jdbc.sql("""
                 select distinct correction_id from case_requirement
@@ -868,10 +885,11 @@ public class CorrectionDesk {
             jdbc.sql("""
                     insert into case_closure_basis (
                         merchant_id, store_id, closure_id, object_id, requirement_id,
-                        correction_id, proof_kind, requirement_status
-                    ) values (?, ?, ?, ?, ?, ?, ?, ?)
+                        correction_id, proof_kind, requirement_status, display_version
+                    ) values (?, ?, ?, ?, ?, ?, ?, ?, nullif(?, 0))
                     """).params(user.merchantId(), storeId, closureId, caseObjectId, r.requirementId(),
-                    r.correctionId(), r.proofKind().name(), snapStatus).update();
+                    r.correctionId(), r.proofKind().name(), snapStatus,
+                    r.proofKind() == ProofKind.DISPLAY_CURRENT && snapStatus.equals("VERIFIED") ? pageVersion : 0L).update();
         }
 
         recordRequest(user.merchantId(), storeId, user.subjectId(), "CLOSE_CASE", req.requestId(), digest, closureId);
@@ -1042,9 +1060,13 @@ public class CorrectionDesk {
     }
 
     /** Called by the product ledger under its listing lock. Never returns dependent ticket identifiers. */
-    public void recheckDisplay(UUID store, String mapping, String slot, String goal, long version) {
+    public void recheckDisplay(UUID store, ObjectKey material, String mapping, String slot, String goal,
+                               long version, List<Long> invalidated) {
+        if (invalidated.isEmpty()) return;
         Identity actor = requireStoreAccess(store, Action.EDIT);
         UUID merchant = actor.merchantId();
+        if (!store.equals(material.storeId()) || !merchant.equals(material.merchantId())
+                || material.workspace() != Workspace.PRODUCT) throw denied();
         var ids = jdbc.sql("""
                 select correction_id from case_correction
                 where merchant_id = ? and store_id = ? and mapping = ? and slot_key = ? and goal_key = ?
@@ -1052,11 +1074,13 @@ public class CorrectionDesk {
                 """).params(merchant, store, mapping, slot, goal).query(UUID.class).list();
         for (UUID id : ids) {
             lockCorrection(merchant, store, id);
-            var row = loadCorrectionRow(merchant, store, id);
-            linked(merchant, store, row).filter(status -> status.currentDisplay() == DisplayState.MISMATCH
-                    || status.currentDisplay() == DisplayState.CONFLICT).ifPresent(status ->
-                    reopenAffectedClosuresOnce(merchant, store, id, null, actor.subjectId(), row, status,
-                            "商品实见与结案依据不符，复核 " + mapping + " / " + slot + " · 记录 v" + version));
+            access.require(material, Field.ORIGINAL, Action.READ);
+            access.require(material, Field.ORIGINAL, Action.EDIT);
+            access.require(material, Field.SUMMARY, Action.READ);
+            jdbc.sql("""
+                    select reopen_display_dependents(:store, :id, :material, :event, cast(array[:versions] as bigint[]))
+                    """).param("store", store).param("id", id).param("material", material.objectId())
+                    .param("event", version).param("versions", invalidated).query((rs, n) -> true).single();
         }
     }
 

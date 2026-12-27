@@ -13,7 +13,9 @@ import io.github.aiops.workbench.cases.CorrectionRules.DisplayState;
 import io.github.aiops.workbench.cases.CorrectionRules.SubmissionState;
 import io.github.aiops.workbench.cases.CorrectionRules.TargetSpec;
 import io.github.aiops.workbench.content.DisplayDesk;
+import io.github.aiops.workbench.content.DisplaySource.Goal;
 import io.github.aiops.workbench.content.DisplaySource.Media;
+import io.github.aiops.workbench.content.DisplaySource.Target;
 import io.github.aiops.workbench.content.DisplaySource.Position;
 import io.github.aiops.workbench.facts.Catalog;
 import io.github.aiops.workbench.security.AccessControl;
@@ -35,6 +37,13 @@ record UsDisplay(DemoAccounts accounts, Catalog catalog, AccessControl access, D
     static final String GOAL = "en-us-b-lot-2-max";
     static final String EXPECTED = "32 mm";
     static final String LOCALE = "en-US";
+    private static final Catalog.Listing LISTING = new Catalog.Listing(MAPPING, "CABLE-01", "B", "US");
+    private static final Target CURRENT = new Target(POSITION, LOCALE, "LOT-2", EXPECTED,
+            "换批后的实物上限", Goal.CURRENT, null, null);
+
+    List<Long> invalidated(DisplayDesk.Recorded event) {
+        return display.invalidated(event, CURRENT, UsInbox.SWITCH.toInstant());
+    }
 
     boolean supports(ObjectKey material, String mapping) {
         return MAPPING.equals(mapping) && accounts.merchants.stream().anyMatch(m -> m.materials().equals(material));
@@ -48,7 +57,7 @@ record UsDisplay(DemoAccounts accounts, Catalog catalog, AccessControl access, D
         return originals.contains(task) && originals.contains(material)
                 && assignments.visible().stream().anyMatch(t -> task.equals(t.target()))
                 && access.visible(Workspace.PRODUCT, Field.SUMMARY, Action.READ).contains(material)
-                && catalog.visible(material).contains(new Catalog.Listing(MAPPING, "CABLE-01", "B", "US"))
+                && catalog.visible(material).contains(LISTING)
                 && UsInbox.SHOP.equals(catalog.scope(material, MAPPING, Action.READ).storeId());
     }
 
@@ -64,14 +73,14 @@ record UsDisplay(DemoAccounts accounts, Catalog catalog, AccessControl access, D
         return Optional.of(observation(material.get()).status());
     }
 
-    record Observation(CorrectionStatus status, long version, String reference, boolean readable) {
+    record Observation(CorrectionStatus status, long version, String reference, UUID actor, boolean readable) {
         Observation(CorrectionStatus status, long version, String reference) {
-            this(status, version, reference, true);
+            this(status, version, reference, null, true);
         }
     }
 
     Observation observation(ObjectKey material) {
-        return visible(material) ? project(display.read(material, MAPPING)) : new Observation(pending(), 0, null, false);
+        return visible(material) ? project(display.read(material, MAPPING)) : new Observation(pending(), 0, null, null, false);
     }
 
     private static CorrectionStatus pending() {
@@ -107,13 +116,10 @@ record UsDisplay(DemoAccounts accounts, Catalog catalog, AccessControl access, D
                 continue;
             }
             // A later receipt, unrelated slot or close increments the ledger. Pin the observation itself.
-            var original = item.history().stream().filter(step -> !step.historyOnly() && !step.disputed()
-                    && step.evidence() != null && finding.asOf().equals(step.evidence().observedAt())
-                    && finding.asOf().equals(step.after().asOf()) && finding.value() != null
-                    && finding.value().equals(step.evidence().value())).findFirst();
-            if (original.isEmpty()) return new Observation(pending(), 0, null);
-            var step = original.get();
-            result = new Observation(result(state, finding.value(), at), step.version(), step.evidence().reference());
+            var step = item.observation(LISTING);
+            if (step == null) return new Observation(pending(), 0, null);
+            result = new Observation(result(state, finding.value(), at), step.version(), step.evidence().reference(),
+                    step.actor(), true);
         }
         return result;
     }
