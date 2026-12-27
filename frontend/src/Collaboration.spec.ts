@@ -193,6 +193,112 @@ it('查旧单往返只在当前事项内保留分店手改，不写浏览器存�
   expect(title()).toBe('L-US 已保存')
 })
 
+const goodsContent = '#/goods/US-103?panel=content'
+const copyTitle = () => find<HTMLTextAreaElement>('[aria-label=标题]').value
+const editorShop = () => find<HTMLSelectElement>('[aria-label=文案店铺]')
+
+async function navigate(hash: string) {
+  history.replaceState(null, '', hash)
+  window.dispatchEvent(new HashChangeEvent('hashchange'))
+  await settle()
+}
+
+async function chooseShop(mapping: string) {
+  editorShop().value = mapping
+  editorShop().dispatchEvent(new Event('change'))
+  await settle()
+}
+
+async function withEdits() {
+  const scope = { japan: true, expired: false, denied: [] as string[] }
+  api.mockImplementation(async path => {
+    const url = new URL(String(path), location.href)
+    if (scope.expired) return new Response(null, { status: 401 })
+    if (url.pathname.endsWith('/desk')) return response()
+    const listings = (scope.japan ? ['US', 'JP'] : ['US'])
+      .map(market => ({ mapping: 'L-' + market, sku: 'CABLE-01', variant: 'B', market }))
+    const mapping = url.searchParams.get('mapping') ?? 'L-US'
+    const shops = listings.map(listing => ({ listing, supply: null, draftVersion: 1, rows: [] }))
+    if (url.pathname.endsWith('/cutover')) return Response.json({ checkedAt: at, shops })
+    if (mapping === 'L-JP' && !scope.japan) {
+      scope.denied.push(url.pathname)
+      return new Response(null, { status: 403 })
+    }
+    if (url.pathname.endsWith('/display')) return Response.json({ mapping, coverage: shops, items: [] })
+    if (url.pathname.endsWith('/review')) return Response.json({ mapping, listings, imports: { candidates: [] },
+      proofs: [], reviews: { decisions: [] }, supply: { windows: [] } })
+    return Response.json({ mapping, listings, version: 1, draftVersion: 1, runs: [], deliveries: [],
+      draft: { title: mapping + ' 已保存', feature: '', spec: '', condition: '' } })
+  })
+  history.replaceState(null, '', '/?demo=1' + goodsContent)
+  sessionStorage.setItem('workbench.collaboration', code)
+  mount()
+  await settle()
+  await edit('美店手改')
+  await chooseShop('L-JP')
+  await edit('日店手改')
+  return scope
+}
+
+it.each(['换批清单', '页面与素材核验', '查旧单'])('%s 未手动刷新时撤店，先核可见范围再返回，恢复授权不恢复旧编辑', async entry => {
+  const scope = await withEdits()
+  click(entry === '查旧单' ? '换批清单' : entry)
+  await settle()
+  if (entry === '查旧单') {
+    await navigate(find<HTMLAnchorElement>('[data-shop="L-JP"] a[href*="OWNED"]').hash)
+    expect(find<HTMLSelectElement>('[aria-label=店铺映射]').value).toBe('L-JP')
+  }
+  scope.japan = false
+  if (entry === '查旧单') {
+    window.dispatchEvent(new Event('focus'))
+    await settle()
+    expect(find<HTMLSelectElement>('[aria-label=店铺映射]')?.value).toBe('L-US')
+    expect(find<HTMLSelectElement>('[aria-label=查询情形]').value).toBe('OWNED')
+    await navigate(goodsContent)
+  } else {
+    click('返回文案与交付')
+    await settle()
+  }
+  expect(scope.denied).toEqual([])
+  expect(sessionStorage.getItem('workbench.collaboration')).toBe(code)
+  expect(editorShop().value).toBe('L-US')
+  expect(copyTitle()).toBe('美店手改')
+  scope.japan = true
+  click('刷新')
+  await settle()
+  await chooseShop('L-JP')
+  expect(copyTitle()).toBe('L-JP 已保存')
+})
+
+it('同事项查看售后引用保留两店手稿和原店，不写稿，真正 401 后即使同人重进也清空', async () => {
+  const scope = await withEdits()
+  await navigate('#/goods/US-103?panel=observation&mapping=L-JP')
+  expect(find('.citation')).toBeTruthy()
+  expect(document.body.textContent).not.toContain('手改')
+  await navigate('#/goods/US-103')
+  await navigate(goodsContent)
+  expect(editorShop().value).toBe('L-JP')
+  expect(copyTitle()).toBe('日店手改')
+  await chooseShop('L-US')
+  expect(copyTitle()).toBe('美店手改')
+  expect(api.mock.calls.every(([, init]) => init?.method === 'GET')).toBe(true)
+  scope.expired = true
+  click('刷新')
+  await settle()
+  expect(sessionStorage.getItem('workbench.collaboration')).toBeNull()
+  expect(find('textarea')).toBeNull()
+  scope.expired = false
+  const input = find<HTMLInputElement>('input[type=password]')
+  input.value = code
+  input.dispatchEvent(new Event('input'))
+  await nextTick()
+  click('进入工作台')
+  await settle()
+  expect(copyTitle()).toBe('L-US 已保存')
+  await chooseShop('L-JP')
+  expect(copyTitle()).toBe('L-JP 已保存')
+})
+
 it.each([403, 409])('文件返回 %i 后只重查稿件，保留获权店铺未保存内容，读取也被拒时清空', async status => {
   const report = { ruleVersion: 'test', blocked: false, lines: [] }
   const file = { id: 'test-file', draftVersion: 1, name: 'JP.txt', at, actorId: 'author',
