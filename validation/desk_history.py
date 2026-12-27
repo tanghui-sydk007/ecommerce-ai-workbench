@@ -917,7 +917,128 @@ CROSS_PAGE_CASES = (
 )
 
 
+def check_saved_us(page, session, actor):
+    expect(page.get_by_label("切换演示身份")).to_have_value(actor)
+    expect(page.get_by_label("店铺范围")).to_have_value("us")
+    expect(page.locator(".task")).to_have_count(3)
+    expect(page.locator('a[href*="JP-"], p[role=status]')).to_have_count(0)
+    check_titles(page, session, "我的待办 · AI 运营工作台")
+
+
+def round_trip_us(page, session, cached, actor):
+    check_saved_us(page, session, actor)
+    page.reload()
+    check_saved_us(page, session, actor)
+    for move in (page.go_back, page.go_forward):
+        move(wait_until="commit" if cached else "load")
+        assert page.evaluate("window.restored") is cached
+        check_saved_us(page, session, actor)
+    page.reload()
+    check_saved_us(page, session, actor)
+
+
+def check_legacy_save(browser, origin, cached, setup, navigation=True):
+    with desktop(browser, origin) as (page, session):
+        if not navigation:
+            page.add_init_script("Object.defineProperty(window, 'navigation', {value: undefined})")
+        page.add_init_script("addEventListener('pageshow', e => { window.restored = e.persisted })")
+        page.goto(origin + "/assets/")
+        if setup != "market":
+            page.evaluate("sessionStorage.setItem('demo.actor', 'op')")
+        if setup != "actor":
+            page.evaluate("sessionStorage.setItem('demo.market', 'jp')")
+        if setup != "room":
+            fill_session_storage(page)
+        page.goto(origin + "/#/inbox")
+        actor = page.get_by_label("切换演示身份")
+        market = page.get_by_label("店铺范围")
+        expect(market).to_have_value("all" if setup == "actor" else "jp")
+        if setup == "retry":
+            fail_selection(page, market, "us")
+            page.reload()
+            expect(page.get_by_text("重新选择", exact=False)).to_be_visible()
+            actor.select_option("op")
+        market.select_option("us")
+        check_saved_us(page, session, "op")
+        page.reload()
+        check_saved_us(page, session, "op")
+        page.goto(origin + "/index.html#/inbox")
+        round_trip_us(page, session, cached, "op")
+
+
+def check_initial_read(browser, origin, cached, navigation, failed):
+    with desktop(browser, origin) as (page, session):
+        if not navigation:
+            page.add_init_script("Object.defineProperty(window, 'navigation', {value: undefined})")
+        page.add_init_script("addEventListener('pageshow', e => { window.restored = e.persisted })")
+        if failed:
+            # Fail once on the original entry. Reads on back/forward remain real.
+            page.add_init_script("""if (location.pathname === '/' &&
+                performance.getEntriesByType('navigation')[0].type === 'navigate') {
+                const read = Storage.prototype.getItem
+                Storage.prototype.getItem = function (key) {
+                    if (this === sessionStorage && key.startsWith('demo.')) {
+                        Storage.prototype.getItem = read
+                        throw new DOMException('unavailable', 'SecurityError')
+                    }
+                    return read.call(this, key)
+                }
+            }""")
+        page.goto(origin + "/#/inbox")
+        if failed:
+            expect(page.get_by_text("重新选择", exact=False)).to_be_visible()
+            expect(page.locator("article, .task, .counter")).to_have_count(0)
+        else:
+            expect(page.locator(".task")).to_have_count(5)
+        page.goto(origin + "/index.html#/inbox")
+        page.get_by_label("切换演示身份").select_option("cs")
+        round_trip_us(page, session, cached, "cs")
+
+
+def check_forced_replay(browser, origin, cached, after_save):
+    # Deliberate storage substitution. Never count this as a natural traversal.
+    with desktop(browser, origin) as (page, session):
+        page.add_init_script("Object.defineProperty(window, 'navigation', {value: undefined})")
+        page.add_init_script("addEventListener('pageshow', e => { window.restored = e.persisted })")
+        page.goto(origin + "/#/inbox")
+        page.get_by_label("店铺范围").select_option("jp")
+        older = page.evaluate("Object.entries(sessionStorage)")
+        actor = page.get_by_label("切换演示身份")
+        actor.select_option("cs")
+        check_saved_us(page, session, "cs")
+        if not after_save:
+            page.evaluate("sessionStorage.clear()")
+            page.reload()
+            expect(page.get_by_text("重新选择", exact=False)).to_be_visible()
+        page.goto(origin + "/assets/")
+        page.evaluate("""older => {
+            sessionStorage.clear()
+            for (const [key, value] of older) sessionStorage.setItem(key, value)
+        }""", older)
+        page.go_back(wait_until="commit" if cached else "load")
+        assert page.evaluate("window.restored") is cached
+        for reload in (False, True):
+            if reload:
+                page.reload()
+            expect(page.get_by_text("重新选择", exact=False)).to_be_visible()
+            expect(page.locator("article, .task, .counter, .results a")).to_have_count(0)
+        actor.select_option("cs")
+        page.reload()
+        check_saved_us(page, session, "cs")
+
+
 def check_scope_history(browser, origin, cached):
+    for setup in ("both", "retry", "market", "actor", "room"):
+        check_legacy_save(browser, origin, cached, setup)
+        print(cached, setup, "旧偏好下改选后的刷新和进退通过")
+    check_legacy_save(browser, origin, cached, "both", navigation=False)
+    print(cached, "无导航接口、双旧偏好下保存美店通过")
+    for navigation, failed in ((False, True), (True, True), (False, False)):
+        check_initial_read(browser, origin, cached, navigation, failed)
+        print(cached, navigation, failed, "新页明确保存后双向同步通过")
+    for after_save in (False, True):
+        check_forced_replay(browser, origin, cached, after_save)
+        print(cached, after_save, "强制回填早期完整记录的模拟核验通过")
     for refresh in (True, False):
         check_guest_return(browser, origin, cached, refresh)
         print(cached, refresh, "跨来源改选后返回与新文档核验通过")

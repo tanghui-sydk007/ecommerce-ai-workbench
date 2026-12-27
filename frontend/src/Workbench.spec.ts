@@ -457,6 +457,73 @@ it.each(['cs', 'qa'] as const)('读取异常时选择 %s，其他文档不能凭
   expect(createPreviewScope().read('open')).toEqual(['cs', 'us'])
 })
 
+it.each(['op', 'cs'] as const)('满额双旧偏好改选 %s 美店，刷新和另一页均采用本次保存', async role => {
+  vi.stubGlobal('navigation', undefined)
+  sessionStorage.setItem('demo.actor', 'op')
+  sessionStorage.setItem('demo.market', 'jp')
+  const original = Storage.prototype.setItem
+  const limit = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
+    if (value.length > (this.getItem(key)?.length ?? 0)) throw new DOMException('full', 'QuotaExceededError')
+    original.call(this, key, value)
+  })
+  try {
+    mount('#/inbox')
+    await choose(role === 'op' ? '店铺范围' : '切换演示身份', role === 'op' ? 'us' : role)
+    remount()
+    expect(document.querySelectorAll('.task')).toHaveLength(3)
+    expect(createPreviewScope().read('open')).toEqual([role, 'us'])
+    expect(document.querySelector('a[href*="JP-"]')).toBeNull()
+  } finally {
+    limit.mockRestore()
+  }
+  await restoreCachedPage(() => sessionStorage.setItem('demo.actor', 'guest'))
+  expect(document.querySelector('article, .task, .counter')).toBeNull()
+})
+
+it('无导航接口且首次读取失败，另一页确认客服后旧页不撤销保存', async () => {
+  vi.stubGlobal('navigation', undefined)
+  const reads = blockReads()
+  try {
+    mount('#/inbox')
+    expect(document.body.textContent).toContain('重新选择')
+  } finally {
+    reads.mockRestore()
+  }
+  const other = createPreviewScope()
+  await restoreCachedPage(() => {
+    other.read('open')
+    other.save('cs', 'us')
+    expect(createPreviewScope().read('open')).toEqual(['cs', 'us'])
+  })
+  expect(document.querySelectorAll('.task')).toHaveLength(3)
+  expect(other.read('restore')).toEqual(['cs', 'us'])
+  remount()
+  expect(document.querySelectorAll('.task')).toHaveLength(3)
+  expect(document.querySelector('a[href*="JP-"]')).toBeNull()
+})
+
+it.each(['reload', 'restore'])('强制回填更早的一整份偏好，%s 不能把记录变化当成重选', async mode => {
+  vi.stubGlobal('navigation', undefined)
+  mount('#/inbox')
+  await choose('店铺范围', 'jp')
+  const older = Object.entries(sessionStorage)
+  await choose('切换演示身份', 'cs')
+  await restoreCachedPage(() => sessionStorage.clear())
+  expect(document.body.textContent).toContain('重新选择')
+  const replay = () => {
+    sessionStorage.clear()
+    for (const [key, value] of older) sessionStorage.setItem(key, value)
+  }
+  if (mode === 'reload') {
+    replay()
+    remount()
+  } else await restoreCachedPage(replay)
+  expect(document.body.textContent).toContain('重新选择')
+  expect(document.querySelector('article, .task, .counter')).toBeNull()
+  await restoreCachedPage(() => createPreviewScope().save('cs', 'us'))
+  expect(document.querySelectorAll('.task')).toHaveLength(3)
+})
+
 it('待重选期间原样恢复上次保存的记录和校验信息仍需用户确认', async () => {
   mount('#/inbox')
   await choose('店铺范围', 'jp')
