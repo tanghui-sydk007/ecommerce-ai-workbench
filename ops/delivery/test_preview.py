@@ -1,0 +1,136 @@
+"""Offline preview checks under the existing delivery test discovery entry point."""
+import hashlib
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+import warnings
+from zipfile import ZipFile
+
+from preview import check_release
+
+HERE = Path(__file__).resolve().parent / "preview"
+
+
+def row(name, data):
+    return f"{hashlib.sha256(data).hexdigest()}  {name}\n"
+
+
+class PreviewTest(unittest.TestCase):
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.root = Path(work.name)
+        self.approved = self.root / "approved.sha256"
+
+    def test_routes_binding_restore_and_authorized_content(self):
+        # Delivery tests also run before setup-java on hosted runners.
+        local = HERE.parents[2] / ".local/dev/java-home"
+        candidates = [os.environ.get("JAVA_HOME_21_X64"), os.environ.get("JAVA_HOME")]
+        if local.is_file():
+            candidates.append(local.read_text(encoding="utf-8-sig").strip())
+        bins = [str(Path(home) / "bin") for home in candidates if home and Path(home).is_absolute()]
+        javac = shutil.which("javac", path=os.pathsep.join([*bins, os.environ.get("PATH", "")]))
+        if not javac:
+            if os.environ.get("GITHUB_ACTIONS"):
+                self.fail("Preview checks require a JDK")
+            self.skipTest("Preview checks require a JDK")
+        java = shutil.which("java", path=str(Path(javac).resolve().parent))
+        self.assertIsNotNone(java)
+        subprocess.run([javac, "--release", "17", "-encoding", "UTF-8", "-proc:none",
+                        "-d", self.root, HERE / "PreviewContinuity.java", HERE / "PreviewContinuityTest.java"],
+                       check=True)
+        subprocess.run([java, "-cp", self.root, "preview.PreviewContinuityTest"], check=True)
+
+    def test_schema_source_and_jar_drift(self):
+        resources = self.root / "resources"
+        jar = self.root / "candidate.jar"
+        names = ["db/migration/base.sql", "demo/grants.sql"]
+        for name in names:
+            path = resources / name
+            path.parent.mkdir(parents=True)
+            path.write_bytes(name.encode())
+        self.approved.write_text("".join(row(n, n.encode()) for n in names))
+
+        def pack(entries):
+            with ZipFile(jar, "w") as archive:
+                for name, data in entries:
+                    archive.writestr("BOOT-INF/classes/" + name, data)
+
+        def verify():
+            check_release.verify_schema(resources, jar, self.approved)
+
+        valid = [(n, n.encode()) for n in names]
+        pack(valid)
+        verify()
+        (resources / names[1]).write_bytes(b"")
+        with self.assertRaises(ValueError):
+            verify()
+        (resources / names[1]).write_bytes(names[1].encode())
+        for entries in [valid[:1], valid + [("demo/extra.sql", b"")],
+                        [valid[0], (names[1], b"")], valid + valid[:1]]:
+            with self.subTest(count=len(entries)), warnings.catch_warnings():
+                warnings.filterwarnings("ignore", "Duplicate name", UserWarning)
+                pack(entries)
+                with self.assertRaises(ValueError):
+                    verify()
+
+    def test_rollback_detects_changed_or_missing_dependency(self):
+        root = self.root / "releases"
+        previous = root / "previous"
+        previous.mkdir(parents=True)
+        dep = previous / "engine"
+        dep.write_bytes(b"initial")
+        listing = previous / "files.sha256"
+        listing.write_text(row(dep.name, dep.read_bytes()))
+        nested = "previous/files.sha256"
+        self.approved.write_text(row(nested, listing.read_bytes()))
+
+        def verify():
+            check_release.verify_rollback(root, self.approved, [nested])
+
+        verify()
+        dep.write_bytes(b"changed")
+        with self.assertRaises(ValueError):
+            verify()
+        listing.write_text(row(dep.name, dep.read_bytes()))
+        with self.assertRaises(ValueError):
+            verify()
+        listing.write_text(row(dep.name, b"initial"))
+        dep.unlink()
+        with self.assertRaises(OSError):
+            verify()
+        result = subprocess.run([sys.executable, "-I", "-B", HERE / "check_release.py",
+                                 "rollback", root, self.approved, "--nested", nested],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn(str(self.root), result.stderr)
+
+    def test_shared_runtime_stays_under_root(self):
+        root = self.root / "releases"
+        actual = root / "shared"
+        actual.mkdir(parents=True)
+        (actual / "engine").write_bytes(b"")
+        link = root / "linked"
+        try:
+            link.symlink_to(actual, target_is_directory=True)
+        except OSError:
+            self.skipTest("Directory symlinks unavailable")
+        self.approved.write_text(row("linked/engine", b""))
+        check_release.verify_rollback(root, self.approved)
+        link.unlink()
+        (self.root / "engine").write_bytes(b"")
+        link.symlink_to(self.root, target_is_directory=True)
+        with self.assertRaises(ValueError):
+            check_release.verify_rollback(root, self.approved)
+
+    def test_empty_ambiguous_or_unreviewed_inventory_stops(self):
+        for names in [[], ["x", "x"], ["../x"], ["/x"], ["a/./x"], [r"a\x"], ["a:x"]]:
+            with self.subTest(names=names), self.assertRaises(ValueError):
+                check_release.inventory(row(n, b"").rstrip() for n in names)
+        self.approved.write_text(row("x", b""))
+        with self.assertRaises(ValueError):
+            check_release.verify_rollback(self.root, self.approved, ["other"])
