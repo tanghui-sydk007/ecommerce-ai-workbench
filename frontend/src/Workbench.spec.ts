@@ -111,6 +111,48 @@ it('新店没有我负责的事项时保留空列表，主动查看全部才显�
   expect(document.querySelector('.breadcrumb')?.textContent).toContain('CS-204')
 })
 
+it.each([
+  ['guest', 'all', '当前身份没有业务权限'],
+  ['op', 'us', '当前范围无法打开这条记录'],
+  ['cs', 'jp', '当前范围无法打开这条记录'],
+])('缓存页恢复时按当前身份和店铺核对原链接 %s / %s', async (actor, market, message) => {
+  const link = '#/cases/JP-024?from=goods&mine=1'
+  mount(link)
+  expect(document.querySelector('article')?.textContent).toContain('JP-024')
+  window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }))
+  await nextTick()
+  expect(document.querySelector('article, .task, .results a')).toBeNull()
+  expect(document.title).toBe('AI 运营工作台')
+  sessionStorage.setItem('demo.actor', actor)
+  sessionStorage.setItem('demo.market', market)
+  window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))
+  await nextTick()
+  expect(location.hash).toBe(link)
+  expect(document.body.textContent).toContain(message)
+  expect(document.querySelector('article, a[href*="JP-024"]')).toBeNull()
+  expect(document.body.textContent).not.toContain('45 mm')
+  expect(document.title).toBe('AI 运营工作台')
+  expect(sessionStorage.getItem('demo.actor')).toBe(actor)
+  expect(sessionStorage.getItem('demo.market')).toBe(market)
+})
+
+it('恢复可见范围后仍能从原详情返回筛选列表', async () => {
+  mount('#/cases/JP-024?from=goods&mine=1', 'guest')
+  expect(document.querySelector('article')).toBeNull()
+  window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }))
+  await nextTick()
+  sessionStorage.setItem('demo.actor', 'op')
+  sessionStorage.setItem('demo.market', 'jp')
+  window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))
+  await nextTick()
+  expect(document.querySelector('.breadcrumb')?.textContent).toContain('问题处理 · JP-024')
+  expect(document.title).toBe('问题处理 · AI 运营工作台')
+  expect(document.querySelectorAll('.task')).toHaveLength(0)
+  await follow('.breadcrumb a')
+  expect(location.hash).toBe('#/goods?mine=1')
+  expect(document.querySelector('.filters [aria-current=true]')?.textContent).toBe('我负责 0')
+})
+
 it('客服只看美国站，原文和同款提示均不带出日本站记录', async () => {
   mount('#/goods/US-103', 'cs')
   expect(document.body.textContent).not.toContain('日本站')

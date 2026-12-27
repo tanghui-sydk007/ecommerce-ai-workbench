@@ -36,7 +36,8 @@ function preference<T extends string>(key: string, options: readonly T[], fallba
 }
 
 const { enabled: shared, desk, busy, notice, signIn, signOut, reload, submit, resource, downloadFile, caseResource, caseFile } = useDesk()
-const actor = ref(preference('actor', Object.keys(people) as Actor[], 'op'))
+const actors = Object.keys(people) as Actor[]
+const actor = ref(preference('actor', actors, 'op'))
 const member = computed(() => desk.value?.actor ?? actor.value)
 const merchant = computed(() => desk.value?.merchant ?? '海岬家居')
 const granted = computed(() => shared ? [...new Set(desk.value?.tasks.map(t => t.shop))] : previewShops[actor.value])
@@ -73,7 +74,9 @@ const detailTitle = computed(() => {
   return task ? `${pages[task.workspace]} · ${task.id}` : undefined
 })
 // Chromium restores history titles independently of the DOM. Keep record IDs in the visible detail only.
+const cached = ref(false)
 const tabModule = computed(() => {
+  if (cached.value) return undefined
   if (!route.value.target || casePanel.value) return heading.value
   return current.value ? pages[current.value.workspace] : undefined
 })
@@ -146,27 +149,55 @@ watch(desk, (value, previous) => {
     reverse.value = false
   }
 })
-watch(tabModule, title => {
-  document.title = title ? title + ' · AI 运营工作台' : 'AI 运营工作台'
+watch([route, tabModule], ([, title]) => {
+  const next = title ? title + ' · AI 运营工作台' : 'AI 运营工作台'
+  // Consecutive entries can share a DOM title but have different cached tab titles.
+  // Chromium ignores an identical assignment, so publish a change within this turn.
+  if (document.title === next) document.title = '工作台'
+  document.title = next
 }, { immediate: true })
-watch(actor, () => { market.value = markets.value[0] ?? 'all' })
-watch([actor, market], ([nextActor], [previousActor]) => {
+
+function changeScope(source: 'actor' | 'market') {
+  if (source === 'actor') market.value = markets.value[0] ?? 'all'
   // Never carry an open source or search across a demo scope change.
   if (search.value?.open) search.value.close()
   query.value = ''
-  const path = listLink(page.value, nextActor === previousActor && route.value.mine)
+  const path = listLink(page.value, source === 'market' && route.value.mine)
   history.replaceState(null, '', path)
   route.value = readRoute(path)
   try {
     sessionStorage.setItem('demo.actor', actor.value)
     sessionStorage.setItem('demo.market', market.value)
   } catch { /* The selection still works in memory. */ }
-})
+}
+
+// Do not freeze preview content that may be out of scope when this document returns.
+function hidePreview(event: PageTransitionEvent) {
+  if (event.persisted) cached.value = true
+}
+
+function restorePreview(event: PageTransitionEvent) {
+  if (!event.persisted) return
+  // Revalidate the original link like a fresh visit. Only user changes replace it.
+  actor.value = preference('actor', actors, actor.value)
+  const fallback = markets.value.includes(market.value) ? market.value : markets.value[0] ?? 'all'
+  market.value = preference('market', markets.value, fallback)
+  query.value = ''
+  route.value = readRoute(location.hash)
+  cached.value = false
+}
+
 onMounted(() => {
+  if (!shared) {
+    window.addEventListener('pagehide', hidePreview)
+    window.addEventListener('pageshow', restorePreview)
+  }
   window.addEventListener('hashchange', refresh)
   window.addEventListener('keydown', keyboard)
 })
 onUnmounted(() => {
+  window.removeEventListener('pagehide', hidePreview)
+  window.removeEventListener('pageshow', restorePreview)
   window.removeEventListener('hashchange', refresh)
   window.removeEventListener('keydown', keyboard)
 })
@@ -175,7 +206,7 @@ onUnmounted(() => {
 <template>
   <DemoLogin v-if="shared && !desk" :busy="busy" :notice="notice" @enter="signIn" />
   <HealthPage v-else-if="page === 'health'" />
-  <div v-else class="workbench" :class="{ shared }">
+  <div v-else-if="!cached" class="workbench" :class="{ shared }">
     <header class="topbar">
       <a href="#/inbox" class="logo"><img src="./mark.svg?no-inline" alt="" width="32" height="32" />AI 运营工作台</a>
       <div class="context">
@@ -185,7 +216,8 @@ onUnmounted(() => {
         <span v-else-if="desk && shopNames">{{ shopNames }}</span>
         <label v-else-if="markets.length" class="choice">
           {{ shops[market] }}<ArrowDown v-if="markets.length > 1" />
-          <select v-model="market" aria-label="店铺范围" :disabled="markets.length === 1">
+          <select v-model="market" aria-label="店铺范围" :disabled="markets.length === 1"
+                  @change="changeScope('market')">
             <option v-for="shop in markets" :key="shop" :value="shop">{{ shops[shop] }}</option>
           </select>
         </label>
@@ -202,7 +234,7 @@ onUnmounted(() => {
       </div>
       <label v-else class="choice identity">
         <b class="avatar">{{ profile.name[0] }}</b><span>{{ profile.name }} · </span>{{ profile.role }}<ArrowDown />
-        <select v-model="actor" aria-label="切换演示身份">
+        <select v-model="actor" @change="changeScope('actor')" aria-label="切换演示身份">
           <option v-for="(person, key) in people" :key="key" :value="key">{{ person.name }} · {{ person.role }}</option>
         </select>
       </label>
