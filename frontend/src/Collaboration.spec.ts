@@ -217,6 +217,83 @@ it('搜索中断换批读取时不能当作空目录，关闭后仍在原店并�
 
 const citationLink = '#/goods/US-103?panel=observation&mapping=L-JP&observation=00000000-0000-4000-8000-000000000001'
 
+function holdRead(part: string) {
+  const send = api.getMockImplementation()!
+  let release!: () => void
+  const blocked = new Promise<void>(ok => { release = ok })
+  let held: AbortSignal | undefined
+  api.mockImplementation(async (path, init) => {
+    const reply = send(path, init)
+    if (!held && String(path).endsWith(part)) {
+      held = init!.signal!
+      await blocked
+    }
+    return reply
+  })
+  return { signal: () => held, release }
+}
+
+it.each(['copies', 'review'])('选店请求 %s 仍在途中时搜索，保留日店，不抢占工作台请求', async panel => {
+  await withEdits()
+  const selected = holdRead(panel + '?mapping=L-JP')
+  if (panel === 'review') await navigate('#/goods/US-103?panel=review&mapping=L-JP')
+  else {
+    click('换批清单')
+    await settle()
+    click('返回文案与交付')
+    await settle()
+  }
+  const desk = holdRead('/desk')
+  window.dispatchEvent(new KeyboardEvent('keydown', { ctrlKey: true, key: 'k' }))
+  await settle()
+  expect(selected.signal()?.aborted).toBe(true)
+  selected.release()
+  await settle()
+  desk.release()
+  await settle()
+  expect(desk.signal()?.aborted).toBe(false)
+  find<HTMLDialogElement>('dialog[open]').close()
+  if (panel === 'review') {
+    expect(find<HTMLSelectElement>('[aria-label=店铺映射]').value).toBe('L-JP')
+    await navigate(goodsContent)
+  }
+  expect(editorShop().value).toBe('L-JP')
+  expect(copyTitle()).toBe('日店手改')
+  await chooseShop('L-US')
+  expect(copyTitle()).toBe('美店手改')
+})
+
+it.each(['cutover', 'display', 'copies', 'review', 'observation'])('回焦时废弃失权前已发出的 %s 读取，迟到响应不能恢复旧店', async panel => {
+  const scope = await withEdits()
+  const target = panel === 'observation' ? citationLink.split('=').pop() + '?mapping=L-JP'
+    : panel === 'cutover' ? panel : panel + '?mapping=L-JP'
+  const pending = holdRead(target)
+  if (panel === 'review') await navigate('#/goods/US-103?panel=review&mapping=L-JP')
+  else if (panel === 'observation') await navigate(citationLink)
+  else {
+    click(panel === 'display' ? '页面与素材核验' : '换批清单')
+    await settle()
+    if (panel === 'copies') {
+      click('返回文案与交付')
+      await settle()
+    }
+  }
+  expect(pending.signal()).toBeTruthy()
+  scope.japan = false
+  window.dispatchEvent(new Event('focus'))
+  await settle()
+  pending.release()
+  await settle()
+  expect(pending.signal()!.aborted).toBe(true)
+  expect(find('[data-shop="L-JP"], [data-testid=observed-value], option[value="L-JP"]')).toBeNull()
+  expect(document.body.textContent).not.toContain('日店手改')
+  scope.japan = true
+  await navigate(goodsContent)
+  expect(copyTitle()).toBe('美店手改')
+  await chooseShop('L-JP')
+  expect(copyTitle()).toBe('L-JP 已保存')
+})
+
 it.each(['focus', 'manual', 'between', 'stale'])('引用核对返回 403，先恢复店权再返回，只清理已失权店铺 %s', async mode => {
   const scope = await withEdits()
   await navigate(citationLink)

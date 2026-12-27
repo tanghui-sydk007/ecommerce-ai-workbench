@@ -342,11 +342,12 @@ def round_trips(browser, port, op, colleague, project, tenant):
     return results
 
 
-def main():
+def main(scenario=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--jar", type=Path, default=ROOT / dev.JAR)
     parser.add_argument("--chromium")
-    parser.add_argument("--interruptions", action="store_true", help="验证加载中搜索、引用失效及撤权与返回的先后顺序")
+    if scenario is None:
+        parser.add_argument("--interruptions", action="store_true", help="验证加载中搜索、引用失效及撤权与返回的先后顺序")
     args = parser.parse_args()
     if not __debug__:
         sys.exit("请勿禁用 Python 断言。")
@@ -364,8 +365,11 @@ def main():
         try:
             print("Chromium", browser.version, ui.OUT.relative_to(ROOT), flush=True)
             with smoke.running(jar, toolchain.java(env), env | db | settings) as port:
-                exercise(browser, port, settings["WORKBENCH_DEMO_EASTOP"], settings["WORKBENCH_DEMO_EASTCS"], project,
-                         settings["SPRING_FLYWAY_PLACEHOLDERS_EAST"], args.interruptions)
+                if scenario:
+                    scenario(browser, port, settings, project)
+                else:
+                    exercise(browser, port, settings["WORKBENCH_DEMO_EASTOP"], settings["WORKBENCH_DEMO_EASTCS"], project,
+                             settings["SPRING_FLYWAY_PLACEHOLDERS_EAST"], args.interruptions)
         finally:
             browser.close()
 
