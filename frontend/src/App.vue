@@ -8,6 +8,7 @@ import ContentDesk from './features/content/ContentDesk.vue'
 import CopyTrace from './features/content/CopyTrace.vue'
 import type { Change as CopyChange, State as CopyState } from './features/content/content'
 import CaseDesk from './features/cases/CaseDesk.vue'
+import UsCases from './features/cases/UsCases.vue'
 import DemoLogin from './features/collaboration/DemoLogin.vue'
 import TaskCollaboration from './features/collaboration/TaskCollaboration.vue'
 import { useDesk } from './features/collaboration/useDesk'
@@ -43,6 +44,7 @@ const granted = computed(() => shared ? [...new Set(desk.value?.tasks.map(t => t
 const shopNames = computed(() => {
   const names = new Set(granted.value.map(s => shops[s]))
   if (desk.value?.hasCaseInbox) names.add(shops.jp)
+  if (desk.value?.hasUsCases) names.add(shops.us)
   return [...names].join('、')
 })
 const profile = computed(() => people[member.value])
@@ -232,13 +234,16 @@ onUnmounted(() => {
       <ConnectorPanel />
     </main>
 
+    <UsCases v-else-if="desk && casePanel && route.target?.id.split('/')[0] === 'us'" :session="desk"
+             :target="route.target.id" :busy="busy" :origin="page" :load="caseResource" />
     <CaseDesk v-else-if="desk && casePanel && route.target" :session="desk" :busy="busy"
               :target="route.target.id" :origin="page" :load="caseResource" :download="caseFile" />
 
-    <main v-else-if="desk?.hasCaseInbox && !markets.length && !route.target && (page === 'inbox' || page === 'cases')" class="empty">
+    <main v-else-if="desk && (desk.hasCaseInbox || desk.hasUsCases) && !markets.length && !route.target && (page === 'inbox' || page === 'cases')" class="empty">
       <ChatLineRound /><h1>{{ heading }}</h1>
-      <p>查看日店来信，认领或继续处理获准的工单。</p>
-      <a class="primary" :href="'#/cases/japan?panel=contacts&from=' + page">日店客服待办<ArrowRight /></a>
+      <p>查看来信，认领或继续处理获准的工单。</p>
+      <a v-if="desk.hasUsCases" class="primary" :href="'#/cases/us?panel=contacts&from=' + page">美店投诉工单<ArrowRight /></a>
+      <a v-if="desk.hasCaseInbox" class="primary" :href="'#/cases/japan?panel=contacts&from=' + page">日店客服待办<ArrowRight /></a>
     </main>
 
     <main v-else-if="!markets.length" class="empty">
@@ -280,6 +285,10 @@ onUnmounted(() => {
         </div>
         <a v-if="page === 'goods' && importsLink" class="imports-link" :href="importsLink">
           <Document />导入与核对<ArrowRight />
+        </a>
+        <a v-if="desk?.hasUsCases && (page === 'inbox' || page === 'cases')" class="imports-link"
+           :href="'#/cases/us?panel=contacts&from=' + page">
+          <Tickets />美店投诉工单<ArrowRight />
         </a>
         <a v-if="desk && (page === 'inbox' || page === 'cases')" class="imports-link"
            :href="'#/cases/japan?panel=contacts&from=' + page">

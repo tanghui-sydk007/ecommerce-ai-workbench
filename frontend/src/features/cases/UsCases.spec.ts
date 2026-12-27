@@ -1,0 +1,81 @@
+import { createApp, nextTick } from 'vue'
+import { expect, it, vi } from 'vitest'
+import UsCases from './UsCases.vue'
+
+const first = {
+  item: { id: 'one', ticket: 'T1', order: 'O1', mine: true, due: '2026-12-24T14:00Z', ended: true },
+  line: 'O1-1', excerpt: 'First complaint', label: 'physical label', result: 'T1/result',
+  version: 2, assignment: 1, history: [], reopened: 0, canClose: false,
+}
+const page = {
+  version: 4, reference: 'image/ref', slot: 'image-2', region: '40,80,310,90', owner: 'op',
+  state: 'MATCH', value: '32 mm', asOf: '2026-12-24T13:30Z', expected: '32 mm', due: first.item.due, linked: 1,
+}
+const history = [{ cycle: 1, closedAt: '2026-12-24T14:00Z', reason: 'T1/result · v4' }]
+
+async function mount(rows: object[], permission = true) {
+  const host = document.createElement('div')
+  const load = vi.fn(async (_path: string[], body?: object) => body ? { saved: true } : { rows, canSync: true })
+  const app = createApp(UsCases, {
+    target: 'us/one', origin: 'cases', busy: false, session: { hasUsCases: permission }, load,
+  })
+  app.mount(host)
+  const text = () => host.textContent
+  const button = (name: string) => [...host.querySelectorAll('button')].find(b => b.textContent === name)
+  const click = async (name: string, next: object) => {
+    rows[0] = next
+    const action = button(name)
+    expect(action).toBeTruthy()
+    action!.click()
+    await vi.waitFor(() => expect(load.mock.calls.at(-1)).toEqual([['us']]))
+    await nextTick()
+  }
+  await nextTick()
+  await nextTick()
+  return { app, load, text, button, click }
+}
+
+it('uses the original line and the observation version for a separate manual decision', async () => {
+  const { app, text, click, load, button } = await mount([first])
+  expect(text()).toContain('沟通已结束')
+  expect(button('确认本单已解决并结案')).toBeUndefined()
+  await click('关联图二核验', { ...first, picture: page, canClose: true })
+  expect(text()).toContain('image/ref')
+  await click('确认本单已解决并结案', { ...first, picture: page, history, closed: true })
+  expect(load.mock.calls.at(-2)).toEqual([['us', 'one'],
+    { action: 'CLOSE', requestId: expect.any(String), version: 2, assignment: 1, pageVersion: 4, cycle: 0 }])
+  expect(text()).toContain('第 1 次结案')
+  expect(button('确认本单已解决并结案')).toBeUndefined()
+  app.unmount()
+})
+
+it('preserves the previous closure when the page rolls back and never asks to end communication again', async () => {
+  const { app, text, button } = await mount([{ ...first, reopened: 1, picture: { ...page, state: 'MISMATCH', value: '35 mm' },
+    history: [{ ...history[0], reopenedAt: '2026-12-24T14:07Z', reopenReason: '商品实见回退' }] }])
+  expect(text()).toContain('实见不符')
+  expect(text()).toContain('商品实见回退')
+  expect(text()).toContain('T1/result · v4')
+  expect(button('核对本单沟通结束凭据')).toBeUndefined()
+  expect(button('确认本单已解决并结案')).toBeUndefined()
+  app.unmount()
+})
+
+it('replaces only the affected order’s image dependency with a separate shipping check', async () => {
+  const pending = { ...first, label: null, supplement: 'O1-1 picking slip' }
+  const { app, text, button, click } = await mount([{ ...pending, picture: page }])
+  expect(button('确认本单已解决并结案')).toBeUndefined()
+  const split = { ...pending, excluded: 'O1-1 confirmed' }
+  await click('解除本单错图关联，转查错发', split)
+  expect(text()).not.toContain('image/ref')
+  expect(button('确认本单已解决并结案')).toBeUndefined()
+  await click('核实本单错发', { ...split, verified: true, canClose: true })
+  expect(button('确认本单已解决并结案')).toBeTruthy()
+  app.unmount()
+})
+
+it('makes no request for an unauthorized deep link', async () => {
+  const { app, load, text } = await mount([first], false)
+  expect(load).not.toHaveBeenCalled()
+  expect(text()).not.toContain(first.excerpt)
+  app.unmount()
+})

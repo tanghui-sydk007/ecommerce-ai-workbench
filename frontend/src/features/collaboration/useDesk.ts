@@ -50,6 +50,7 @@ export interface Desk {
   actor: Operator
   tasks: Ticket[]
   hasCaseInbox?: boolean
+  hasUsCases?: boolean
 }
 
 export type Command =

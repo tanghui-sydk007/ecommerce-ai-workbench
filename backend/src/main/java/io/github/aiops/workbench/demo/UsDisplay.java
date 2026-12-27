@@ -1,0 +1,109 @@
+package io.github.aiops.workbench.demo;
+
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+
+import io.github.aiops.workbench.cases.CorrectionDesk;
+import io.github.aiops.workbench.cases.CorrectionRules.CorrectionStatus;
+import io.github.aiops.workbench.cases.CorrectionRules.DisplayState;
+import io.github.aiops.workbench.cases.CorrectionRules.SubmissionState;
+import io.github.aiops.workbench.cases.CorrectionRules.TargetSpec;
+import io.github.aiops.workbench.content.DisplayDesk;
+import io.github.aiops.workbench.content.DisplaySource.Media;
+import io.github.aiops.workbench.content.DisplaySource.Position;
+import io.github.aiops.workbench.facts.Catalog;
+import io.github.aiops.workbench.security.AccessControl;
+import io.github.aiops.workbench.security.AccessControl.Action;
+import io.github.aiops.workbench.security.AccessControl.Field;
+import io.github.aiops.workbench.security.AccessControl.ObjectKey;
+import io.github.aiops.workbench.security.AccessControl.Workspace;
+import org.springframework.context.annotation.Profile;
+import org.springframework.stereotype.Component;
+
+/** The obligation is the present US image, not which submission produced it. */
+@Component
+@Profile("demo")
+record UsDisplay(DemoAccounts accounts, Catalog catalog, AccessControl access, DisplayDesk display)
+        implements CorrectionDesk.LinkedDisplay {
+    static final String MAPPING = "L-US";
+    static final Position POSITION = new Position(Media.IMAGE, "image-2", "40,80,310,90");
+    static final String GOAL = "en-us-b-lot-2-max";
+    static final String EXPECTED = "32 mm";
+    static final String LOCALE = "en-US";
+
+    boolean supports(ObjectKey material, String mapping) {
+        return MAPPING.equals(mapping) && accounts.merchants.stream().anyMatch(m -> m.materials().equals(material));
+    }
+
+    private boolean visible(ObjectKey material) {
+        return access.visible(Workspace.PRODUCT, Field.SUMMARY, Action.READ).contains(material)
+                && access.visible(Workspace.PRODUCT, Field.ORIGINAL, Action.READ).contains(material)
+                && catalog.visible(material).contains(new Catalog.Listing(MAPPING, "CABLE-01", "B", "US"))
+                && UsInbox.SHOP.equals(catalog.scope(material, MAPPING, Action.READ).storeId());
+    }
+
+    public Optional<CorrectionStatus> current(UUID merchant, UUID store, TargetSpec target) {
+        if (!store.equals(UsInbox.SHOP)
+                || !MAPPING.equals(target.mapping()) || !POSITION.slot().equals(target.slotKey())
+                || !GOAL.equals(target.goalKey())) return Optional.empty();
+        var material = accounts.merchants.stream().filter(m -> merchant.equals(m.id()))
+                .map(DemoAccounts.Merchant::materials).findFirst();
+        if (material.isEmpty() || !EXPECTED.equals(target.expectedValue()) || !"LOT-2".equals(target.targetRev())) {
+            return Optional.of(pending());
+        }
+        return Optional.of(observation(material.get()).status());
+    }
+
+    record Observation(CorrectionStatus status, long version, String reference) {}
+
+    Observation observation(ObjectKey material) {
+        return visible(material) ? project(display.read(material, MAPPING)) : new Observation(pending(), 0, null);
+    }
+
+    private static CorrectionStatus pending() {
+        return result(DisplayState.UNVERIFIED, null, null);
+    }
+
+    private static CorrectionStatus result(DisplayState state, String value, Instant asOf) {
+        return new CorrectionStatus(state, DisplayState.UNVERIFIED, SubmissionState.UNKNOWN, value, asOf,
+                state == DisplayState.MATCH, false, false, List.of());
+    }
+
+    static Observation project(DisplayDesk.State page) {
+        var result = new Observation(pending(), 0, null);
+        if (!MAPPING.equals(page.mapping())) return result;
+        for (var item : page.items()) {
+            if (item.until() != null || !POSITION.equals(item.target().location())
+                    || !LOCALE.equals(item.target().locale())) continue;
+            var finding = item.finding();
+            if (finding.asOf() == null) continue;
+            var at = OffsetDateTime.parse(finding.asOf()).toInstant();
+            var latest = result.status().asOf();
+            if (!at.isAfter(UsInbox.SWITCH.toInstant()) || latest != null && at.isBefore(latest)) continue;
+            // Multiple goals at the same place share observations. Compare the actual value against
+            // the case's frozen batch limit, independent of the product editor's target or receipt.
+            var state = switch (finding.current()) {
+                case CONFLICT -> DisplayState.CONFLICT;
+                case MATCH, MISMATCH -> EXPECTED.equals(finding.value()) ? DisplayState.MATCH : DisplayState.MISMATCH;
+                default -> DisplayState.UNVERIFIED;
+            };
+            if (at.equals(latest) && state != result.status().currentDisplay()) state = DisplayState.CONFLICT;
+            if (state == DisplayState.CONFLICT) {
+                result = new Observation(result(state, null, at), 0, null);
+                continue;
+            }
+            // A later receipt, unrelated slot or close increments the ledger. Pin the observation itself.
+            var original = item.history().stream().filter(step -> !step.historyOnly() && !step.disputed()
+                    && step.evidence() != null && finding.asOf().equals(step.evidence().observedAt())
+                    && finding.asOf().equals(step.after().asOf()) && finding.value() != null
+                    && finding.value().equals(step.evidence().value())).findFirst();
+            if (original.isEmpty()) return new Observation(pending(), 0, null);
+            var step = original.get();
+            result = new Observation(result(state, finding.value(), at), step.version(), step.evidence().reference());
+        }
+        return result;
+    }
+}

@@ -15,6 +15,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
@@ -178,12 +179,19 @@ public class CorrectionDesk {
     private final AccessControl access;
     private final Assignments assignments;
     private final Clock clock;
+    private final List<LinkedDisplay> displays;
 
-    CorrectionDesk(JdbcClient jdbc, AccessControl access, Assignments assignments, Clock clock) {
+    /** A linked target has one authoritative ledger. Empty means this adapter does not own the target. */
+    public interface LinkedDisplay {
+        Optional<CorrectionStatus> current(UUID merchant, UUID store, TargetSpec target);
+    }
+
+    CorrectionDesk(JdbcClient jdbc, AccessControl access, Assignments assignments, Clock clock, List<LinkedDisplay> displays) {
         this.jdbc = jdbc;
         this.access = access;
         this.assignments = assignments;
         this.clock = clock;
+        this.displays = displays;
     }
 
     private static boolean blank(String s) {
@@ -999,10 +1007,34 @@ public class CorrectionDesk {
                 )).list();
     }
 
+    private Optional<CorrectionStatus> linked(UUID merchant, UUID store, CorrectionRow row) {
+        return displays.stream().flatMap(source -> source.current(merchant, store, row.spec()).stream()).findFirst();
+    }
+
+    /** Called by the product ledger under its listing lock. Never returns dependent ticket identifiers. */
+    public void recheckDisplay(UUID store, String mapping, String slot, String goal, long version) {
+        Identity actor = requireStoreAccess(store, Action.EDIT);
+        UUID merchant = actor.merchantId();
+        var ids = jdbc.sql("""
+                select correction_id from case_correction
+                where merchant_id = ? and store_id = ? and mapping = ? and slot_key = ? and goal_key = ?
+                order by correction_id
+                """).params(merchant, store, mapping, slot, goal).query(UUID.class).list();
+        for (UUID id : ids) {
+            lockCorrection(merchant, store, id);
+            var row = loadCorrectionRow(merchant, store, id);
+            linked(merchant, store, row).filter(status -> status.currentDisplay() == DisplayState.MISMATCH
+                    || status.currentDisplay() == DisplayState.CONFLICT).ifPresent(status ->
+                    reopenAffectedClosuresOnce(merchant, store, id, null, actor.subjectId(), row, status,
+                            "商品实见与结案依据不符，复核 " + mapping + " / " + slot + " · 记录 v" + version));
+        }
+    }
+
     private CorrectionView loadCorrectionView(UUID merchantId, UUID storeId, UUID correctionId, boolean reused) {
         var row = loadCorrectionRow(merchantId, storeId, correctionId);
         var evidence = loadEvidence(merchantId, storeId, correctionId);
-        var status = CorrectionRules.evaluateCorrection(row.spec(), evidence);
+        var status = linked(merchantId, storeId, row)
+                .orElseGet(() -> CorrectionRules.evaluateCorrection(row.spec(), evidence));
         var closures = loadClosures(merchantId, storeId, SubjectKind.CORRECTION, correctionId);
         int reopenCount = (int) closures.stream().filter(c -> c.reopenedAt() != null).count();
         boolean closed = row.closedAt() != null;
@@ -1087,7 +1119,8 @@ public class CorrectionDesk {
             if (r.correctionId() != null) {
                 corrStatus = statusCache.computeIfAbsent(r.correctionId(), cid -> {
                     var crow = loadCorrectionRow(merchantId, storeId, cid);
-                    return CorrectionRules.evaluateCorrection(crow.spec(), loadEvidence(merchantId, storeId, cid));
+                    return linked(merchantId, storeId, crow).orElseGet(() ->
+                            CorrectionRules.evaluateCorrection(crow.spec(), loadEvidence(merchantId, storeId, cid)));
                 });
             }
             evaluated.add(CorrectionRules.evaluateRequirement(
