@@ -233,6 +233,41 @@ it('写入失败后刷新本页仍保持受限，其他文档成功保存后再�
   expect(document.querySelector('article')?.textContent).toContain('JP-024')
 })
 
+it('读取旧版定长偏好，保存失败不改变其他页面的初始选择', async () => {
+  sessionStorage.setItem('demo.scope', 'op:jp    ')
+  mount('#/inbox')
+  expect(document.querySelectorAll('.task')).toHaveLength(2)
+  await withFullStorage(() => choose('店铺范围', 'us'))
+  expect(createPreviewScope().read('open')).toEqual(['op', 'jp'])
+  await restoreCachedPage()
+  expect(document.querySelector('.breadcrumb')?.textContent).toContain('US-103')
+  await restoreCachedPage(() => createPreviewScope().save('op', 'jp'))
+  expect(document.querySelector('.breadcrumb')?.textContent).toContain('JP-024')
+})
+
+it.each([false, true])('写入失败后缺少原偏好，刷新仍拒绝旧内容，先从缓存恢复 %s', async restored => {
+  sessionStorage.setItem('demo.market', 'jp')
+  mount('#/inbox')
+  await withFullStorage(() => choose('切换演示身份', 'guest'))
+  sessionStorage.removeItem('demo.market')
+  if (restored) await restoreCachedPage()
+  app.unmount()
+  app = createApp(App)
+  app.mount(document.body)
+  expect(document.querySelector('article, .task, .results a')).toBeNull()
+  await restoreCachedPage(() => createPreviewScope().save('op', 'jp'))
+  expect(document.querySelector('.breadcrumb')?.textContent).toContain('JP-024')
+})
+
+it('有预留记录后清空偏好不能当成从未预留', async () => {
+  history.replaceState(null, '', '#/cases/JP-024')
+  app = createApp(App)
+  app.mount(document.body)
+  expect(document.querySelector('article')).not.toBeNull()
+  await restoreCachedPage(() => sessionStorage.clear())
+  expect(document.querySelector('article, .task, .results a')).toBeNull()
+})
+
 it('首次打开时无法预留空间也保留原来的受限身份', async () => {
   sessionStorage.setItem('demo.actor', 'guest')
   await withFullStorage(() => {

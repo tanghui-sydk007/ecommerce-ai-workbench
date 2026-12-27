@@ -234,24 +234,89 @@ def check_startup(browser, origin, legacy, room, choice):
             check_titles(page, session, "我的待办 · AI 运营工作台")
 
 
+def check_local_reload(browser, origin, choice):
+    # 没有任何可用槽位时，本页选择只随当前历史项刷新，不冒充已保存偏好。
+    with desktop(browser, origin) as (page, session):
+        page.goto(origin + "/assets/")
+        fill_session_storage(page)
+        page.add_init_script("addEventListener('pageshow', e => { window.restored = e.persisted })")
+        page.goto(origin + "/#/inbox")
+        field = page.get_by_label("店铺范围" if choice == "us" else "切换演示身份")
+        field.select_option(choice)
+        page.reload()
+        expect(field).to_have_value(choice)
+        page.locator('nav a[href="#/goods"]').click()
+        expect(page).to_have_url(origin + "/#/goods")
+        page.reload()
+        expect(field).to_have_value(choice)
+        expect(page.locator(".task")).to_have_count(2 if choice == "us" else 0)
+        page.goto(origin + "/assets/")
+        page.go_back(wait_until="commit")
+        assert page.evaluate("window.restored")
+        expect(field).to_have_value(choice)
+        expect(page.locator('a[href*="JP-"]')).to_have_count(0)
+        check_titles(page, session, "商品与内容 · AI 运营工作台")
+
+
+def check_lost_scope(browser, origin):
+    with desktop(browser, origin) as (page, session):
+        page.add_init_script("addEventListener('pageshow', e => { window.restored = e.persisted })")
+        page.goto(origin + "/#/inbox")
+        open_detail(page, "JP-024")
+        page.goto(origin + "/assets/")
+        page.evaluate("sessionStorage.clear()")
+        page.go_back(wait_until="commit")
+        assert page.evaluate("window.restored")
+        expect(page.get_by_label("切换演示身份")).to_have_value("guest")
+        check_denied(page, session, "guest")
+
+
+def fail_selection(page, field, value):
+    # 定长替换不会增加配额，只给本页这次写入注入异常。
+    page.evaluate("""() => {
+        const write = Storage.prototype.setItem
+        window.resumeWrites = () => { Storage.prototype.setItem = write }
+        Storage.prototype.setItem = () => {
+            window.failedWrite = true
+            throw new DOMException('full', 'QuotaExceededError')
+        }
+    }""")
+    field.select_option(value)
+    page.evaluate("window.resumeWrites()")
+    assert page.evaluate("window.failedWrite")
+
+
+def check_lost_after_failure(browser, origin, legacy):
+    with desktop(browser, origin) as (page, session):
+        page.add_init_script("addEventListener('pageshow', e => { window.restored = e.persisted })")
+        if legacy:
+            page.goto(origin + "/assets/")
+            page.evaluate("sessionStorage.setItem('demo.actor', 'op')")
+            fill_session_storage(page)
+        page.goto(origin + "/#/inbox")
+        if not legacy:
+            page.get_by_label("店铺范围").select_option("jp")
+        actor = page.get_by_label("切换演示身份")
+        fail_selection(page, actor, "guest")
+        expect(actor).to_have_value("guest")
+        page.goto(origin + "/assets/")
+        page.evaluate("key => sessionStorage.removeItem(key)", "demo.actor" if legacy else "demo.scope")
+        page.go_back(wait_until="commit")
+        assert page.evaluate("window.restored")
+        expect(actor).to_have_value("guest")
+        page.reload()
+        expect(actor).to_have_value("guest")
+        expect(page.locator("article, .task, .counter, .results a")).to_have_count(0)
+        check_titles(page, session, "我的待办 · AI 运营工作台")
+
+
 def check_retry(browser, origin, saved, local):
     with desktop(browser, origin) as (page, session):
         page.add_init_script("addEventListener('pageshow', e => { window.restored = e.persisted })")
         page.goto(origin + "/#/inbox")
         market = page.get_by_label("店铺范围")
         market.select_option(saved)
-        # 已有定长槽位时正常替换不增加配额。只让本页这次写入失败。
-        page.evaluate("""() => {
-            const write = Storage.prototype.setItem
-            window.resumeWrites = () => { Storage.prototype.setItem = write }
-            Storage.prototype.setItem = () => {
-                window.failedWrite = true
-                throw new DOMException('full', 'QuotaExceededError')
-            }
-        }""")
-        market.select_option(local)
-        page.evaluate("window.resumeWrites()")
-        assert page.evaluate("window.failedWrite")
+        fail_selection(page, market, local)
         expect(market).to_have_value(local)
         page.goto(origin + "/index.html#/inbox")
         expect(market).to_have_value(saved)
@@ -342,6 +407,14 @@ if __name__ == "__main__":
                 for legacy, room, choice in STARTUP_CASES:
                     check_startup(browser, origin, legacy, room, choice)
                     print(legacy, room, choice, "首次存储不足时刷新与恢复核验通过")
+                for choice in ("guest", "us"):
+                    check_local_reload(browser, origin, choice)
+                    print(choice, "零余量时本页刷新及恢复核验通过")
+                check_lost_scope(browser, origin)
+                print("丢失已有记录时拒绝恢复核验通过")
+                for legacy in (False, True):
+                    check_lost_after_failure(browser, origin, legacy)
+                    print("旧偏好" if legacy else "已存范围", "写入失败再丢失记录，后退及刷新核验通过")
                 for saved, local in (("jp", "us"), ("us", "jp")):
                     check_retry(browser, origin, saved, local)
                     print(saved, local, "写入失败后保留本页选择、另一页重新保存同值核验通过")
