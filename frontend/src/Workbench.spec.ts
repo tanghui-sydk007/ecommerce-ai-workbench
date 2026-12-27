@@ -494,6 +494,7 @@ it('无导航接口且首次读取失败，另一页确认客服后旧页不撤�
     other.read('open')
     other.save('cs', 'us')
     expect(createPreviewScope().read('open')).toEqual(['cs', 'us'])
+    other.suspend()
   })
   expect(document.querySelectorAll('.task')).toHaveLength(3)
   expect(other.read('restore')).toEqual(['cs', 'us'])
