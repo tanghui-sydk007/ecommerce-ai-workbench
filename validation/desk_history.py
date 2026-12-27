@@ -566,7 +566,146 @@ def check_new_preference(browser, origin, cached):
         check_titles(page, session, "我的待办 · AI 运营工作台")
 
 
+def check_cross_page(browser, origin, cached, kind, action, direct=False):
+    with desktop(browser, origin) as (page, session):
+        page.add_init_script("addEventListener('pageshow', e => { window.restored = e.persisted })")
+        if kind == "no-api":
+            page.add_init_script("Object.defineProperty(window, 'navigation', {value: undefined})")
+        if kind == "full":
+            page.goto(origin + "/assets/")
+            fill_session_storage(page)
+        page.goto(origin + "/#/inbox?mine=1")
+        actor = page.get_by_label("切换演示身份")
+        market = page.get_by_label("店铺范围")
+        if kind != "full":
+            market.select_option("jp")
+        open_detail(page, "JP-024")
+        link = page.url
+        if kind in ("foreign", "full"):
+            # A second origin in the same tab splits the Navigation API history.
+            # Fulfil this one document locally. No request leaves the test browser.
+            bridge = origin.replace("127.0.0.1", "localhost") + "/bridge"
+            page.route(bridge, lambda r: r.fulfill(content_type="text/html", body="<title>Bridge</title>"))
+            page.goto(bridge)
+            assert page.evaluate("location.origin") != origin
+        if kind == "legacy":
+            # The develop preview persists these two fields without touching demo.scope.
+            page.goto(origin + "/assets/")
+            if action:
+                page.evaluate("""([role, shop]) => {
+                    sessionStorage.setItem('demo.actor', role)
+                    sessionStorage.setItem('demo.market', shop)
+                }""", ["guest", "all"] if action == "guest" else ["op", "us"])
+        else:
+            page.goto(origin + "/index.html#/inbox")
+            if action == "failed":
+                expect(market).to_have_value("jp")
+                fail_selection(page, actor, "guest")
+            elif action == "guest":
+                actor.select_option("guest")
+            elif action == "us":
+                if actor.input_value() == "guest":
+                    actor.select_option("op")
+                market.select_option("us")
+            if action:
+                expect(page.locator('a[href*="JP-"]')).to_have_count(0)
+        if direct:
+            page.evaluate("history.go(-2)")
+            page.wait_for_url(link, wait_until="commit" if cached else "load")
+        else:
+            if kind in ("foreign", "full"):
+                page.go_back(wait_until="commit" if cached else "load")
+                expect(page).to_have_url(bridge)
+            page.go_back(wait_until="commit" if cached else "load")
+        expect(page).to_have_url(link)
+        expect(page.locator("main")).to_be_visible()
+        assert page.evaluate("window.restored") is cached
+        for reload in (False, True):
+            if reload:
+                page.reload()
+            if action is None:
+                expect(market).to_have_value("jp")
+                expect(page.locator(".breadcrumb")).to_contain_text("问题处理 · JP-024")
+                expect(page.locator(".task")).to_have_count(1)
+                check_titles(page, session, "问题处理 · AI 运营工作台")
+            elif kind == "full" or action == "failed":
+                check_denied(page, session, "guest")
+                expect(page.get_by_text("重新选择", exact=False)).to_be_visible()
+                expect(page.locator(".task, .counter, .results a")).to_have_count(0)
+            elif action == "us" and actor.input_value() == "op":
+                expect(market).to_have_value("us")
+                check_denied(page, session, "op")
+            else:
+                check_denied(page, session, "guest")
+                expect(page.locator(".task, .counter, .results a")).to_have_count(0)
+        if action:
+            if actor.input_value() == "guest":
+                actor.select_option("op")
+            market.select_option("jp")
+            page.reload()
+            expect(market).to_have_value("jp")
+            open_detail(page, "JP-024")
+            check_titles(page, session, "问题处理 · AI 运营工作台")
+
+
+def jump(page, session, offset):
+    # URL and DOM title can both be unchanged. Confirm a real history traversal.
+    before = session.send("Page.getNavigationHistory")["currentIndex"]
+    page.evaluate("""offset => {
+        window.traversed = false
+        addEventListener('popstate', () => requestAnimationFrame(() => {
+            requestAnimationFrame(() => { window.traversed = true })
+        }), {once: true})
+        history.go(offset)
+    }""", offset)
+    page.wait_for_function("window.traversed")
+    assert session.send("Page.getNavigationHistory")["currentIndex"] == before + offset
+
+
+def check_identical_entries(browser, origin, direction, access):
+    with desktop(browser, origin) as (page, session):
+        page.goto(origin + "/#/inbox?mine=1")
+        for _ in range(2):
+            open_detail(page, "JP-024")
+            detail = page.url
+            page.locator(".breadcrumb a").click()
+            expect(page).to_have_url(origin + "/#/inbox?mine=1")
+        if direction == 1:
+            jump(page, session, -4)
+        market = page.get_by_label("店铺范围")
+        if access != "unchanged":
+            market.select_option("us")
+        if access == "restored":
+            # Populate both entries with the generic title before restoring access.
+            for _ in range(2):
+                jump(page, session, direction)
+                check_denied(page, session, "op")
+                jump(page, session, direction)
+            direction *= -1
+            market.select_option("all")
+        for step in (direction, direction * 2, -direction * 2):
+            jump(page, session, step)
+            expect(page).to_have_url(detail)
+            if access == "denied":
+                check_denied(page, session, "op")
+            else:
+                expect(page.locator(".breadcrumb")).to_contain_text("问题处理 · JP-024")
+                check_titles(page, session, "问题处理 · AI 运营工作台")
+
+
+CROSS_PAGE_CASES = (
+    ("legacy", "guest"), ("legacy", "us"), ("legacy", None),
+    ("no-api", "failed"), ("no-api", "guest"), ("no-api", None), ("notify", "failed"),
+    ("full", "guest"), ("full", "us"),
+    ("foreign", "guest"), ("foreign", "us"), ("foreign", None),
+    ("full", "guest", True), ("full", "us", True), ("foreign", "guest", True), ("foreign", None, True),
+)
+
+
 def check_scope_history(browser, origin, cached):
+    for case in CROSS_PAGE_CASES:
+        check_cross_page(browser, origin, cached, *case)
+        print(cached, case, "跨页恢复、刷新与正常访问核验通过")
     for navigation, free in (("none", False), ("none", True), ("first", False)):
         check_no_slot(browser, origin, cached, True, navigation, free)
         print(cached, navigation, free, "无存储余量且跨页通知不完整，身份变更后返回核验通过")
@@ -676,6 +815,10 @@ if __name__ == "__main__":
                     for failure in ("startup", "later", None):
                         check_read_access(browser, origin, role, failure)
                         print(role, failure, "读取异常与正常筛选核验通过")
+                for direction in (-1, 1):
+                    for access in ("denied", "restored", "unchanged"):
+                        check_identical_entries(browser, origin, direction, access)
+                        print(direction, access, "同址跨条目标题核验通过")
                 check_search_after_filter(browser, origin)
                 print("筛选首帧打开搜索核验通过")
                 for role in ("guest", "cs"):

@@ -323,6 +323,53 @@ it.each([['qa', null], [null, 'jp'], [null, null]])('无法预留时，未改变
   expect(document.querySelector('article')?.textContent).toContain('JP-024')
 })
 
+it.each(['guest', 'cs', 'us'])('已存日店后旧页面改选 %s，返回和重载不显示旧日店', async choice => {
+  mount('#/inbox?mine=1')
+  await choose('店铺范围', 'jp')
+  await follow('.task')
+  expect(document.querySelector('.breadcrumb')?.textContent).toContain('JP-024')
+  await restoreCachedPage(() => {
+    sessionStorage.setItem('demo.actor', choice === 'us' ? 'op' : choice)
+    sessionStorage.setItem('demo.market', choice === 'guest' ? 'all' : 'us')
+  })
+  for (const reload of [false, true]) {
+    if (reload) remount()
+    expect(document.querySelector('article, a[href*="JP-"]')).toBeNull()
+    expect(document.title).toBe('AI 运营工作台')
+    expect(document.body.textContent).toMatch(/重新选择|没有业务权限|当前范围无法打开/)
+  }
+  await choose('切换演示身份', 'qa')
+  await choose('店铺范围', 'jp')
+  remount()
+  expect(document.querySelectorAll('.task')).toHaveLength(2)
+  expect(document.body.textContent).not.toContain('重新选择')
+})
+
+it.each([false, true])('没有导航接口，另一页切访客写失败后旧日店失效，预置旧记录 %s', async legacy => {
+  vi.stubGlobal('navigation', undefined)
+  if (legacy) sessionStorage.setItem('demo.scope', 'op:jp    ')
+  mount('#/inbox?mine=1')
+  if (!legacy) await choose('店铺范围', 'jp')
+  await follow('.task')
+  await restoreCachedPage()
+  expect(document.querySelector('.breadcrumb')?.textContent).toContain('JP-024')
+  await withFullStorage(() => restoreCachedPage(() => {
+    const other = createPreviewScope()
+    expect(other.read('open')).toEqual(['op', 'jp'])
+    other.save('guest', 'all')
+  }))
+  for (const reload of [false, true]) {
+    if (reload) remount()
+    expect(document.querySelector('article, .task, .counter, .results a')).toBeNull()
+    expect(document.body.textContent).toContain('重新选择')
+    expect(document.title).toBe('AI 运营工作台')
+  }
+  await choose('切换演示身份', 'op')
+  await choose('店铺范围', 'jp')
+  remount()
+  expect(document.querySelectorAll('.task')).toHaveLength(2)
+})
+
 it('写入失败后刷新本页仍保持受限，其他文档成功保存后再按保存值恢复', async () => {
   mount('#/inbox')
   await choose('店铺范围', 'jp')
