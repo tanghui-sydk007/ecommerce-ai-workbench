@@ -9,59 +9,116 @@ export const previewShops: Record<Actor, readonly Shop[]> = {
   guest: [],
 }
 
-// Reserve one fixed-width entry per tab. Replacing it never needs additional
-// quota, even when changing from a short actor name to a longer one.
 const scopeKey = 'demo.scope'
-const longestKey = (values: object) => Math.max(...Object.keys(values).map(key => key.length))
-const scopeWidth = longestKey(people) + 1 + longestKey(shops)
+const actorKey = 'demo.actor'
+const marketKey = 'demo.market'
+type Scope = [Actor, Market]
+const denied: Scope = ['guest', 'all']
+
+// Even a single old preference (demo.actor=op) has room for two UTF-16 units.
+// The first is a stable private-use code (append only), the second a revision.
+const firstCode = 0xe000
+const choices: Scope[] = [
+  ['op', 'all'], ['op', 'us'], ['op', 'jp'], ['cs', 'us'],
+  ['qa', 'all'], ['qa', 'us'], ['qa', 'jp'], ['admin', 'all'], ['guest', 'all'],
+]
+
+function selection(actor: string | null, market: string | null): Scope {
+  const role = actor ?? 'op'
+  const shop = market ?? 'all'
+  if (!Object.hasOwn(people, role) || !Object.hasOwn(shops, shop)) return denied
+  const allowed = previewShops[role as Actor]
+  return [role as Actor, allowed.length < 2 ? allowed[0] ?? 'all' : shop as Market]
+}
+
+type Baseline = {
+  stamp: string
+  legacy?: { actor: boolean, market: boolean, reserved: boolean }
+}
+type Snapshot = Baseline & { key: string, scope: Scope, revision: number }
+type Pending = { against: Baseline, scope: Scope }
+
+function snapshot(reserve: boolean): Snapshot {
+  let entry = sessionStorage.getItem(scopeKey)
+  const actor = sessionStorage.getItem(actorKey)
+  const market = sessionStorage.getItem(marketKey)
+  // If a full tab had only a legacy preference, it was replaced in place.
+  for (const [key, value] of [[scopeKey, entry], [actorKey, actor], [marketKey, market]] as const) {
+    const scope = value?.length === 2 && choices[value.charCodeAt(0) - firstCode]
+    if (scope && value) return { key, stamp: value, scope, revision: value.charCodeAt(1) }
+  }
+  if (entry?.trim()) {
+    // Previous fixed-width actor:market record.
+    const [role, shop, ...extra] = entry.trimEnd().split(':')
+    const scope = role && shop && !extra.length ? selection(role, shop) : denied
+    return { key: scopeKey, stamp: entry, scope, revision: 0 }
+  }
+  if (entry === null && reserve) {
+    try {
+      sessionStorage.setItem(scopeKey, '  ')
+      entry = '  '
+    } catch { /* No slot yet. Keep the initial selection as the baseline. */ }
+  }
+  // Never delete a preference before a write that may itself fail.
+  let key = scopeKey
+  if (entry === null) {
+    if (actor && actor.length >= 2) key = actorKey
+    else if (market && market.length >= 2) key = marketKey
+  }
+  return {
+    key, stamp: JSON.stringify([actor, market]), scope: selection(actor, market), revision: 0,
+    legacy: { actor: actor !== null, market: market !== null, reserved: entry !== null },
+  }
+}
+
+function lostPreference(previous: Baseline, saved: Snapshot) {
+  if (!saved.legacy) return false
+  const before = previous.legacy
+  return !before || (before.reserved && !saved.legacy.reserved) ||
+    (before.actor && !saved.legacy.actor) || (before.market && !saved.legacy.market)
+}
 
 export function createPreviewScope() {
-  // Ignore only the stale value left by a failed write in this document.
-  // Another document in this tab may subsequently save a new restriction.
-  let stale: string | null | undefined
-  let legacyOnly = false
+  let last: Snapshot | undefined
+  let pending: Pending | undefined
 
-  function read(mode: 'open' | 'restore') {
+  function keepLocal(scope: Scope) {
+    if (last) pending = { against: { stamp: last.stamp, legacy: last.legacy }, scope }
+  }
+
+  function read(mode: 'open' | 'restore', local?: Pending): Scope {
     try {
-      const saved = sessionStorage.getItem(scopeKey)
-      if (saved === stale) return []
-      stale = undefined
-      if (saved !== null) legacyOnly = false
-      if (saved?.trim()) return saved.trimEnd().split(':')
-
-      const legacy = [sessionStorage.getItem('demo.actor'), sessionStorage.getItem('demo.market')]
-      if (saved === null) {
-        // If no entry could be reserved at startup, an intact legacy pair
-        // is still valid. A missing record after a successful save is not.
-        if (mode === 'restore') return legacyOnly && legacy.every(Boolean) ? legacy : ['guest']
-        try { sessionStorage.setItem(scopeKey, ' '.repeat(scopeWidth)) }
-        catch { legacyOnly = true }
-      }
-      return legacy
+      if (mode === 'open') pending = local
+      const previous = last ?? pending?.against
+      last = snapshot(mode === 'open')
+      // A reload must check for lost records just like a cache restore.
+      if (previous && lostPreference(previous, last)) keepLocal(denied)
+      if (pending?.against.stamp === last.stamp) return selection(...pending.scope)
+      pending = undefined
+      return selection(...last.scope)
     } catch {
-      return mode === 'restore' && stale === undefined ? ['guest'] : []
+      return denied
     }
   }
 
   function save(actor: Actor, market: Market) {
-    let previous: string | null = null
+    const scope = selection(actor, market)
     try {
-      previous = sessionStorage.getItem(scopeKey)
-      if (previous === null && sessionStorage.getItem('demo.actor') && sessionStorage.getItem('demo.market')) {
-        // When the store was already full at startup, the two superseded
-        // preferences together have enough room for the new selection.
-        sessionStorage.removeItem('demo.actor')
-        sessionStorage.removeItem('demo.market')
-      }
-      sessionStorage.setItem(scopeKey, (actor + ':' + market).padEnd(scopeWidth))
-      legacyOnly = false
-      stale = undefined
+      last = snapshot(false)
+      const index = choices.findIndex(([role, shop]) => role === scope[0] && shop === scope[1])
+      if (index < 0) throw new Error('Unknown preview choice')
+      // Advance even on a return to the same shop. Avoid UTF-16 surrogates.
+      const revision = (last.revision + 1) % 0xd800
+      const stamp = String.fromCharCode(firstCode + index, revision)
+      sessionStorage.setItem(last.key, stamp)
+      last = { key: last.key, stamp, scope, revision }
+      pending = undefined
     } catch {
-      stale = previous
+      keepLocal(scope)
     }
   }
 
-  return { read, save }
+  return { read, save, get pending() { return pending } }
 }
 
 const oldBatch = {

@@ -29,10 +29,9 @@ const icons = { inbox: Files, goods: Box, cases: ChatLineRound, settings: Settin
 const kinds = { 规格差异: Switch, 客户来信: ChatLineRound, 图片纠正: Picture, 多语文案: Tickets }
 
 const { enabled: shared, desk, busy, notice, signIn, signOut, reload, submit, resource, downloadFile, caseResource, caseFile } = useDesk()
-const actors = Object.keys(people) as Actor[]
 const previewScope = createPreviewScope()
-const [savedActor, savedMarket] = shared ? [] : previewScope.read('open')
-const actor = ref(actors.find(key => key === savedActor) ?? 'op')
+const initial = shared ? undefined : previewScope.read('open', history.state?.previewChoice)
+const actor = ref<Actor>(initial?.[0] ?? 'op')
 const member = computed(() => desk.value?.actor ?? actor.value)
 const merchant = computed(() => desk.value?.merchant ?? '海岬家居')
 const granted = computed(() => shared ? [...new Set(desk.value?.tasks.map(t => t.shop))] : previewShops[actor.value])
@@ -46,7 +45,7 @@ const markets = computed<Market[]>(() => {
   const allowed = granted.value
   return allowed.length > 1 ? ['all', ...allowed] : [...allowed]
 })
-const market = ref<Market>(markets.value.find(key => key === savedMarket) ?? markets.value[0] ?? 'all')
+const market = ref<Market>(initial?.[1] ?? 'all')
 const route = ref(readRoute(location.hash))
 const page = computed(() => route.value.page)
 const heading = computed(() => page.value === 'health' ? '服务状态' : pages[page.value])
@@ -118,9 +117,17 @@ const query = ref('')
 const search = ref<HTMLDialogElement>()
 const matches = computed(() => searchTasks(visible.value, query.value))
 
+// Carry an unsaved choice or an unconfirmed restore only on this page.
+function rememberPreview() {
+  if (shared) return
+  if (previewScope.pending) history.replaceState({ previewChoice: previewScope.pending }, '')
+  else if (history.state?.previewChoice) history.replaceState(null, '')
+}
+
 function refresh() {
   if (search.value?.open) search.value.close()
   route.value = readRoute(location.hash)
+  rememberPreview()
   if (desk.value) void reload()
 }
 
@@ -158,9 +165,9 @@ function changeScope(source: 'actor' | 'market') {
   if (search.value?.open) search.value.close()
   query.value = ''
   const path = listLink(page.value, source === 'market' && route.value.mine)
-  history.replaceState(null, '', path)
-  route.value = readRoute(path)
   previewScope.save(actor.value, market.value)
+  history.replaceState(previewScope.pending ? { previewChoice: previewScope.pending } : null, '', path)
+  route.value = readRoute(path)
 }
 
 // Do not freeze preview content that may be out of scope when this document returns.
@@ -171,9 +178,9 @@ function hidePreview(event: PageTransitionEvent) {
 function restorePreview(event: PageTransitionEvent) {
   if (!event.persisted) return
   const [nextActor, nextMarket] = previewScope.read('restore')
-  actor.value = actors.find(key => key === nextActor) ?? actor.value
-  const fallback = markets.value.includes(market.value) ? market.value : markets.value[0] ?? 'all'
-  market.value = markets.value.find(key => key === nextMarket) ?? fallback
+  actor.value = nextActor
+  market.value = nextMarket
+  rememberPreview()
   query.value = ''
   route.value = readRoute(location.hash)
   cached.value = false
