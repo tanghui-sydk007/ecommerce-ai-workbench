@@ -1078,6 +1078,7 @@ def check_legacy_guest(browser, origin, legacy, cached, route):
                 if reload:
                     page.reload()
                 expect(actor).to_have_value("guest")
+                expect(page.get_by_text("重新选择", exact=False)).to_be_visible()
                 expect(page.locator(".task, article, .counter, .sources")).to_have_count(0)
                 expect(page.locator("body")).not_to_contain_text("45 mm")
                 title = "AI 运营工作台" if route == "detail" else "我的待办 · AI 运营工作台"
@@ -1088,6 +1089,9 @@ def check_legacy_guest(browser, origin, legacy, cached, route):
         expect(market).to_have_value("jp")
         expect(page.locator(".task")).to_have_count(2)
         search("JP-024", 1)
+        if route == "detail":
+            page.locator('nav a[href="#/inbox"]').click()
+            expect(page).to_have_url(current)
         market.select_option("us")
         page.reload()
         check_saved_us(page, session, "op")

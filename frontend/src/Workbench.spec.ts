@@ -349,6 +349,23 @@ it.each([['qa', null], [null, 'jp']])('无法预留时，未改变的偏好 %s /
   expect(document.querySelector('article')?.textContent).toContain('JP-024')
 })
 
+it('升级前已确认的日店与旧访客偏好并存，即使校验匹配也先重选', async () => {
+  // This is the full record produced by the previous preview for op/jp
+  // when the last legacy preference was guest/all.
+  const id = '1'.repeat(31)
+  sessionStorage.setItem('demo.scope', String.fromCharCode(0xe002) + '!' + id)
+  sessionStorage.setItem('demo.scope.check', '+' + id + '["guest","all"]')
+  sessionStorage.setItem('demo.market', 'all')
+  mount('#/cases/JP-024', 'guest')
+  expect(document.body.textContent).toContain('重新选择')
+  expect(document.querySelector('article, .task, .counter, .results a')).toBeNull()
+  await choose('切换演示身份', 'op')
+  await choose('店铺范围', 'jp')
+  remount()
+  expect(document.querySelectorAll('.task')).toHaveLength(2)
+  expect(document.body.textContent).not.toContain('重新选择')
+})
+
 it.each(['restore', 'reload', 'open'])('旧页再次写回相同访客偏好，%s 不得恢复原店详情', async mode => {
   const legacy = (actor: string) => {
     sessionStorage.setItem('demo.actor', actor)
