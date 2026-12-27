@@ -72,7 +72,7 @@ def search(browser, port, op, interrupted):
 
 def trace(browser, port, op, project, tenant, lost, restore_first):
     page = prepare(browser, port, op, "L-US")
-    page.get_by_role("link", name="审定与供货").click()
+    page.get_by_role("link", name="审定与供货", exact=True).click()
     traces = button(page, "查看文案引用")
     expect(traces).to_have_count(2)
     traces.first.click()
@@ -115,7 +115,7 @@ def refocus(browser, port, op, project, tenant, panel, revoke):
     path, capture = hold(page, demo.PRODUCT + panel + ("" if panel == "cutover" else "?mapping=L-JP"))
     with page.expect_request(path):
         if panel == "review":
-            page.get_by_role("link", name="审定与供货").click()
+            page.get_by_role("link", name="审定与供货", exact=True).click()
         else:
             button(page, {"cutover": "换批清单", "copies": "返回文案与交付", "display": "页面与素材核验"}[panel]).click()
     deliver = capture()

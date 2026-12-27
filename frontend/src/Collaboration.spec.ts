@@ -233,6 +233,58 @@ function holdRead(part: string) {
   return { signal: () => held, release }
 }
 
+it('先选日店再打开搜索，请求中断后按刚选的店重查，不沿用上个店铺', async () => {
+  await withEdits()
+  await chooseShop('L-US')
+  const pending = holdRead('copies?mapping=L-JP')
+  await chooseShop('L-JP')
+  window.dispatchEvent(new KeyboardEvent('keydown', { ctrlKey: true, key: 'k' }))
+  await settle()
+  expect(pending.signal()?.aborted).toBe(true)
+  find<HTMLDialogElement>('dialog[open]').close()
+  pending.release()
+  await settle()
+  expect(editorShop().value).toBe('L-JP')
+  expect(copyTitle()).toBe('日店手改')
+  await chooseShop('L-US')
+  expect(copyTitle()).toBe('美店手改')
+})
+
+it('显式取消读取未收到店权结论，刷新后可恢复两店编辑，不重发写入', async () => {
+  await withEdits()
+  api.mockRejectedValueOnce(new DOMException('cancelled', 'AbortError'))
+  click('换批清单')
+  await settle()
+  expect(sessionStorage.getItem('workbench.collaboration')).toBe(code)
+  click('刷新')
+  await settle()
+  expect(copyTitle()).toBe('日店手改')
+  await chooseShop('L-US')
+  expect(copyTitle()).toBe('美店手改')
+  expect(api.mock.calls.every(([, init]) => init?.method === 'GET')).toBe(true)
+})
+
+it('转交进行中两次回焦，等待唯一写入结束后只核权一次', async () => {
+  await login()
+  click('转交')
+  await nextTick()
+  let release!: (value: Response) => void
+  api.mockImplementationOnce(() => new Promise<Response>(ok => { release = ok }))
+    .mockResolvedValueOnce(response([]))
+  click('确认转交')
+  await nextTick()
+  window.dispatchEvent(new Event('focus'))
+  window.dispatchEvent(new Event('focus'))
+  expect(api).toHaveBeenCalledTimes(2)
+  expect(api.mock.lastCall![1]!.signal!.aborted).toBe(false)
+  release(response([{ ...task, revision: 3, owner: 'cs' }]))
+  await settle()
+  expect(api.mock.calls.map(([path, init]) => [path, init?.method])).toEqual([
+    ['/api/demo/desk', 'GET'], ['/api/demo/tasks/US-103/transfer', 'POST'], ['/api/demo/desk', 'GET'],
+  ])
+  expect(document.body.textContent).not.toContain(task.title)
+})
+
 it.each(['copies', 'review'])('选店请求 %s 仍在途中时搜索，保留日店，不抢占工作台请求', async panel => {
   await withEdits()
   const selected = holdRead(panel + '?mapping=L-JP')
