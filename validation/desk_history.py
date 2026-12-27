@@ -350,6 +350,9 @@ def check_retry(browser, origin, saved, local, cached, navigation):
         expect(page.locator(".breadcrumb")).to_contain_text("JP-024" if saved == "jp" else "US-103")
         expect(page.locator('a[href*="JP-"]' if saved == "us" else 'a[href*="US-"]')).to_have_count(0)
         check_titles(page, session, "我的待办 · AI 运营工作台")
+        page.reload()
+        expect(market).to_have_value(saved)
+        expect(page.locator(".task")).to_have_count(2 if saved == "jp" else 3)
 
 
 def check_recreated(browser, origin, cached, saved, tight=False):

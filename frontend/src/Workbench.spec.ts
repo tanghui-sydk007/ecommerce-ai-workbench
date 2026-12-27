@@ -221,6 +221,9 @@ it('单店偏好丢失后，另一页只恢复旧身份不能解除重新选择'
   expect(location.hash).toBe('#/inbox?mine=1')
   expect(document.querySelectorAll('.task')).toHaveLength(1)
   expect(document.querySelector('.breadcrumb')?.textContent).toContain('JP-024')
+  remount()
+  expect(document.querySelectorAll('.task')).toHaveLength(1)
+  expect(document.querySelector('.breadcrumb')?.textContent).toContain('JP-024')
 })
 
 it('读异常只影响跨页确认，已保存的本页单店仍可筛选，恢复可读后可正常重载', async () => {
@@ -452,6 +455,24 @@ it.each(['cs', 'qa'] as const)('读取异常时选择 %s，其他文档不能凭
   expect(other.reselect.value).toBe(true)
   other.save('cs', 'us')
   expect(createPreviewScope().read('open')).toEqual(['cs', 'us'])
+})
+
+it('待重选期间原样恢复上次保存的记录和校验信息仍需用户确认', async () => {
+  mount('#/inbox')
+  await choose('店铺范围', 'jp')
+  const original = Object.entries(sessionStorage)
+  await restoreCachedPage(() => sessionStorage.clear())
+  expect(document.body.textContent).toContain('重新选择')
+  await restoreCachedPage(() => {
+    for (const [key, value] of original) sessionStorage.setItem(key, value)
+  })
+  expect(document.body.textContent).toContain('重新选择')
+  expect(document.querySelector('article, .task')).toBeNull()
+  remount()
+  expect(document.body.textContent).toContain('重新选择')
+  expect(document.querySelector('article, .task, .counter, .results a')).toBeNull()
+  await choose('切换演示身份', 'cs')
+  expect(document.querySelectorAll('.task')).toHaveLength(3)
 })
 
 it.each(['op:jp    ', 'qa:us    '])('待重选时重新读到旧记录 %s 不能充当用户确认', async legacy => {
