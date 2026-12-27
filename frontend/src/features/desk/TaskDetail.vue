@@ -5,7 +5,7 @@ import { people, shops, type Task } from './model'
 import { recordLink } from './navigation'
 
 const props = defineProps<{
-  task: Task, origin: string, returnUrl: string, explicit: boolean,
+  task: Task, origin: string, returnUrl: string, detailTitle?: string, outsideList: boolean,
   shared: boolean, recheck?: () => Promise<boolean>,
 }>()
 const dialog = ref<HTMLDialogElement>()
@@ -43,9 +43,14 @@ async function copyLink() {
 <template>
   <article :data-kind="task.kind" :aria-label="task.title">
     <div class="breadcrumb">
-      <a v-if="explicit" :href="returnUrl"><ArrowLeft />返回{{ origin }}</a>
-      <span v-else>{{ origin }}</span>
-      <ArrowRight />{{ task.id }}
+      <template v-if="detailTitle">
+        <a :href="returnUrl"><ArrowLeft />返回{{ origin }}</a>
+        <span class="record">
+          <strong>{{ detailTitle }}</strong>
+          <span v-if="outsideList">不在当前列表中</span>
+        </span>
+      </template>
+      <template v-else><span>{{ origin }}</span><ArrowRight />{{ task.id }}</template>
       <button @click="copyLink"><Link />{{ copied ? '已复制链接' : '复制链接' }}</button>
     </div>
     <div class="title">
@@ -124,7 +129,11 @@ async function copyLink() {
 article { min-width: 0; padding: 24px clamp(22px, 2.5vw, 48px) 0; display: flex; flex-direction: column; overflow-y: auto; }
 .breadcrumb, .title, .byline, .byline span, footer, .sources button, .values { display: flex; align-items: center; gap: 10px; }
 .breadcrumb, .byline, .measure p, .excerpt p, .source-text > p, footer { color: var(--secondary); font-size: 13px; }
+.breadcrumb { flex-wrap: wrap; }
 .breadcrumb > svg { width: 12px; }
+.record { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding-left: 12px; border-left: 1px solid var(--line); }
+.record strong { color: #172c32; overflow-wrap: anywhere; }
+.record span { background: #edf3f8; padding: 2px 8px; border-radius: 5px; font-size: 12px; }
 .breadcrumb button { margin-left: auto; color: var(--brand); }
 .title { margin: 22px 0 10px; flex-wrap: wrap; }
 .title h2 { font-size: clamp(22px, 2vw, 28px); line-height: 1.35; }
@@ -169,6 +178,7 @@ blockquote { margin: 12px 0; font-size: 16px; line-height: 1.7; overflow-wrap: a
 }
 @media (max-width: 580px) {
   article { padding: 16px 16px 0; }
+  .record { order: 1; width: 100%; padding: 0; border: 0; }
   .title { margin-top: 15px; }
   .byline { gap: 8px 12px; }
   .comparison { display: flex; flex-direction: column; }
