@@ -144,6 +144,9 @@ def changed(browser, port, op, project, tenant, start, panel, refresh):
             expect(page.get_by_label("店铺映射").or_(signed_out)).to_be_visible()
             if not signed_out.count():
                 expect(page.get_by_label("店铺映射")).to_have_value(remaining)
+                expect(page.get_by_label("查询情形")).to_have_value("OWNED")
+                expect(page.get_by_label("实物证明", exact=True)).to_have_value("")
+                ui.capture(page, "review-" + start)
                 page.go_back()
         else:
             if refresh:
@@ -172,7 +175,35 @@ def changed(browser, port, op, project, tenant, start, panel, refresh):
     return logged_in and kept and all(status == 200 for _, status in steps)
 
 
-def exercise(browser, port, op, project, tenant):
+def cleared(browser, port, op, colleague, action):
+    page = prepare(browser, port, op, "L-JP")
+    if action == "leave":
+        page.locator('nav a[href="#/goods"]').click()
+        expect(page.locator(".items")).to_be_visible()
+        page.go_back()
+    else:
+        if action == "401":
+            # Omit authorization on one loopback request. The server supplies the actual denial.
+            desk = f"http://127.0.0.1:{port}/api/demo/desk"
+            page.route(desk, lambda route: route.continue_(headers={"Accept": "application/json"}), times=1)
+            with page.expect_response(desk) as denied:
+                button(page, "刷新").click()
+            assert denied.value.status == 401
+        else:
+            button(page, "退出").click()
+        login_field = page.locator("input[type=password]")
+        expect(login_field).to_be_visible()
+        expect(title(page)).to_have_count(0)
+        login_field.fill(op if action == "401" else colleague)
+        button(page, "进入工作台").click()
+    for mapping in DRAFTS:
+        select(page, mapping)
+        expect(title(page)).to_have_value("")
+    page.close()
+    print("清稿对照", action, "两店均无前次手改。", flush=True)
+
+
+def exercise(browser, port, op, colleague, project, tenant):
     goal, records = display.samples()
     create = display.command(0, "CREATE", target=goal)
     demo.request(port, op, display.PATH, create)
@@ -185,6 +216,8 @@ def exercise(browser, port, op, project, tenant):
         for panel in ("list", "display", "focus"):
             for refresh in ([False] if panel == "focus" else [True, False]):
                 results.append(changed(browser, port, op, project, tenant, start, panel, refresh))
+    for action in ("leave", "switch", "401"):
+        cleared(browser, port, op, colleague, action)
     for mapping, state in original.items():
         assert demo.request(port, op, COPIES + "?mapping=" + mapping) == state
     assert demo.request(port, op, display.READ) == saved
@@ -213,7 +246,7 @@ def main():
         try:
             print("Chromium", browser.version, ui.OUT.relative_to(ROOT), flush=True)
             with smoke.running(jar, toolchain.java(env), env | db | settings) as port:
-                exercise(browser, port, settings["WORKBENCH_DEMO_EASTOP"], project,
+                exercise(browser, port, settings["WORKBENCH_DEMO_EASTOP"], settings["WORKBENCH_DEMO_EASTCS"], project,
                          settings["SPRING_FLYWAY_PLACEHOLDERS_EAST"])
         finally:
             browser.close()

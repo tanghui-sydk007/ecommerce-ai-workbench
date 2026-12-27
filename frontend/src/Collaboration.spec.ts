@@ -142,56 +142,6 @@ it('文案复核人只看到获权入口，从审定旧链接返回事项后仍�
   ])
 })
 
-it('查旧单往返只在当前事项内保留分店手改，不写浏览器存储，换人或离开事项后丢弃', async () => {
-  const listings = ['L-US', 'L-JP'].map(mapping => ({ mapping, sku: 'CABLE-01', variant: 'B' }))
-  const saved = (mapping: string) => Response.json({
-    mapping, listings, version: 1, draftVersion: 1, runs: [], deliveries: [],
-    draft: { title: mapping + ' 已保存', feature: '', spec: '', condition: '' },
-  })
-  const content = '#/goods/US-103?panel=content'
-  const title = () => find<HTMLTextAreaElement>('textarea[aria-label="标题"]').value
-  async function go(hash: string) {
-    history.replaceState(null, '', hash)
-    window.dispatchEvent(new HashChangeEvent('hashchange'))
-    await settle()
-  }
-  api.mockImplementation(async path => {
-    const url = String(path)
-    if (url.endsWith('/desk')) return response()
-    if (url.includes('/review?')) return Response.json({ mapping: 'L-US', listings, imports: { candidates: [] },
-      proofs: [], reviews: { decisions: [] }, supply: { windows: [] } })
-    if (url.endsWith('/cutover')) return Response.json({ checkedAt: at,
-      shops: listings.map(listing => ({ listing, supply: null, draftVersion: 1, rows: [] })) })
-    return saved(url.endsWith('mapping=L-JP') ? 'L-JP' : 'L-US')
-  })
-  history.replaceState(null, '', '/?demo=1' + content)
-  sessionStorage.setItem('workbench.collaboration', code)
-  mount()
-  await settle()
-  const select = find<HTMLSelectElement>('[aria-label="文案店铺"]')
-  select.value = 'L-JP'
-  select.dispatchEvent(new Event('change'))
-  await settle()
-  await edit('日文手改')
-  click('换批清单')
-  await settle()
-  await go(find<HTMLAnchorElement>('[data-shop="L-US"] a[href*="OWNED"]').hash)
-  expect(find<HTMLSelectElement>('[aria-label="查询情形"]').value).toBe('OWNED')
-  expect(document.body.textContent).not.toContain('日文手改')
-  expect(JSON.stringify([localStorage, sessionStorage])).not.toContain('日文手改')
-  await go(content)
-  expect(title()).toBe('日文手改')
-  expect(api.mock.calls.every(([, init]) => init?.method === 'GET')).toBe(true)
-  task = { ...task, owner: 'cs', revision: 3 }
-  await go(content)
-  expect(title()).toBe('L-US 已保存')
-  task = { ...task, owner: 'op', revision: 4 }
-  await go(content)
-  await edit('美店手改')
-  await go('#/goods')
-  await go(content)
-  expect(title()).toBe('L-US 已保存')
-})
 
 const goodsContent = '#/goods/US-103?panel=content'
 const copyTitle = () => find<HTMLTextAreaElement>('[aria-label=标题]').value
@@ -210,7 +160,7 @@ async function chooseShop(mapping: string) {
 }
 
 async function withEdits() {
-  const scope = { japan: true, expired: false, denied: [] as string[] }
+  const scope = { japan: true, expireJapanOnRead: false, expired: false, denied: [] as string[] }
   api.mockImplementation(async path => {
     const url = new URL(String(path), location.href)
     if (scope.expired) return new Response(null, { status: 401 })
@@ -220,6 +170,7 @@ async function withEdits() {
     const mapping = url.searchParams.get('mapping') ?? 'L-US'
     const shops = listings.map(listing => ({ listing, supply: null, draftVersion: 1, rows: [] }))
     if (url.pathname.endsWith('/cutover')) return Response.json({ checkedAt: at, shops })
+    if (mapping === 'L-JP' && scope.expireJapanOnRead) scope.japan = false
     if (mapping === 'L-JP' && !scope.japan) {
       scope.denied.push(url.pathname)
       return new Response(null, { status: 403 })
@@ -239,6 +190,28 @@ async function withEdits() {
   await edit('日店手改')
   return scope
 }
+
+it('查旧单往返只在当前事项内保留分店手改，不写浏览器存储，换人或离开事项后丢弃', async () => {
+  await withEdits()
+  click('换批清单')
+  await settle()
+  await navigate(find<HTMLAnchorElement>('[data-shop="L-US"] a[href*="OWNED"]').hash)
+  expect(find<HTMLSelectElement>('[aria-label="查询情形"]').value).toBe('OWNED')
+  expect(document.body.textContent).not.toContain('日店手改')
+  expect(JSON.stringify([localStorage, sessionStorage])).not.toContain('日店手改')
+  await navigate(goodsContent)
+  expect(copyTitle()).toBe('日店手改')
+  expect(api.mock.calls.every(([, init]) => init?.method === 'GET')).toBe(true)
+  task = { ...task, owner: 'cs', revision: 3 }
+  await navigate(goodsContent)
+  expect(copyTitle()).toBe('L-US 已保存')
+  task = { ...task, owner: 'op', revision: 4 }
+  await navigate(goodsContent)
+  await edit('美店手改')
+  await navigate('#/goods')
+  await navigate(goodsContent)
+  expect(copyTitle()).toBe('L-US 已保存')
+})
 
 it.each(['换批清单', '页面与素材核验', '查旧单'])('%s 未手动刷新时撤店，先核可见范围再返回，恢复授权不恢复旧编辑', async entry => {
   const scope = await withEdits()
@@ -270,6 +243,23 @@ it.each(['换批清单', '页面与素材核验', '查旧单'])('%s 未手动刷
   expect(copyTitle()).toBe('L-JP 已保存')
 })
 
+it('读完店铺目录才撤权时，只重查一次当前范围，保留有效登录和另一店手稿', async () => {
+  const scope = await withEdits()
+  click('换批清单')
+  await settle()
+  scope.expireJapanOnRead = true
+  api.mockClear()
+  click('返回文案与交付')
+  await settle()
+  expect(api.mock.calls.map(([path]) => String(path).split('/').pop())).toEqual([
+    'copies', 'copies?mapping=L-JP', 'copies',
+  ])
+  expect(sessionStorage.getItem('workbench.collaboration')).toBe(code)
+  expect(editorShop().value).toBe('L-US')
+  expect(editorShop().options).toHaveLength(1)
+  expect(copyTitle()).toBe('美店手改')
+})
+
 it('同事项查看售后引用保留两店手稿和原店，不写稿，真正 401 后即使同人重进也清空', async () => {
   const scope = await withEdits()
   await navigate('#/goods/US-103?panel=observation&mapping=L-JP')
@@ -299,7 +289,7 @@ it('同事项查看售后引用保留两店手稿和原店，不写稿，真正 
   expect(copyTitle()).toBe('L-JP 已保存')
 })
 
-it.each([403, 409])('文件返回 %i 后只重查稿件，保留获权店铺未保存内容，读取也被拒时清空', async status => {
+it.each([403, 409])('文件返回 %i 后只重查原店，拒绝时清空该店，保留登录和获权手稿', async status => {
   const report = { ruleVersion: 'test', blocked: false, lines: [] }
   const file = { id: 'test-file', draftVersion: 1, name: 'JP.txt', at, actorId: 'author',
     affectedFields: [], readers: [], report }
@@ -342,7 +332,11 @@ it.each([403, 409])('文件返回 %i 后只重查稿件，保留获权店铺未�
   click('下载文件')
   await settle()
   expect(find('textarea, .deliveries')).toBeNull()
-  expect(sessionStorage.getItem('workbench.collaboration')).toBeNull()
+  expect(sessionStorage.getItem('workbench.collaboration')).toBe(code)
+  api.mockResolvedValueOnce(response()).mockResolvedValueOnce(page('L-US'))
+  click('刷新')
+  await settle()
+  expect(copyTitle()).toBe('美店未保存标题')
 })
 
 it('认领遇到冲突只回读，再次失权后移除原文、搜索结果和计数', async () => {

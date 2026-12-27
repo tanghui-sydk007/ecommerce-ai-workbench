@@ -338,8 +338,11 @@ def restart(browser, project, port, users, tenant, saved):
     with page.expect_response("**/api/demo/" + READ) as denied:
         button(page, "重新读取").click()
     assert denied.value.status == 403
-    expect(page.locator("input[type=password]")).to_be_visible()
+    expect(page.locator(".display [role=alert]")).to_be_visible()
     expect(page.locator(".timeline")).to_have_count(0)
+    button(page, "返回文案与交付").click()
+    expect(page.get_by_label("文案店铺")).to_have_value("L-US")
+    expect(page.locator("option[value='L-JP']")).to_have_count(0)
     page.close()
     assert demo.request(port, peer, READ) == saved
     print("撤权后读写均拒绝，页面清空，另一位授权同事可回读。", flush=True)

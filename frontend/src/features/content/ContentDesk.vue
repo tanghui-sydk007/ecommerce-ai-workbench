@@ -6,7 +6,7 @@ import CopyEditor from './CopyEditor.vue'
 import CheckReport from './CheckReport.vue'
 import CutoverPanel from './CutoverPanel.vue'
 import DisplayDesk from './DisplayDesk.vue'
-import { actorName, copy, CopySession, fields, positions, same, targets, validLine, when, type Edit, type Change, type Delivery,
+import { actorName, copy, CopySession, fields, openShop, positions, same, targets, validLine, when, type Edit, type Change, type Delivery,
   type Checklist, type Draft, type Field, type Run, type State } from './content'
 import './content.css'
 
@@ -100,7 +100,7 @@ function adoption(snapshot: State, local: Edit) {
   return source && selected.keys.some(key => source[key] && source[key] === local.draft[key]) ? selected.id : null
 }
 
-async function read(mapping?: string, preferred?: string) {
+async function read(mapping?: string, mode: 'resume' | 'exact' = 'resume') {
   const request = ++turn
   pending.value = true
   error.value = ''
@@ -108,19 +108,14 @@ async function read(mapping?: string, preferred?: string) {
   confirmation.value?.close()
   if (mapping !== state.value?.mapping) state.value = undefined
   try {
-    let result = await props.load(mapping)
+    const result = mode === 'exact' ? await props.load(mapping)
+      : await openShop(props.load, mapping, () => request === turn, session)
     if (request !== turn) return
-    // On return from another page, check live visibility before requesting the previous shop.
-    if (preferred && result && result.mapping !== preferred && result.listings.some(l => l.mapping === preferred)) {
-      session.limitTo(result.listings.map(l => l.mapping))
-      mapping = preferred
-      result = await props.load(mapping)
-      if (request !== turn) return
-    }
-    if (result && (!mapping || result.mapping === mapping)) accept(result)
-    else {
+    if (result && (mode === 'resume' || result.mapping === mapping)) {
+      accept(result)
+      if (mapping && mapping !== result.mapping) notice.value = '原店铺已不可用，已返回' + targets[result.mapping] + '。'
+    } else {
       state.value = undefined
-      session.limitTo([])
       error.value = '未能读取文案，请刷新并核对当前权限。'
     }
   } finally {
@@ -165,12 +160,12 @@ watch([() => props.task, () => props.busy, () => props.editable], ([task, isBusy
   inspecting.value = false
   comparing.value = false
   loaded = task
-  void read(undefined, session.mapping)
+  void read(session.mapping)
 }, { immediate: true })
 onUnmounted(() => { ++turn })
 
 function switchStore(event: Event) {
-  if (!busy.value) void read((event.target as HTMLSelectElement).value)
+  if (!busy.value) void read((event.target as HTMLSelectElement).value, 'exact')
 }
 function review() {
   if (canReview.value && current.value && !busy.value) confirmation.value?.showModal()
@@ -229,7 +224,7 @@ async function downloadFile(item: Delivery) {
     const ok = await props.download(snapshot.mapping, item.id, item.name)
     if (request !== turn) return
     // Reload the server's delivery record. A browser download request alone does not prove receipt.
-    await read(snapshot.mapping)
+    await read(snapshot.mapping, 'exact')
     if (turn !== request + 1 || !state.value) return
     if (ok) notice.value = '已请求下载。文件需人工转录，请检查浏览器的下载记录。'
     else error.value = '本次无法下载，请核对最新稿件、依据和授权。'

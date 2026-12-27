@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ArrowDown, ArrowRight, Box, ChatLineRound, Close, Files, House, Lock,
   Monitor, Picture, Search, Setting, Shop as ShopIcon, Sort, Switch, Tickets, Document, EditPen } from '@element-plus/icons-vue'
 import AnswerDesk from './features/advice/AnswerDesk.vue'
@@ -8,7 +8,7 @@ import ContentDesk from './features/content/ContentDesk.vue'
 import ObservationPage from './features/content/ObservationPage.vue'
 import type { Observation } from './features/content/display'
 import CopyTrace from './features/content/CopyTrace.vue'
-import { CopySession, type Change as CopyChange, type State as CopyState, type Checklist } from './features/content/content'
+import { CopySession, openShop, type Change as CopyChange, type State as CopyState, type Checklist } from './features/content/content'
 import CaseDesk from './features/cases/CaseDesk.vue'
 import DemoLogin from './features/collaboration/DemoLogin.vue'
 import TaskCollaboration from './features/collaboration/TaskCollaboration.vue'
@@ -37,7 +37,10 @@ function preference<T extends string>(key: string, options: readonly T[], fallba
   } catch { return fallback }
 }
 
-const { enabled: shared, desk, busy, notice, signIn, signOut, reload, submit, resource, observation, downloadFile, caseResource, caseFile } = useDesk()
+const { enabled: shared, desk, busy, notice, signIn, signOut, reload, submit, resource, observation, downloadFile, caseResource, caseFile } =
+  useDesk((task, mapping) => {
+    if (task === product.value) copySession.value?.discard(mapping)
+  })
 const actor = ref(preference('actor', Object.keys(people) as Actor[], 'op'))
 const member = computed(() => desk.value?.actor ?? actor.value)
 const merchant = computed(() => desk.value?.merchant ?? '海岬家居')
@@ -76,24 +79,22 @@ const assignmentKey = computed(() => JSON.stringify([desk.value?.merchant, membe
   product.value?.owner, product.value?.revision, product.value?.canReadMaterials]))
 const productKey = computed(() => [assignmentKey.value, route.value.mapping, route.value.history, route.value.owned].join('-'))
 const materials = computed(() => product.value?.canReadMaterials ? product.value : undefined)
-// A lookup and its return via the task page can unmount the editor. Never carry a draft to a
-// different assignment, the default list selection, another account, or a read-only view.
-const copyScope = computed(() => {
-  if (!route.value.target || !materials.value || materials.value.owner !== desk.value?.actor) return undefined
-  const panel = route.value.panel
-  return !panel || panel === 'content' || panel === 'review' ? assignmentKey.value : undefined
-})
-const copySession = shallowRef<CopySession>()
+// A draft belongs to an explicit assignment, independent of which panel is mounted.
+const copyScope = computed(() => route.value.target && materials.value && materials.value.owner === desk.value?.actor
+  ? assignmentKey.value : undefined)
+const copySession = ref<CopySession>()
 watch(copyScope, scope => { copySession.value = scope ? new CopySession() : undefined }, { immediate: true })
 const reviewLink = computed(() => materials.value && recordLink(materials.value, route.value) + '&panel=review')
 const importsLink = computed(() => materials.value && recordLink(materials.value, route.value) + '&panel=imports')
 
 async function review(mapping?: string, change?: Change) {
-  if (!product.value) return
+  const task = materials.value
+  if (!task) return
+  const view = route.value
   const session = copySession.value
-  const result = change
-    ? await resource<ReviewState>(product.value, 'action' in change ? 'decisions' : 'supply', change)
-    : await resource<ReviewState>(product.value, 'review', undefined, mapping)
+  if (!change) return openShop(shop => resource<ReviewState>(task, 'review', undefined, shop),
+    mapping, () => task === materials.value && view === route.value, session)
+  const result = await resource<ReviewState>(task, 'action' in change ? 'decisions' : 'supply', change)
   if (result) session?.limitTo(result.listings.map(l => l.mapping))
   return result
 }
@@ -124,7 +125,11 @@ async function download(mapping: string, id: string, name: string) {
 }
 
 async function directory() {
-  if (product.value) return resource<Directory>(product.value, 'questions')
+  if (!product.value) return
+  const session = copySession.value
+  const result = await resource<Directory>(product.value, 'questions')
+  if (result) session?.limitTo(result.listings.map(l => l.mapping))
+  return result
 }
 
 async function ask(question: Question) {

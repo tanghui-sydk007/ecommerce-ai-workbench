@@ -71,7 +71,7 @@ function payload(task: Ticket, command: Command) {
 
 const sessionKey = 'workbench.collaboration'
 
-export function useDesk() {
+export function useDesk(onShopDenied?: (task: Ticket, mapping?: string) => void) {
   const enabled = new URLSearchParams(location.search).get('demo') === '1'
   const desk = shallowRef<Desk>()
   const busy = ref(false)
@@ -107,7 +107,7 @@ export function useDesk() {
   // Reads may supersede reads within their own scope. A pending write must settle before another request.
   async function request<T>(path: string, accept: (data: T) => void, body?: object,
                             readArtifact?: (response: Response) => Promise<T>,
-                            scope: 'main' | 'corrections' = 'main'): Promise<boolean> {
+                            scope: 'main' | 'corrections' = 'main', onDenied?: () => void): Promise<boolean> {
     if (!enabled || !credential || writing || (body && busy.value)) return false
     controllers.get(scope)?.abort()
     const controller = new AbortController()
@@ -131,8 +131,11 @@ export function useDesk() {
         signOut('临时口令无效或已过期，请重新输入。')
         return false
       }
-      // A denied or expired file or observation does not invalidate the session.
-      // Its own view clears the artifact. Ordinary resource reads still sign out on denial.
+      // A denied shop or artifact does not invalidate the session. Never replay a write.
+      if (response.status === 403 && onDenied) {
+        onDenied()
+        return false
+      }
       if (readArtifact && [403, 409].includes(response.status)) return false
       if (!body && response.status === 400) {
         notice.value = '查询参数无效，请检查输入。'
@@ -188,7 +191,9 @@ export function useDesk() {
     if (body) notice.value = ''
     let result: T | undefined
     const path = '/api/demo/tasks/' + encodeURIComponent(task.id) + '/' + name
-    await request<T>(mapping ? path + '?mapping=' + encodeURIComponent(mapping) : path, data => { result = data }, body)
+    const scoped = !body && ['copies', 'review', 'display', 'cutover'].includes(name)
+    await request<T>(mapping ? path + '?mapping=' + encodeURIComponent(mapping) : path,
+      data => { result = data }, body, undefined, 'main', scoped ? () => onShopDenied?.(task, mapping) : undefined)
     return result
   }
 

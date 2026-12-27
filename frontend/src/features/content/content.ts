@@ -13,6 +13,12 @@ export class CopySession {
   readonly edits = new Map<string, Edit>()
   mapping?: string
 
+  discard(mapping?: string) {
+    if (!mapping) return this.limitTo([])
+    this.edits.delete(mapping)
+    if (this.mapping === mapping) this.mapping = undefined
+  }
+
   limitTo(visible: string[]) {
     for (const key of this.edits.keys()) if (!visible.includes(key)) this.edits.delete(key)
     if (this.mapping && !visible.includes(this.mapping)) this.mapping = undefined
@@ -21,6 +27,36 @@ export class CopySession {
 
 export const positions = Object.keys(fields) as Field[]
 export const targets: Record<string, string> = { 'L-US': '美国站 · 英语', 'L-JP': '日本站 · 日语' }
+
+// Only navigation may choose another shop. A saved mapping is a preference, never a grant.
+// The unqualified read returns a live directory and one authorized page. Review also lists
+// old products and packaging, neither of which can stand in for the other active copy shop.
+export async function openShop<T extends { mapping: string, listings: { mapping: string }[] }>(
+  load: (mapping?: string) => Promise<T | undefined>, preferred: string | undefined,
+  current: () => boolean, session?: CopySession,
+) {
+  function accept(page: T | undefined) {
+    if (!page || !current()) return
+    const visible = page.listings.map(l => l.mapping)
+    session?.limitTo(visible)
+    if (visible.includes(page.mapping)) return page
+  }
+  const first = accept(await load())
+  if (!first) return
+  if (!preferred || preferred === first.mapping) return first
+  const visible = first.listings.map(l => l.mapping)
+  const next = visible.includes(preferred) ? preferred
+    : Object.hasOwn(targets, preferred) ? visible.find(m => Object.hasOwn(targets, m)) : undefined
+  if (!next) return
+  if (next === first.mapping) return first
+  const selected = await load(next)
+  if (!current()) return
+  if (selected) return selected.mapping === next ? accept(selected) : undefined
+  // A grant can disappear between reads. Recheck once, never reuse the earlier snapshot.
+  const fresh = accept(await load())
+  if (fresh && Object.hasOwn(targets, next) && Object.hasOwn(targets, fresh.mapping)) return fresh
+}
+
 export const statuses = { READY: '候选已就绪', TIMEOUT: '生成超时', LATE: '迟到结果，仅供对比', STALE: '旧候选，仅供对比' }
 export const checks = { PASS: '通过', REVIEW: '需复核', BLOCK: '阻断' }
 
