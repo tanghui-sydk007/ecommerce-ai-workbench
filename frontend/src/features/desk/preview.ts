@@ -38,8 +38,9 @@ type Legacy = { actor: boolean, market: boolean, reserved: boolean }
 type RecordState = { stamp: string, legacy?: Legacy }
 type Baseline = RecordState & { fields: string, checked?: string }
 type RecordValue = RecordState & { key: string, scope: Scope, compact: boolean }
+type LegacyFields = readonly [string | null, string | null]
 type Snapshot = RecordValue & Baseline & {
-  conflict: boolean, blocked: boolean, proof?: string, compactFields: number, bound: boolean
+  conflict: boolean, blocked: boolean, proof?: string, remaining: LegacyFields, bound: boolean
 }
 // Only an invalidation notice is shared through same-tab navigation entries.
 // Neither a history entry nor its ordering can grant access to a shop.
@@ -157,10 +158,14 @@ function snapshot(reserve: boolean): Snapshot {
   const edited = bound ? Math.floor((suffix - compactBase) / 256) !== code : mismatch
   const changedFields = !record.legacy && !compactMatch && (checked ? witness?.slice(32) !== fields : edited)
   const missing = !!checked && !!record.legacy && !record.legacy.reserved
-  const conflict = missing || changedFields || (required && (!checked || checked.slice(1) !== record.stamp.slice(2)))
+  // Earlier previews could confirm a shop while still recording a guest
+  // in the legacy fields. A later switch back to guest looks identical.
+  const guestConflict = remaining[0] === 'guest' && previewShops[record.scope[0]].length > 0
+  const conflict = guestConflict || missing || changedFields ||
+    (required && (!checked || checked.slice(1) !== record.stamp.slice(2)))
   if (!blocked && !conflict && !checked && reserve && !bound) checked = confirm(fields)
   const proof = (required || compactMatch) && checked?.startsWith('+') ? checked : undefined
-  return { ...record, fields, checked, conflict, blocked, proof, compactFields: code, bound }
+  return { ...record, fields, checked, conflict, blocked, proof, remaining, bound }
 }
 
 function baseline({ stamp, legacy, fields, checked }: Baseline): Baseline {
@@ -229,7 +234,7 @@ function hasTabLog() {
   })
 }
 
-function encode(scope: Scope, saved: Snapshot, sequence: number, checked?: string) {
+function encode(scope: Scope, saved: Snapshot, sequence: number, legacy: LegacyFields, checked?: string) {
   const index = choices.findIndex(([role, shop]) => role === scope[0] && shop === scope[1])
   if (index < 0) throw new Error('Unknown preview choice')
   const code = String.fromCharCode(firstCode + index)
@@ -237,8 +242,8 @@ function encode(scope: Scope, saved: Snapshot, sequence: number, checked?: strin
     // Without room for a full id, the tab change notice also distinguishes
     // successive writes of the same value, including after deletion.
     const revision = saved.stamp.length === 2 ? saved.stamp.charCodeAt(1) + 1 : sequence
-    const suffix = saved.compactFields < 0 ? revision % 0xd800
-      : compactBase + saved.compactFields * 256 + revision % 256
+    const fields = compactFields(...legacy)
+    const suffix = fields < 0 ? revision % 0xd800 : compactBase + fields * 256 + revision % 256
     return code + String.fromCharCode(suffix)
   }
   return code + (checked ? '!' + checked.slice(1) : nonce())
@@ -323,15 +328,23 @@ function persist(previous: PageState, scope: Scope): PageState {
   let saved: Snapshot | undefined
   try {
     saved = snapshot(true)
+    // Only explicit choices update existing legacy preferences. Bind the
+    // receipt to what the older page will read, so returning to guest is
+    // observable even if that was also the role before this choice.
+    const [actor, market] = saved.remaining
+    const legacy: LegacyFields = actor === null ? saved.remaining : [scope[0], market === null ? null : scope[1]]
+    const fields = JSON.stringify(legacy)
     const token = issue()
-    const checked = saved.checked ? token : confirm(saved.fields, token)
-    const stamp = encode(scope, saved, sequence, checked)
+    const checked = saved.checked ? token : confirm(fields, token)
+    const stamp = encode(scope, saved, sequence, legacy, checked)
     sessionStorage.setItem(saved.key, stamp)
     if (sessionStorage.getItem(saved.key) !== stamp) throw new Error('Preview choice was not saved')
-    const receipt = saved.compact ? saved.fields + stamp : saved.fields
+    if (legacy[1] !== null && legacy[1] !== market) sessionStorage.setItem(marketKey, legacy[1])
+    if (legacy[0] !== null && legacy[0] !== actor) sessionStorage.setItem(actorKey, legacy[0])
+    const receipt = saved.compact ? fields + stamp : fields
     if (checked && !confirm(receipt, checked)) throw new Error('Unconfirmed preview choice')
     if (saved.blocked && !checked) sessionStorage.removeItem(checkKey)
-    return { against: { stamp, fields: saved.fields, checked }, change: { sequence, result: 'saved', proof: checked } }
+    return { against: { stamp, fields, checked }, change: { sequence, result: 'saved', proof: checked } }
   } catch {
     const against = saved ? baseline(saved) : previous.against
     requireChoice()
