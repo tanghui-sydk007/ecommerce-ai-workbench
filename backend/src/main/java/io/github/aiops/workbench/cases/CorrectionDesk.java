@@ -181,10 +181,12 @@ public class CorrectionDesk {
                                  CorrectionStatus status, List<EvidenceRecord> evidence,
                                  List<ClosureView> closures, boolean reused) {}
 
+    public record Verification(UUID actorId, Instant at) {}
+
     public record CaseClosureView(UUID caseId, String ticket, String edition, boolean communicationEnded,
                                   boolean closed, ClosureResult activeClosureResult, int reopenCount,
                                   ClosureEligibility eligibility, List<RequirementState> requirements,
-                                  List<ClosureView> closures) {}
+                                  List<ClosureView> closures, @JsonIgnore Map<UUID, Verification> verifications) {}
 
     public record Board(List<CorrectionView> corrections, List<CaseClosureView> cases,
                         List<CommonCauseCandidate> candidates, FeedbackRate feedbackRate) {}
@@ -1149,10 +1151,11 @@ public class CorrectionDesk {
                 """).params(merchantId, storeId, caseObjectId).query(Boolean.class).single();
 
         record RawReq(UUID id, String itemKey, ProofKind proofKind, boolean required,
-                      UUID correctionId, RequirementStatus status, String excludedReason) {}
+                      UUID correctionId, RequirementStatus status, String excludedReason, Verification verification) {}
 
         var rawReqs = jdbc.sql("""
-                select requirement_id, item_key, proof_kind, required, correction_id, status, excluded_reason
+                select requirement_id, item_key, proof_kind, required, correction_id, status, excluded_reason,
+                       verified_by, verified_at
                 from case_requirement
                 where merchant_id = ? and store_id = ? and object_id = ?
                 order by created_at, item_key
@@ -1164,11 +1167,15 @@ public class CorrectionDesk {
                         rs.getBoolean("required"),
                         rs.getObject("correction_id", UUID.class),
                         RequirementStatus.valueOf(rs.getString("status")),
-                        rs.getString("excluded_reason")
+                        rs.getString("excluded_reason"),
+                        rs.getObject("verified_by") == null ? null : new Verification(
+                                rs.getObject("verified_by", UUID.class), rs.getTimestamp("verified_at").toInstant())
                 )).list();
 
         var evaluated = new ArrayList<RequirementState>(rawReqs.size());
+        var verifications = new HashMap<UUID, Verification>();
         for (var r : rawReqs) {
+            if (r.verification() != null) verifications.put(r.id(), r.verification());
             CorrectionStatus corrStatus = null;
             if (r.correctionId() != null) {
                 corrStatus = statusCache.computeIfAbsent(r.correctionId(), cid -> {
@@ -1188,6 +1195,7 @@ public class CorrectionDesk {
         ClosureView activeClosure = closures.isEmpty() ? null : closures.getLast();
         boolean closed = activeClosure != null && activeClosure.reopenedAt() == null;
         return new CaseClosureView(caseObjectId, ticket, edition, commEnded, closed,
-                closed ? activeClosure.result() : null, reopenCount, eligibility, List.copyOf(evaluated), closures);
+                closed ? activeClosure.result() : null, reopenCount, eligibility, List.copyOf(evaluated), closures,
+                Map.copyOf(verifications));
     }
 }

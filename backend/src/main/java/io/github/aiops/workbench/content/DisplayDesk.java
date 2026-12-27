@@ -4,6 +4,7 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -109,19 +110,25 @@ public class DisplayDesk {
         if (timeline == null || timeline.proofs.isEmpty()) return List.of();
         var newest = timeline.proofs.getLast();
         if (newest.version() != event.version()) return List.of();
-        var versions = new ArrayList<Long>();
+        // A matching reading can have several witnesses. A correction to any one of
+        // them disputes the entire finding at that instant, whichever version was pinned.
+        var witnesses = new LinkedHashMap<Long, Instant>();
+        var invalid = new HashSet<Instant>();
         for (var prior : timeline.proofs) {
             if (prior.version() >= newest.version() || prior.disputed()) continue;
             var review = new DisplayReview(board.listing, target, since, null);
             review.record(prior.evidence(), false);
             if (review.finding().current() != DisplayReview.Status.MATCH) continue;
+            var at = instant(prior.evidence().observedAt());
+            witnesses.put(prior.version(), at);
             review.record(newest.evidence(), newest.disputed());
             var status = review.finding().current();
             if (status == DisplayReview.Status.CONFLICT || status == DisplayReview.Status.MISMATCH) {
-                versions.add(prior.version());
+                invalid.add(at);
             }
         }
-        return List.copyOf(versions);
+        return witnesses.entrySet().stream().filter(e -> invalid.contains(e.getValue()))
+                .map(Map.Entry::getKey).toList();
     }
 
     // Freeze the authorized directory first. Missing inputs must not disappear in an inner join.

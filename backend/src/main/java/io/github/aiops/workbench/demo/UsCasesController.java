@@ -56,10 +56,12 @@ class UsCasesController {
 
     record Picture(UUID id, String slot, String region, String expected, DisplayState state, String value,
                    Instant asOf, long version, String reference, boolean readable, int linked, String owner, Instant due) {}
+    record Trace(String by, Instant at) {}
     record Row(CaseDesk.Item item, String line, String excerpt, String label, String result, long version,
                long assignment, Picture picture, String supplement, String excluded, boolean shipping, boolean verified,
                boolean editable, boolean canVerify, boolean canEnd, boolean canClose,
-               List<CorrectionDesk.ClosureView> history, boolean closed, int reopened) {}
+               List<CorrectionDesk.ClosureView> history, boolean closed, int reopened,
+               Trace verification, List<Trace> claims) {}
     record Inbox(List<Row> rows, boolean canSync) {}
     record Saved(boolean saved) {}
 
@@ -112,9 +114,11 @@ class UsCasesController {
                 + " · " + proof.observed();
     }
 
-    private Row row(Identity user, ObjectKey key, CorrectionDesk.Board board, UsDisplay.Observation observation) {
-        var material = accounts.merchant(user).materials();
-        var d = cases.detail(feed, key, material, DemoAccounts.colleague(user));
+    private CaseDesk.Detail detail(Identity user, ObjectKey key) {
+        return cases.detail(feed, key, accounts.merchant(user).materials(), DemoAccounts.colleague(user));
+    }
+
+    private Row row(ObjectKey key, CaseDesk.Detail d, CorrectionDesk.Board board, UsDisplay.Observation observation) {
         var state = board.cases().stream().filter(c -> c.caseId().equals(key.objectId()))
                 .findFirst().orElseThrow(CaseDesk.Conflict::new);
         var image = requirement(state, ProofKind.DISPLAY_CURRENT);
@@ -153,10 +157,19 @@ class UsCasesController {
                         && picture.state() == DisplayState.MATCH && picture.version() > 0);
         String result = d.history().stream().filter(a -> a.kind() == CaseDesk.Kind.END)
                 .map(CaseDesk.Activity::ref).findFirst().orElse(null);
+        // Each of these decisions is one-way. An excluded image remains on the ticket.
+        // Count the durable steps under the assignment lock, including pre-upgrade decisions.
+        long version = d.version() + (image == null ? 0 : 1) + (misship == null ? 0 : 1);
+        var proof = misship == null ? null : state.verifications().get(misship.requirementId());
+        if (proof != null) version++;
+        var claims = d.handoffs().stream().filter(e -> e.operation() == Assignments.Operation.CLAIM
+                        || e.operation() == Assignments.Operation.TRANSFER)
+                .map(e -> new Trace(DemoAccounts.STAFF.get(e.ownerId()), e.at())).toList();
         return new Row(d.item(), d.line(), d.mail().getFirst().excerpt(), confirmed ? label.proof().reference() : null,
-                result, d.version(), d.assignment(), picture, slip, excluded, shipping, verified, editable, canVerify,
+                result, version, d.assignment(), picture, slip, excluded, shipping, verified, editable, canVerify,
                 mine && d.outcomeAvailable(), canClose, state.closures().stream()
-                        .map(c -> c.forReader(observation.readable())).toList(), state.closed(), state.reopenCount());
+                        .map(c -> c.forReader(observation.readable())).toList(), state.closed(), state.reopenCount(),
+                proof == null ? null : new Trace(DemoAccounts.STAFF.get(proof.actorId()), proof.at()), claims);
     }
 
     @GetMapping
@@ -170,11 +183,13 @@ class UsCasesController {
         }
         var board = corrections.board(SHOP, null);
         var observation = pages.observation(accounts.merchant(user).materials());
-        return new Inbox(queue.items().stream().map(i -> row(user, key(user, i.id()), board, observation)).toList(),
+        return new Inbox(queue.items().stream().map(i -> key(user, i.id()))
+                .map(k -> row(k, detail(user, k), board, observation)).toList(),
                 queue.canSync());
     }
 
     @PostMapping("/sync")
+    @Transactional(noRollbackFor = CaseDesk.SyncConflict.class)
     Saved sync(@AuthenticationPrincipal Identity user) {
         cases.sync(feed, user.merchantId(), SHOP);
         return new Saved(true);
@@ -207,14 +222,15 @@ class UsCasesController {
         if (change.action() == Operation.CLOSE && change.pageVersion() > 0 && !observation.readable()) {
             throw new AccessDeniedException("Unavailable");
         }
-        var row = row(user, key, board, observation);
+        var detail = detail(user, key);
+        var row = row(key, detail, board, observation);
         if (row.version() != change.version() || row.assignment() != change.assignment()
                 || change.cycle() != row.history().size()) throw new CaseDesk.Conflict();
         switch (change.action()) {
             case CLAIM -> cases.assign(feed, key, material, DemoAccounts.colleague(user), Assignments.Operation.CLAIM,
                     new Assignments.Change(change.requestId(), change.assignment(), Assignments.Reason.HANDOFF));
             case END -> cases.change(feed, key, material, DemoAccounts.colleague(user), new CaseDesk.Command(
-                    change.requestId(), change.version(), change.assignment(), CaseDesk.Kind.END, null, null));
+                    change.requestId(), detail.version(), change.assignment(), CaseDesk.Kind.END, null, null));
             case LINK -> link(row, change.requestId());
             case SPLIT -> split(row, change.requestId());
             case VERIFY -> verify(row, change.requestId(), board);

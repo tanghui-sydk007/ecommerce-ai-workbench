@@ -120,6 +120,16 @@ def exercise(jar, legacy, old, name, env):
                 """)
                 expected = "pin=-/edit=0/claims=0" if old else "pin=3/edit=2/claims=1"
                 assert expected in check.stdout
+                if not old:
+                    audit = provision(project, t.tenant, CS, """
+                        SELECT 'migrations=' || count(*) || '/remaining=' ||
+                            (SELECT count(*) FROM pg_policies WHERE policyname LIKE 'upgrade_%')
+                        FROM flyway_schema_history WHERE success AND version IN ('24', '25');
+                    """)
+                    assert "migrations=2/remaining=0" in audit.stdout
+                    assert rows["U1"]["version"] > before["U1"]["version"]
+                    assert rows["U2"]["version"] > before["U2"]["version"] and rows["U2"]["verification"]
+                    assert rows["U1"]["assignment"] == before["U1"]["assignment"]
                 print(name, expected, flush=True)
                 body = revise(t, name == "revision")
                 print("升级后商品冲突，甲重开", t.rows()["U1"]["reopened"], flush=True)
@@ -138,7 +148,7 @@ def exercise(jar, legacy, old, name, env):
 
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("--legacy", type=Path, required=True, help="实际办结两单的 V23 合包")
+    cli.add_argument("--legacy", type=Path, required=True, help="实际办结两单的 V23 合包，或保留已有实见版本的 V24 对照合包")
     cli.add_argument("--old", type=Path, help="用 V24 断言旧缺陷")
     cli.add_argument("--only", choices=("revision", "counter", "AB", "BA"))
     args = cli.parse_args()

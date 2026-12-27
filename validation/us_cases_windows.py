@@ -3,6 +3,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import sys
+from threading import Barrier
 from uuid import UUID, uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -75,6 +76,8 @@ def windows(t, browser, old):
         jobs = [pool.submit(demo.request, t.port, t.cs, t.paths["U2"], req) for _ in range(2)]
         assert all(j.result()["saved"] for j in jobs)
     verified = t.rows()["U2"]
+    if not old:
+        assert verified["verification"]["by"] == "陈默" and verified["verification"]["at"]
     assert verified["verified"] and verified["version"] == shipment["version"] + (0 if old else 1)
     demo.request(t.port, t.cs, t.paths["U2"], command(shipment, "END"), 200 if old else 409)
     if not old:
@@ -94,6 +97,18 @@ def windows(t, browser, old):
     print("错发确认双会话同键重放，乙单结案一次，甲单未变。", flush=True)
 
 
+def show_hint(page, name):
+    assert not page.locator("input[type=password]").count()
+    original = page.viewport_size
+    for suffix, size in (("", original), ("-tablet", dict(width=860, height=930))):
+        page.set_viewport_size(size)
+        hint = page.locator(".reading").get_by_text("重开", exact=False).last
+        hint.scroll_into_view_if_needed()
+        expect(hint).to_be_in_viewport()
+        page.screenshot(path=ui.OUT / (name + suffix + ".png"), animations="disabled")
+    page.set_viewport_size(original)
+
+
 def positions(t, browser, old):
     page = login(browser, t.port, t.op, "goods/US-103?panel=content")
     expect(page.get_by_label("文案店铺")).to_have_value("L-US")
@@ -101,11 +116,11 @@ def positions(t, browser, old):
     display.add_goal(page, TARGET)
     reading = page.locator(".reading")
     expect(reading).to_contain_text("工单")
-    capture(page, "linked-slot")
+    show_hint(page, "linked-slot")
     display.add_goal(page, TARGET | dict(location=POSITION | dict(slot="image-3"), operation="other"))
     expect(reading).to_contain_text("image-3")
     assert ("工单" in reading.inner_text()) == old
-    capture(page, "other-slot")
+    show_hint(page, "other-slot")
     page.close()
 
 
@@ -124,6 +139,39 @@ def inherited(t, project, browser, old):
     assert ("接手记录" in page.locator(".case-detail").inner_text()) != old
     capture(page, "takeover")
     page.close()
+    if not old:
+        claimed = read(t.port, t.op)["U1"]
+        assert len(claimed["claims"]) == 1 and claimed["claims"][0]["by"] == "林夏"
+        compete(t, claimed)
+
+
+def compete(t, row):
+    # Both sessions start from the very same version. The winner is deliberately unspecified.
+    gate = Barrier(2)
+    path = t.paths["U1"]
+    before = t.rows()["U2"]
+
+    def submit(body):
+        gate.wait(timeout=5)
+        try:
+            demo.request(t.port, t.op, path, body)
+            return 200
+        except RuntimeError as error:
+            if "实际 HTTP 409" not in str(error):
+                raise
+            return 409
+
+    writes = [command(row, action) for action in ("LINK", "END")]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        codes = list(pool.map(submit, writes))
+    assert sorted(codes) == [200, 409]
+    after = read(t.port, t.op)["U1"]
+    assert after["version"] == row["version"] + 1
+    assert bool(after["picture"]) == (codes[0] == 200) and after["item"]["ended"] == (codes[1] == 200)
+    for body, code in zip(writes, codes):
+        demo.request(t.port, t.op, path, body, code)
+    assert read(t.port, t.op)["U1"] == after and t.rows()["U2"] == before
+    print("竞写 LINK 和 END，一笔 200、一笔 409。重放版本只推进一次，另一单不变。", flush=True)
 
 
 def main():

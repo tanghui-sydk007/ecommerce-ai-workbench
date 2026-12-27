@@ -129,7 +129,10 @@ onUnmounted(() => { ++turn })
               <button v-if="!item.until && !result.closed" class="outline" :disabled="busy || !result.eligible"
                       @click="refresh(mapping, { action: 'CLOSE', targetId: item.id })">完成位置核验</button>
             </div>
-            <p class="muted">登记后按每单结案时的实见复核。仅重开依据被推翻的工单，沟通记录和稿件不变。</p>
+            <p v-if="state.caseReviewTargets?.includes(item.id)" class="muted">
+              如有工单依赖此位置，仅重开结案依据被推翻的工单。沟通记录和稿件不变。
+            </p>
+            <p v-else class="muted">登记后复核本位置。若新证据推翻已完成的核验，该位置会重开。</p>
           </section>
         </div>
         <DisplayForm v-if="editing && editable" :shop="shop" :item="editing === 'RECORD' ? item : undefined"

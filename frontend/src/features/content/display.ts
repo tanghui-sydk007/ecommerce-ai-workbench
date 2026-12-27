@@ -32,6 +32,7 @@ export type Step = {
 export type Item = { id: string, target: Target, finding: Finding, until: string | null, history: Step[] }
 export type Coverage = { listing: Listing, missing: number, match: number, mismatch: number, pending: number }
 export type DisplayState = {
+  caseReviewTargets?: string[]
   mapping: string, version: number, items: Item[], coverage: Coverage[], duplicate: boolean, staff: Record<string, string>,
 }
 export type Input = { action: 'CREATE', target: Target } | { action: 'CLOSE', targetId: string }

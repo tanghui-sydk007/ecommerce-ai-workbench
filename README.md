@@ -109,7 +109,18 @@ python3 -I -B -X utf8 validation/us_cases_routes.py --chromium /usr/bin/chromium
 python3 -I -B -X utf8 validation/us_cases_routes.py --chromium /usr/bin/chromium --out .local/validation/us-routes --direct
 ```
 
-这两个脚本加 `--old 旧版成品路径` 按修复前已有认领功能的版本断言反例，另选截图目录。反证复查也可用 `--only revision --upgrade-from 旧版成品路径` 在空白临时库先建 V23 默认结构，迁移到 V24 再运行演示。演示数据只在同版重启时复用。
+这两个脚本加 `--old 旧版成品路径` 按修复前已有认领功能的版本断言反例，另选截图目录。反证复查也可用 `--only revision --upgrade-from 旧版成品路径` 在空白临时库先建 V23 默认结构，迁移到当前版再运行演示。
+
+[带单升级](./validation/us_cases_upgrade.py)用 V23 成品在空白临时库办结两单，再用待验成品接手同一库。仅此脚本在隔离环境保留跨版合成数据，勿复用日常演示卷。它检查新修订和反证的两种登记顺序、原经办人失去原文编辑权后的接手，以及新建库同刻两来源交换登记顺序后的更正。甲单只重开一次，乙单仍单独结案，两单沟通已结束。
+
+[双窗口复查](./validation/us_cases_windows.py)先保留乙单未关联时的发货补证，再从另一窗口关联图二。旧窗口转查错发应返回 409 并回读当前关联。确认最新记录后可主动拆分、核实，重复请求不增加办理次数。脚本还核对两单来源冲突隔离、同版竞写、接手与错发核实人、图二与其他位置的提示及重启结果。
+
+```sh
+python3 -I -B -X utf8 validation/us_cases_upgrade.py --legacy /path/to/v23.jar
+python3 -I -B -X utf8 validation/us_cases_windows.py --chromium /usr/bin/chromium --out .local/validation/us-windows
+```
+
+这两条命令可追加 `--old /path/to/v24.jar` 复现旧行为，截图另选目录。另用 `--legacy /path/to/v24.jar --only revision` 对照已保存实见版本的旧单。V23、V24 分别指已具备美店逐单结案、已增加原文编辑资格和实见版本字段的历史成品。升级对照显式让 V24 补跑低于演示迁移编号的脚本，当前版由演示配置处理。V25 仅为能与原结案快照唯一核对的已审实见补版本，不从当前页面倒推。
 
 ### 日店客服问题与交接（#15）
 

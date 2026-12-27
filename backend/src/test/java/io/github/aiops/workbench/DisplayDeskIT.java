@@ -92,6 +92,20 @@ class DisplayDeskIT extends R1aFixture {
         assertTrue(record(late, observed).duplicate());
     }
 
+    @Test
+    void aDisputedWitnessInvalidatesTheWholeInstantButNotTheNextReading() {
+        var current = plan("lot", null, null);
+        var since = java.time.OffsetDateTime.parse(at("08:30")).toInstant();
+        var first = record(create(JP, current), snapshot("a", at("10:00"), at("10:01"), "lot", null, "35 mm"));
+        var same = java.time.OffsetDateTime.parse(at("10:00")).toInstant().toString();
+        var second = record(first, snapshot("b", same, at("10:02"), "lot", null, "35 mm"));
+        var later = record(second, snapshot("new", at("10:10"), at("10:11"), "lot", null, "35 mm"));
+        var corrected = record(later, snapshot("a", at("09:50"), at("10:20"), "lot", null, "45 mm"));
+        var event = new DisplayDesk.Recorded(target, JP, corrected.version());
+        assertEquals(List.of(first.version(), second.version()), desk.invalidated(event, current, since));
+        assertEquals(Status.MATCH, corrected.items().getFirst().finding().current());
+    }
+
     private static Evidence receipt(String revision, String operation) {
         return new Evidence(Kind.ACCEPTED, Method.FILE, "合成渠道", "receipt", "1", "file/receipt",
                 JP, "JP", "ja-JP", "CABLE-01", "B", IMAGE, revision, at("10:00"), at("10:01"),

@@ -6,7 +6,10 @@ import './cases.css'
 
 const states = { UNVERIFIED: '待实见', MATCH: '实见相符', MISMATCH: '实见不符', CONFLICT: '记录冲突', UNCLEAR: '待复核' }
 type Operation = 'CLAIM' | 'LINK' | 'END' | 'SPLIT' | 'VERIFY' | 'CLOSE'
+interface Trace { by: string | null, at: string }
 interface Row {
+  claims: Trace[]
+  verification: Trace | null
   item: Item
   line: string
   excerpt: string
@@ -64,7 +67,9 @@ function status(r: Row) {
 }
 
 let epoch = 0
+let pendingSwitch = false
 async function read() {
+  pendingSwitch = false
   const run = ++epoch
   inbox.value = undefined
   if (!props.session.hasUsCases) return
@@ -88,7 +93,12 @@ async function write(action?: Operation) {
 watch(() => props.target, () => {
   ++epoch
   inbox.value = undefined
+  // Navigation can arrive while the desk refuses a second request during a write.
+  pendingSwitch = props.busy
 }, { flush: 'sync' })
+watch(() => props.busy, busy => {
+  if (!busy && pendingSwitch) void read()
+})
 watch(() => props.session, read, { immediate: true })
 </script>
 
@@ -137,6 +147,9 @@ watch(() => props.session, read, { immediate: true })
             <span>{{ status(row) }}</span>
             <button v-if="canClaim" class="primary" :disabled="busy" @click="write('CLAIM')">认领本单</button>
           </div>
+          <p v-for="(claim, index) in row.claims" :key="index">
+            接手记录 · {{ at(claim.at) }} · {{ claim.by || '经办同事' }}
+          </p>
           <p lang="en-US" class="excerpt">{{ row.excerpt }}</p>
           <p>订购 B 款 · 换批后供货 LOT-2 · {{ row.label ? row.label + ' 已核 B / LOT-2' : row.verified ? '已核实错发' : '收货实物须另核' }}</p>
           <small>买家陈述无法证明购买时页面。此处不认定责任或承诺补发。</small>
@@ -147,6 +160,7 @@ watch(() => props.session, read, { immediate: true })
             <p v-if="row.verified">已按本订单行核实错发。补发未承诺，商品改图进度不影响本单。</p>
             <button v-else-if="mine && row.canVerify" :disabled="busy" @click="write('VERIFY')">核实本单错发</button>
             <p v-else-if="mine">请先复核本单错发证明项及依据。</p>
+            <small v-if="row.verification">错发核实人 {{ row.verification.by || '经办同事' }} · {{ at(row.verification.at) }}</small>
           </section>
           <section v-else>
             <h3>图二夹持上限 · {{ row.label ? '核对错图' : '疑似同因' }}</h3>
