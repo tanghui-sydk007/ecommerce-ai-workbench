@@ -145,3 +145,34 @@ it('shows the picking slip without linking an unrelated image first', async () =
   expect(text()).not.toContain('已解除')
   app.unmount()
 })
+
+it('re-reads the destination after a switch while the previous write is pending', async () => {
+  const host = document.createElement('div')
+  const target = ref('us/one')
+  const busy = ref(false)
+  const session = { hasUsCases: true }
+  const other = { ...first, item: { ...first.item, id: 'two', ticket: 'T2' }, excerpt: 'Updated second' }
+  let finish!: () => void
+  const pending = new Promise<void>(resolve => { finish = resolve })
+  async function load<T>(_path: string[], body?: object) {
+    if (!body) return { rows: [first, other], canSync: true } as T
+    busy.value = true
+    await pending
+    busy.value = false
+    return undefined
+  }
+  const app = createApp(() => h(UsCases, { origin: 'cases', target: target.value, busy: busy.value, session, load }))
+  app.mount(host)
+  await vi.waitFor(() => expect(host.textContent).toContain(first.excerpt))
+  const button = [...host.querySelectorAll('button')].find(b => b.textContent === '关联图二核验')
+  button!.click()
+  await nextTick()
+  target.value = 'us/two'
+  await nextTick()
+  expect(host.textContent).not.toContain(first.excerpt)
+  expect(host.textContent).not.toContain(other.excerpt)
+  finish()
+  await vi.waitFor(() => expect(host.textContent).toContain(other.excerpt))
+  expect(host.textContent).not.toContain(first.excerpt)
+  app.unmount()
+})
