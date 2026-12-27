@@ -180,11 +180,16 @@ it('试查保留旧批与新批对比，实物查询不自报批次，切店后�
   await settle()
   expect(payload()).toEqual({ mapping: 'L-US', attribute: 'thickness', purpose: 'ANSWER', at: switchAt,
     use: 'OWNED', proofId: 'label1' })
-  api.mockResolvedValueOnce(Response.json({ ...state(), mapping: 'L-JP' }))
+  api.mockResolvedValueOnce(Response.json(state()))
+    .mockResolvedValueOnce(Response.json({ ...state(), mapping: 'L-JP' }))
   await fill('[aria-label=店铺映射]', 'L-JP')
   await settle()
-  expect(api.mock.lastCall![0]).toBe('/api/demo/tasks/US-103/review?mapping=L-JP')
+  expect(api.mock.calls.slice(-2).map(([path]) => path)).toEqual([
+    '/api/demo/tasks/US-103/review', '/api/demo/tasks/US-103/review?mapping=L-JP',
+  ])
+  expect(find<HTMLSelectElement>('[aria-label=店铺映射]').value).toBe('L-JP')
   expect(find('.lookup-result')).toBeNull()
+  expect(find<HTMLSelectElement>('[aria-label=实物证明]')?.value).toBeFalsy()
 })
 
 it('追溯纠错绑定原决定和旧批，另一个批次仅提供修订证据', async () => {

@@ -12,13 +12,15 @@ import './review.css'
 
 const props = defineProps<{
   task: Task, editable: boolean, busy: boolean, returnUrl: string, importsUrl: string,
-  initialMapping?: string, showHistory?: boolean,
+  initialMapping?: string, showHistory?: boolean, owned?: boolean,
   load: (mapping?: string, change?: Change) => Promise<ReviewState | undefined>,
   lookup: (input: Lookup) => Promise<Result | undefined>,
 }>()
 const tabs = { decide: '逐项审定', supply: '供货范围', query: '依据试查', history: '变更记录' }
-const tab = ref<keyof typeof tabs>(props.showHistory ? 'history' : 'decide')
+const tab = ref<keyof typeof tabs>(props.owned ? 'query' : props.showHistory ? 'history' : 'decide')
 const state = shallowRef<ReviewState>()
+const unavailable = ref(false)
+const shopNotice = ref('')
 const root = ref<HTMLElement>()
 const status = ref('')
 const listing = computed(() => state.value?.listings.find(l => l.mapping === state.value?.mapping))
@@ -31,11 +33,23 @@ const revision = computed(() => [state.value?.actorId, state.value?.mapping, sta
   state.value?.reviews.version, state.value?.supply.version].join('/'))
 
 let loaded: Task | undefined
+async function read(task: Task, preferred?: string) {
+  unavailable.value = false
+  status.value = ''
+  shopNotice.value = ''
+  const result = await props.load(preferred)
+  if (task !== props.task) return
+  state.value = result
+  unavailable.value = !result
+  if (result && preferred && preferred !== result.mapping) {
+    shopNotice.value = '原店铺已不可用，已切换至 ' + result.mapping + '。请重新核对店铺与实物证明。'
+  }
+}
+
 watch([() => props.task, () => props.busy], async ([task, busy]) => {
   if (busy || loaded === task) return
   loaded = task
-  const result = await props.load(state.value?.mapping ?? props.initialMapping)
-  if (result && task === props.task) state.value = result
+  await read(task, state.value?.mapping ?? props.initialMapping)
 }, { immediate: true })
 
 function open(next: keyof typeof tabs) {
@@ -47,13 +61,9 @@ function open(next: keyof typeof tabs) {
 async function switchListing(event: Event) {
   if (props.busy) return
   const mapping = (event.target as HTMLSelectElement).value
-  status.value = ''
   state.value = undefined
-  const result = await props.load(mapping)
-  if (result?.mapping === mapping) {
-    state.value = result
-    if (listing.value?.market === 'HISTORY' && tab.value === 'supply') open('decide')
-  }
+  await read(props.task, mapping)
+  if (listing.value?.market === 'HISTORY' && tab.value === 'supply') open('decide')
 }
 
 async function save(change: Change) {
@@ -85,9 +95,11 @@ async function save(change: Change) {
           </select>
         </label>
       </div>
-      <p v-if="!state" role="status">正在读取获权资料…</p>
+      <p v-if="unavailable" role="alert">未读到可用店铺，请刷新并核对当前授权。</p>
+      <p v-else-if="!state" role="status">正在读取获权资料…</p>
       <p v-else-if="!listing">没有可用的店铺映射，请联系管理员补充授权。</p>
       <template v-else>
+        <p v-if="shopNotice" role="status" class="caution">{{ shopNotice }}</p>
         <div class="tabs">
           <button v-for="(text, code) in tabs" v-show="code !== 'supply' || listing.market !== 'HISTORY'"
                   :key="code" :aria-pressed="tab === code" :disabled="busy" @click="open(code)">{{ text }}</button>
@@ -96,7 +108,8 @@ async function save(change: Change) {
         <p v-if="!editable">仅供查看。请在原事项认领或由当前处理人转交，获权后再审定。</p>
         <p>适用时间含起点、不含终点，按填写的 UTC 偏移记录。批准新值后，现售范围仍须按供货凭据单独确认。</p>
         <div :key="revision" class="panels" :class="{ 'review-history': history }">
-          <LookupPanel v-if="tab === 'query'" :state="state" :listing="listing" :rows="rows" :busy="busy" :lookup="lookup" />
+          <LookupPanel v-if="tab === 'query'" :state="state" :listing="listing" :rows="rows" :busy="busy"
+                       :lookup="lookup" :owned="owned" />
           <template v-else>
             <DecisionPanel v-if="tab === 'decide' && editable" :state="state" :listing="listing" :rows="rows" :busy="busy" @save="save" />
             <SupplyPanel v-if="tab === 'supply' && editable" :state="state" :listing="listing" :rows="rows" :busy="busy" @save="save" />

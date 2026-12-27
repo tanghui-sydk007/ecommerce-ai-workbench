@@ -25,7 +25,7 @@ class UsDisplayTest {
                 "file/observed", MAPPING, "US", locale, "CABLE-01", "B", place, null, at, at, value, Coverage.CLEAR, null);
         var step = new DisplayDesk.Step(4, UUID.randomUUID(), Instant.now(), DisplayDesk.Command.RECORD,
                 evidence, "已核", finding, false, false);
-        return new DisplayDesk.Item(UUID.randomUUID(), target, finding, null, List.of(step));
+        return new DisplayDesk.Item(UUID.randomUUID(), target, finding, null, List.of(step), null);
     }
 
     private static Observation projectItems(DisplayDesk.Item... items) {
@@ -37,7 +37,7 @@ class UsDisplayTest {
         var wrongSlot = new Position(Media.IMAGE, "image-3", POSITION.region());
         var wrongRegion = new Position(Media.IMAGE, POSITION.slot(), "0,0,1,1");
         var other = item(POSITION, LOCALE, AT, "32 mm");
-        var history = new DisplayDesk.Item(other.id(), other.target(), other.finding(), Instant.now(), other.history());
+        var history = new DisplayDesk.Item(other.id(), other.target(), other.finding(), Instant.now(), other.history(), null);
         var ignored = projectItems(item(wrongSlot, LOCALE, AT, "32 mm"), item(wrongRegion, LOCALE, AT, "32 mm"),
                 item(POSITION, "ja-JP", AT, "32 mm"), item(POSITION, LOCALE, "2026-12-20T09:05:30+08:00", "32 mm"),
                 history);
@@ -61,7 +61,7 @@ class UsDisplayTest {
         assertEquals(DisplayState.CONFLICT, conflict.status().currentDisplay());
         assertFalse(conflict.status().currentVerified());
         assertNull(conflict.reference());
-        var untraceable = new DisplayDesk.Item(corrected.id(), corrected.target(), corrected.finding(), null, List.of());
+        var untraceable = new DisplayDesk.Item(corrected.id(), corrected.target(), corrected.finding(), null, List.of(), null);
         assertFalse(projectItems(untraceable).status().currentVerified());
     }
 }

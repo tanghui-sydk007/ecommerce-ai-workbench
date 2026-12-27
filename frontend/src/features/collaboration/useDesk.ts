@@ -72,7 +72,7 @@ function payload(task: Ticket, command: Command) {
 
 const sessionKey = 'workbench.collaboration'
 
-export function useDesk() {
+export function useDesk(onShopDenied?: (task: Ticket, mapping?: string) => void) {
   const enabled = new URLSearchParams(location.search).get('demo') === '1'
   const desk = shallowRef<Desk>()
   const busy = ref(false)
@@ -107,8 +107,8 @@ export function useDesk() {
 
   // Reads may supersede reads within their own scope. A pending write must settle before another request.
   async function request<T>(path: string, accept: (data: T) => void, body?: object,
-                            readFile?: (response: Response) => Promise<T>,
-                            scope: 'main' | 'corrections' = 'main'): Promise<boolean> {
+                            readArtifact?: (response: Response) => Promise<T>,
+                            scope: 'main' | 'corrections' = 'main', onDenied?: () => void): Promise<boolean> {
     if (!enabled || !credential || writing || (body && busy.value)) return false
     controllers.get(scope)?.abort()
     const controller = new AbortController()
@@ -132,9 +132,12 @@ export function useDesk() {
         signOut('临时口令无效或已过期，请重新输入。')
         return false
       }
-      // A denied or expired file does not invalidate the session. ContentDesk rechecks the
-      // listing after each download attempt. Its ordinary read still clears the view on denial.
-      if (readFile && [403, 409].includes(response.status)) return false
+      // A denied shop or artifact does not invalidate the session. Never replay a write.
+      if (response.status === 403 && onDenied) {
+        onDenied()
+        return false
+      }
+      if (readArtifact && [403, 409].includes(response.status)) return false
       if (!body && response.status === 400) {
         notice.value = '查询参数无效，请检查输入。'
         return false
@@ -152,7 +155,7 @@ export function useDesk() {
         return false
       }
       if (!response.ok) throw new Error()
-      const result: T = readFile ? await readFile(response) : await response.json()
+      const result: T = readArtifact ? await readArtifact(response) : await response.json()
       if (controllers.get(scope) !== controller) return false
       accept(result)
       return true
@@ -183,13 +186,15 @@ export function useDesk() {
 
   // Task-specific responses share the session, cancellation and write lock, but never replace the desk.
   async function resource<T>(task: Ticket,
-                             name: 'imports' | 'review' | 'decisions' | 'supply' | 'resolve' | 'copies' | 'questions' | 'display',
+                             name: 'imports' | 'review' | 'decisions' | 'supply' | 'resolve' | 'copies' | 'questions' | 'display' | 'cutover',
                              body?: object, mapping?: string) {
     if (!desk.value?.tasks.includes(task)) return
     if (body) notice.value = ''
     let result: T | undefined
     const path = '/api/demo/tasks/' + encodeURIComponent(task.id) + '/' + name
-    await request<T>(mapping ? path + '?mapping=' + encodeURIComponent(mapping) : path, data => { result = data }, body)
+    const scoped = !body && ['copies', 'review', 'display', 'cutover', 'questions'].includes(name)
+    await request<T>(mapping ? path + '?mapping=' + encodeURIComponent(mapping) : path,
+      data => { result = data }, body, undefined, 'main', scoped ? () => onShopDenied?.(task, mapping) : undefined)
     return result
   }
 
@@ -197,6 +202,19 @@ export function useDesk() {
     const current = desk.value?.tasks.find(t => t === task && t.canReadMaterials)
     if (current) return resource<T>(current, 'display', body, body ? undefined : mapping)
   })
+
+  async function observation<T>(task: Ticket, mapping: string, reference: string) {
+    if (!desk.value?.tasks.includes(task) || !task.canReadMaterials || !mapping ||
+        !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(reference)) return
+    const path = '/api/demo/tasks/' + encodeURIComponent(task.id) + '/display/observations/' +
+      reference + '?mapping=' + encodeURIComponent(mapping)
+    // A citation can be stale even when the shop is still readable. Distinguish an explicit
+    // denial (null) from a superseded read (undefined) without treating either as a lost login.
+    let result: T | null | undefined
+    await request<T>(path, data => { result = data }, undefined, response => response.json(),
+      'main', () => { result = null })
+    return result
+  }
 
   // Authorization is sent only to the live endpoint, never put into a URL or saved alongside a file.
   async function downloadFile(task: Ticket, mapping: string, id: string, name: string) {
@@ -263,5 +281,5 @@ export function useDesk() {
       abortAll()
     })
   }
-  return { enabled, desk, busy, notice, signIn, signOut, reload, submit, resource, downloadFile, caseResource, caseFile }
+  return { enabled, desk, busy, notice, signIn, signOut, reload, submit, resource, observation, downloadFile, caseResource, caseFile }
 }

@@ -5,6 +5,8 @@ export interface Route {
   mine: boolean
   panel?: string
   mapping?: string
+  observation?: string
+  owned?: boolean
   history?: boolean
   target?: { workspace: string, id: string }
 }
@@ -23,6 +25,8 @@ export function readRoute(hash: string): Route {
     mine,
     panel: params.get('panel') ?? undefined,
     mapping: params.get('mapping') || undefined,
+    observation: params.get('observation') || undefined,
+    owned: params.get('use') === 'OWNED',
     history: params.get('history') === '1',
     target: { workspace: page, id: rest.join('/') },
   }

@@ -1,5 +1,6 @@
 package io.github.aiops.workbench.content;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
@@ -20,6 +21,7 @@ import io.github.aiops.workbench.security.AccessControl.ObjectKey;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.ObjectMapper;
@@ -49,7 +51,8 @@ public class DisplayDesk {
 
     public record Step(long version, UUID actor, Instant recordedAt, Command action, Evidence evidence,
                        String note, Finding after, boolean disputed, boolean historyOnly) {}
-    public record Item(UUID id, Target target, Finding finding, Instant until, List<Step> history) {
+    public record Item(UUID id, Target target, Finding finding, Instant until, List<Step> history,
+                       UUID observationRef) {
         /** Select the same original as the review, including ties, without attributing it to the goal owner. */
         public Step observation(Listing listing) {
             if (until != null || finding.value() == null) return null;
@@ -63,6 +66,12 @@ public class DisplayDesk {
             return history.stream().filter(step -> step.evidence() == actual).findFirst().orElseThrow();
         }
     }
+    /** A citation of a specific observation, not a receipt or a copy of the source file. */
+    public record Observation(UUID reference, long version, Listing listing, Position location, String locale,
+                              Goal goal, String targetRevision, String expected, String observedRevision,
+                              Method method, String sourceRevision,
+                              String observedAt, String receivedAt, String value, Coverage coverage,
+                              DisplayReview.Status current, DisplayReview.Status display) {}
     public record CoverageRow(Listing listing, int missing, int match, int mismatch, int pending) {}
     public record State(String mapping, long version, List<CoverageRow> coverage, List<Item> items, boolean duplicate) {}
 
@@ -95,6 +104,18 @@ public class DisplayDesk {
     public State read(ObjectKey material, String mapping) {
         catalog.require(material, mapping, Action.READ);
         return state(load(material, mapping, Long.MAX_VALUE), mapping, false);
+    }
+
+    /** Recheck live grants and recompute the winner. Never silently redirect a stale citation to a new value. */
+    public Observation observation(ObjectKey material, String mapping, UUID reference) {
+        catalog.require(material, mapping, Action.READ);
+        var board = load(material, mapping, Long.MAX_VALUE).get(mapping);
+        if (board == null) throw new AccessDeniedException("Unavailable");
+        for (var goal : board.records.values()) {
+            var observed = goal.observation(material, board.listing);
+            if (observed != null && observed.reference().equals(reference)) return observed;
+        }
+        throw new AccessDeniedException("Unavailable");
     }
 
     /**
@@ -134,7 +155,7 @@ public class DisplayDesk {
     // Freeze the authorized directory first. Missing inputs must not disappear in an inner join.
     private Map<String, Board> load(ObjectKey material, String mapping, long through) {
         var boards = new LinkedHashMap<String, Board>();
-        for (var listing : catalog.visible(material)) boards.put(listing.mapping(), new Board(listing));
+        for (var listing : catalog.visible(material)) boards.put(listing.mapping(), new Board(material, listing));
         jdbc.sql("""
                 select mapping,actor_id,recorded_at,body from display_record
                 where merchant_id = ? and store_id = ? and workspace = 'PRODUCT' and object_id = ?
@@ -153,7 +174,7 @@ public class DisplayDesk {
     private State state(Map<String, Board> boards, String mapping, boolean duplicate) {
         var board = boards.get(mapping);
         return new State(mapping, board.version, boards.values().stream().map(Board::coverage).toList(),
-                board.records.values().stream().map(GoalRecord::item).toList(), duplicate);
+                board.records.values().stream().map(g -> g.item(board.material, board.listing)).toList(), duplicate);
     }
 
     private UUID authorize(ObjectKey material, Change command) {
@@ -238,8 +259,26 @@ public class DisplayDesk {
             review = new DisplayReview(listing, target, null);
         }
 
-        Item item() {
-            return new Item(id, target, review.finding(), until, history);
+        Item item(ObjectKey material, Listing listing) {
+            var observed = observation(material, listing);
+            return new Item(id, target, review.finding(), until, history,
+                    observed == null ? null : observed.reference());
+        }
+
+        Observation observation(ObjectKey material, Listing listing) {
+            var evidence = review.currentObservation();
+            if (until != null || evidence == null) return null;
+            // Replays use the original step, including when a goal inherits an earlier observation.
+            var step = history.stream().filter(s -> s.evidence() == evidence).findFirst().orElseThrow();
+            // Stable locator only, never an access token. Scope even identical client IDs to their ledger.
+            String scope = material.merchantId() + "/" + material.storeId() + "/" + material.objectId()
+                    + "/" + listing.mapping() + "/" + id + "/" + step.version();
+            UUID reference = UUID.nameUUIDFromBytes(scope.getBytes(StandardCharsets.UTF_8));
+            var found = review.finding();
+            return new Observation(reference, step.version(), listing, target.location(), target.locale(),
+                    target.goal(), target.revision(), target.expected(), evidence.observedRevision(), evidence.method(),
+                    evidence.sourceRevision(), evidence.observedAt(), evidence.receivedAt(), evidence.value(),
+                    evidence.coverage(), found.current(), found.display());
         }
 
         void log(long version, UUID actor, Instant at, Change command, String note, boolean historyOnly) {
@@ -271,6 +310,7 @@ public class DisplayDesk {
     }
 
     private static class Board {
+        final ObjectKey material;
         final Listing listing;
         final Map<UUID, GoalRecord> records = new LinkedHashMap<>();
         final Map<Place, Timeline> positions = new HashMap<>();
@@ -278,7 +318,8 @@ public class DisplayDesk {
         final Map<EventKey, List<Evidence>> invalidTimes = new HashMap<>();
         long version;
 
-        Board(Listing listing) {
+        Board(ObjectKey material, Listing listing) {
+            this.material = material;
             this.listing = listing;
         }
 
