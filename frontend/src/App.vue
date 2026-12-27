@@ -21,23 +21,18 @@ import AiRuntimePanel from './features/settings/AiRuntimePanel.vue'
 import ConnectorPanel from './features/settings/ConnectorPanel.vue'
 import TaskDetail from './features/desk/TaskDetail.vue'
 import { pages, people, searchTasks, shops, type Actor, type Market } from './features/desk/model'
-import { previewShops, visibleTasks } from './features/desk/preview'
+import { createPreviewScope, previewShops, visibleTasks } from './features/desk/preview'
 import { listLink, readRoute, recordLink } from './features/desk/navigation'
 import './workbench.css'
 
 const icons = { inbox: Files, goods: Box, cases: ChatLineRound, settings: Setting }
 const kinds = { 规格差异: Switch, 客户来信: ChatLineRound, 图片纠正: Picture, 多语文案: Tickets }
 
-function preference<T extends string>(key: string, options: readonly T[], fallback: T) {
-  try {
-    const saved = sessionStorage.getItem('demo.' + key)
-    return options.find(value => value === saved) ?? fallback
-  } catch { return fallback }
-}
-
 const { enabled: shared, desk, busy, notice, signIn, signOut, reload, submit, resource, downloadFile, caseResource, caseFile } = useDesk()
 const actors = Object.keys(people) as Actor[]
-const actor = ref(preference('actor', actors, 'op'))
+const previewScope = createPreviewScope()
+const [savedActor, savedMarket] = shared ? [] : previewScope.read('open')
+const actor = ref(actors.find(key => key === savedActor) ?? 'op')
 const member = computed(() => desk.value?.actor ?? actor.value)
 const merchant = computed(() => desk.value?.merchant ?? '海岬家居')
 const granted = computed(() => shared ? [...new Set(desk.value?.tasks.map(t => t.shop))] : previewShops[actor.value])
@@ -51,7 +46,7 @@ const markets = computed<Market[]>(() => {
   const allowed = granted.value
   return allowed.length > 1 ? ['all', ...allowed] : [...allowed]
 })
-const market = ref<Market>(shared ? 'all' : preference('market', markets.value, markets.value[0] ?? 'all'))
+const market = ref<Market>(markets.value.find(key => key === savedMarket) ?? markets.value[0] ?? 'all')
 const route = ref(readRoute(location.hash))
 const page = computed(() => route.value.page)
 const heading = computed(() => page.value === 'health' ? '服务状态' : pages[page.value])
@@ -165,10 +160,7 @@ function changeScope(source: 'actor' | 'market') {
   const path = listLink(page.value, source === 'market' && route.value.mine)
   history.replaceState(null, '', path)
   route.value = readRoute(path)
-  try {
-    sessionStorage.setItem('demo.actor', actor.value)
-    sessionStorage.setItem('demo.market', market.value)
-  } catch { /* The selection still works in memory. */ }
+  previewScope.save(actor.value, market.value)
 }
 
 // Do not freeze preview content that may be out of scope when this document returns.
@@ -178,10 +170,10 @@ function hidePreview(event: PageTransitionEvent) {
 
 function restorePreview(event: PageTransitionEvent) {
   if (!event.persisted) return
-  // Revalidate the original link like a fresh visit. Only user changes replace it.
-  actor.value = preference('actor', actors, actor.value)
+  const [nextActor, nextMarket] = previewScope.read('restore')
+  actor.value = actors.find(key => key === nextActor) ?? actor.value
   const fallback = markets.value.includes(market.value) ? market.value : markets.value[0] ?? 'all'
-  market.value = preference('market', markets.value, fallback)
+  market.value = markets.value.find(key => key === nextMarket) ?? fallback
   query.value = ''
   route.value = readRoute(location.hash)
   cached.value = false

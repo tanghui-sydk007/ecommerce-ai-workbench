@@ -2,7 +2,7 @@ import { createApp, nextTick } from 'vue'
 import { afterEach, expect, it, vi } from 'vitest'
 import App from './App.vue'
 import { searchTasks, type Actor } from './features/desk/model'
-import { previewShops, visibleTasks } from './features/desk/preview'
+import { createPreviewScope, previewShops, visibleTasks } from './features/desk/preview'
 import { readRoute, recordLink } from './features/desk/navigation'
 
 let app: ReturnType<typeof createApp>
@@ -134,6 +134,94 @@ it.each([
   expect(document.title).toBe('AI 运营工作台')
   expect(sessionStorage.getItem('demo.actor')).toBe(actor)
   expect(sessionStorage.getItem('demo.market')).toBe(market)
+})
+
+async function withFullStorage(action: () => void | Promise<void>) {
+  const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+    throw new DOMException('full', 'QuotaExceededError')
+  })
+  try {
+    await action()
+    expect(write).toHaveBeenCalled()
+  } finally {
+    write.mockRestore()
+  }
+}
+
+async function restoreCachedPage(whileAway?: () => void) {
+  window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }))
+  await nextTick()
+  whileAway?.()
+  window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))
+  await nextTick()
+}
+
+it.each(['guest', 'admin', 'cs'] as const)('保存失败后恢复缓存页不回到旧身份 %s', async role => {
+  mount('#/inbox')
+  await choose('切换演示身份', 'qa')
+  await choose('切换演示身份', 'op')
+  await withFullStorage(() => choose('切换演示身份', role))
+  await restoreCachedPage()
+  expect(document.querySelector<HTMLSelectElement>('[aria-label="切换演示身份"]')?.value).toBe(role)
+  expect(document.querySelector('a[href*="JP-"]')).toBeNull()
+  if (role === 'cs') expect(document.querySelectorAll('.task')).toHaveLength(3)
+  else expect(document.querySelector('article, .task, .counter, .results a')).toBeNull()
+
+  await choose('切换演示身份', 'qa')
+  app.unmount()
+  history.replaceState(null, '', '#/cases/JP-024')
+  app = createApp(App)
+  app.mount(document.body)
+  expect(document.querySelector<HTMLSelectElement>('[aria-label="切换演示身份"]')?.value).toBe('qa')
+  expect(document.querySelector('article')?.textContent).toContain('JP-024')
+})
+
+it('保存店铺失败后保留本页范围，另一页后来成功切到访客仍生效', async () => {
+  mount('#/inbox?mine=1')
+  await choose('店铺范围', 'jp')
+  await withFullStorage(() => choose('店铺范围', 'us'))
+  await restoreCachedPage()
+  expect(location.hash).toBe('#/inbox?mine=1')
+  expect(document.querySelector('.breadcrumb')?.textContent).toContain('US-103')
+  expect(document.querySelector('a[href*="JP-"]')).toBeNull()
+  await restoreCachedPage(() => createPreviewScope().save('guest', 'all'))
+  expect(document.body.textContent).toContain('当前身份没有业务权限')
+  expect(document.querySelector('article, .task, .results a')).toBeNull()
+})
+
+it('首次打开时无法预留空间也保留原来的受限身份', async () => {
+  sessionStorage.setItem('demo.actor', 'guest')
+  await withFullStorage(() => {
+    history.replaceState(null, '', '#/cases/JP-024')
+    app = createApp(App)
+    app.mount(document.body)
+  })
+  expect(document.body.textContent).toContain('当前身份没有业务权限')
+  expect(document.querySelector('article, .task, .results a')).toBeNull()
+})
+
+it('首访前已满时保留完整的有权偏好，其他文档随后切到访客也能收窄', async () => {
+  sessionStorage.setItem('demo.actor', 'op')
+  sessionStorage.setItem('demo.market', 'jp')
+  await withFullStorage(() => {
+    history.replaceState(null, '', '#/cases/JP-024')
+    app = createApp(App)
+    app.mount(document.body)
+  })
+  await restoreCachedPage()
+  expect(document.querySelector('article')?.textContent).toContain('JP-024')
+  expect(document.querySelector('a[href*="US-103"]')).toBeNull()
+  await restoreCachedPage(() => createPreviewScope().save('guest', 'all'))
+  expect(document.querySelector('article, .task, .results a')).toBeNull()
+  expect(document.title).toBe('AI 运营工作台')
+})
+
+it('旧缓存页已无法确认当前范围时不恢复旧详情', async () => {
+  mount('#/cases/JP-024')
+  expect(document.querySelector('article')).not.toBeNull()
+  await restoreCachedPage(() => sessionStorage.clear())
+  expect(document.querySelector('article, .task, .results a')).toBeNull()
+  expect(document.title).toBe('AI 运营工作台')
 })
 
 it('恢复可见范围后仍能从原详情返回筛选列表', async () => {

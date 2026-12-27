@@ -1,4 +1,4 @@
-import type { Actor, Market, Shop, Task } from './model'
+import { people, shops, type Actor, type Market, type Shop, type Task } from './model'
 
 // Local preview only. Collaborative tasks and scope come from the server.
 export const previewShops: Record<Actor, readonly Shop[]> = {
@@ -7,6 +7,61 @@ export const previewShops: Record<Actor, readonly Shop[]> = {
   qa: ['us', 'jp'],
   admin: [],
   guest: [],
+}
+
+// Reserve one fixed-width entry per tab. Replacing it never needs additional
+// quota, even when changing from a short actor name to a longer one.
+const scopeKey = 'demo.scope'
+const longestKey = (values: object) => Math.max(...Object.keys(values).map(key => key.length))
+const scopeWidth = longestKey(people) + 1 + longestKey(shops)
+
+export function createPreviewScope() {
+  // Ignore only the stale value left by a failed write in this document.
+  // Another document in this tab may subsequently save a new restriction.
+  let stale: string | null | undefined
+  let legacyOnly = false
+
+  function read(mode: 'open' | 'restore') {
+    try {
+      const saved = sessionStorage.getItem(scopeKey)
+      if (saved === stale) return []
+      stale = undefined
+      if (saved !== null) legacyOnly = false
+      if (saved?.trim()) return saved.trimEnd().split(':')
+
+      const legacy = [sessionStorage.getItem('demo.actor'), sessionStorage.getItem('demo.market')]
+      if (saved === null) {
+        // If no entry could be reserved at startup, an intact legacy pair
+        // is still valid. A missing record after a successful save is not.
+        if (mode === 'restore') return legacyOnly && legacy.every(Boolean) ? legacy : ['guest']
+        try { sessionStorage.setItem(scopeKey, ' '.repeat(scopeWidth)) }
+        catch { legacyOnly = true }
+      }
+      return legacy
+    } catch {
+      return mode === 'restore' && stale === undefined ? ['guest'] : []
+    }
+  }
+
+  function save(actor: Actor, market: Market) {
+    let previous: string | null = null
+    try {
+      previous = sessionStorage.getItem(scopeKey)
+      if (previous === null && sessionStorage.getItem('demo.actor') && sessionStorage.getItem('demo.market')) {
+        // When the store was already full at startup, the two superseded
+        // preferences together have enough room for the new selection.
+        sessionStorage.removeItem('demo.actor')
+        sessionStorage.removeItem('demo.market')
+      }
+      sessionStorage.setItem(scopeKey, (actor + ':' + market).padEnd(scopeWidth))
+      legacyOnly = false
+      stale = undefined
+    } catch {
+      stale = previous
+    }
+  }
+
+  return { read, save }
 }
 
 const oldBatch = {
