@@ -285,6 +285,19 @@ def exercise(browser, port, users):
     return result
 
 
+def revoke_japan(project, tenant):
+    assert project.temporary
+    sql = f"""BEGIN;
+        SET LOCAL workbench.merchant = '{UUID(tenant)}';
+        SET LOCAL workbench.subject = '{UUID(int=1)}';
+        DELETE FROM object_access WHERE merchant_id = '{UUID(tenant)}' AND subject_id = '{UUID(int=1)}'
+          AND workspace = 'PRODUCT' AND store_id = '{UUID(int=9)}' AND object_id = '{UUID(int=7)}';
+        COMMIT;"""
+    result = project.compose("exec", "-T", "postgres", "psql", "-X", "-v", "ON_ERROR_STOP=1",
+                             "-U", "workbench_migrator", "-d", "workbench", "-c", sql, capture=True)
+    assert "DELETE 5" in result.stdout
+
+
 def restart(browser, project, port, users, tenant, saved):
     owner, peer = users["EASTOP"], users["EASTCS"]
     start = perf_counter()
@@ -310,16 +323,7 @@ def restart(browser, project, port, users, tenant, saved):
     enter(second)
     second.locator(".shops button").filter(has_text="L-US").click()
     expect(second.locator('.shops [aria-pressed=true]')).to_contain_text("L-US")
-    assert project.temporary
-    sql = f"""BEGIN;
-        SET LOCAL workbench.merchant = '{UUID(tenant)}';
-        SET LOCAL workbench.subject = '{UUID(int=1)}';
-        DELETE FROM object_access WHERE merchant_id = '{UUID(tenant)}' AND subject_id = '{UUID(int=1)}'
-          AND workspace = 'PRODUCT' AND store_id = '{UUID(int=9)}' AND object_id = '{UUID(int=7)}';
-        COMMIT;"""
-    result = project.compose("exec", "-T", "postgres", "psql", "-X", "-v", "ON_ERROR_STOP=1",
-                             "-U", "workbench_migrator", "-d", "workbench", "-c", sql, capture=True)
-    assert "DELETE 5" in result.stdout
+    revoke_japan(project, tenant)
     demo.request(port, owner, READ, expected=403)
     demo.request(port, owner, PATH, command(0, "CREATE", target=samples()[0]), 403)
     button(second, "重新读取").click()

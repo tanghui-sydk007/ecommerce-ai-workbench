@@ -12,6 +12,7 @@ import io.github.aiops.workbench.content.CopyDesk.Operation;
 import io.github.aiops.workbench.content.CopyDesk.State;
 import io.github.aiops.workbench.content.CopyRules.Draft;
 import io.github.aiops.workbench.content.CopyRules.Line;
+import io.github.aiops.workbench.content.CutoverChecklist;
 import io.github.aiops.workbench.facts.FactImports;
 import io.github.aiops.workbench.facts.FactParser.Format;
 import io.github.aiops.workbench.facts.FactQuery;
@@ -94,6 +95,48 @@ class R1aCopyIT extends R1aFixture {
 
     private static Line line(State state, String field) {
         return state.report().lines().stream().filter(l -> l.field().equals(field)).findFirst().orElseThrow();
+    }
+
+    private CutoverChecklist.Row japaneseRow(String field) {
+        return copies.cutover(target).shops().stream().filter(s -> s.listing().mapping().equals(JP))
+                .flatMap(s -> s.rows().stream()).filter(r -> r.field().equals(field)).findFirst().orElseThrow();
+    }
+
+    @Test
+    void cutoverRespectsOnlyTheCurrentConfirmationEvenWhenTheNextReportIsIdentical() {
+        approved();
+        var reviewer = copyReviewer();
+        var alias = new Draft("コードホルダー B型", "", MANUAL.spec(), MANUAL.condition());
+        var saved = save(JP, 0, alias);
+        assertEquals("REVIEW", line(saved, "title").status());
+        assertEquals(CutoverChecklist.Action.NEEDS_EVIDENCE, japaneseRow("title").action());
+        login(reviewer);
+        assertTrue(act(JP, saved.version(), Operation.CONFIRM).confirmed());
+        assertThrows(AccessDeniedException.class, () -> copies.cutover(target));
+        login(editor);
+        var ready = copies.read(target, JP);
+        assertTrue(ready.exportReady());
+        var confirmed = japaneseRow("title");
+        assertEquals(CutoverChecklist.Action.KEEP, confirmed.action());
+        assertTrue(confirmed.reason().contains("已确认"));
+        var changed = save(JP, ready.version(), new Draft(alias.title(), "", MANUAL.spec(),
+                "天板の縁と裏面の構造、取り付けスペースをご確認ください。"));
+        assertEquals(ready.report(), changed.report());
+        assertFalse(changed.confirmed());
+        assertEquals(CutoverChecklist.Action.NEEDS_EVIDENCE, japaneseRow("title").action());
+    }
+
+    @Test
+    void cutoverIdentifiesMissingInstallationTextEvenWhenTheSpecificationIsValid() {
+        approved();
+        var incomplete = save(JP, 0, new Draft(MANUAL.title(), "", MANUAL.spec(), ""));
+        blocked(incomplete, "condition");
+        assertEquals(CutoverChecklist.Action.KEEP, japaneseRow("spec").action());
+        var reminder = japaneseRow("condition");
+        assertEquals(CutoverChecklist.Action.CHANGE, reminder.action());
+        for (var term : List.of("桌沿", "底部", "安装空间")) assertTrue(reminder.reason().contains(term));
+        save(JP, incomplete.version(), MANUAL);
+        assertEquals(CutoverChecklist.Action.KEEP, japaneseRow("condition").action());
     }
 
     private void blocked(State state, String field) {

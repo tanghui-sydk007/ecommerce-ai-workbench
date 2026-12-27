@@ -193,14 +193,111 @@ def mixed(browser, port, users, rows):
     print("修正后 8 处保留。美店混供只把参数列为缺证，日店不变。", flush=True)
 
 
+def recheck(browser, port, op, project, tenant):
+    """Collect all four outcomes on the same saved copies before comparing with the expected result."""
+    page = login(browser, port, op, "goods/US-103?panel=content")
+    shop = page.get_by_label("文案店铺")
+    title = page.get_by_label("标题", exact=True)
+    jp = page.locator('[data-shop="L-JP"]')
+    params = page.get_by_label("参数", exact=True)
+    condition = page.get_by_label("使用限制", exact=True)
+    original = demo.request(port, op, products.COPIES + "?mapping=L-JP")
+    marker = "手直し中・未保存"
+    alias = "コードホルダー B型"
+
+    def select(mapping):
+        shop.select_option(mapping)
+        expect(shop).to_have_value(mapping)
+        ui.ready(page)
+
+    def compare(label):
+        with page.expect_response("**/api/demo/" + CHECK) as response:
+            button(page, "换批清单").click()
+        expect(jp).to_be_visible()
+        capture(page, label)
+        rows = next(s["rows"] for s in response.value.json()["shops"] if s["listing"]["mapping"] == "L-JP")
+        button(jp, "核对本站稿").click()
+        expect(shop).to_have_value("L-JP")
+        return {r["field"]: r for r in rows}
+
+    select("L-JP")
+    title.fill(marker)
+    compare("unsaved")
+    expect(title).to_have_value(marker)
+    button(page, "换批清单").click()
+    page.locator('[data-shop="L-US"]').get_by_role("link", name="查旧单").click()
+    expect(page.get_by_label("查询情形")).to_have_value("OWNED")
+    button(page, "09:06:00").click()
+    assert products.post(page, "查询依据", "resolve")["pending"]
+    page.go_back()
+    expect(shop).to_be_visible()
+    returned = shop.input_value()
+    if returned != "L-JP":
+        select("L-JP")
+    kept = title.input_value() == marker
+    capture(page, "return-from-order")
+    assert demo.request(port, op, products.COPIES + "?mapping=L-JP") == original
+    print("直接核稿保留手改。查旧单返回", returned, "手改保留", kept, "服务端稿件未写入。", flush=True)
+
+    title.fill(alias)
+    assert not products.post(page, "保存并校验", "copies")["confirmed"]
+    assert compare("before-confirm")["title"]["action"] == "NEEDS_EVIDENCE"
+    button(page, "复核此版").click()
+    approved = products.post(page, "确认此版", "copies")
+    assert approved["confirmed"] and approved["exportReady"]
+    checked = compare("after-confirm")["title"]
+    print("别名标题，确认前缺证，确认可导出后", checked["action"], flush=True)
+
+    condition.fill("")
+    blocked = products.post(page, "保存并校验", "copies")
+    assert blocked["report"]["blocked"] and not blocked["confirmed"]
+    incomplete = compare("missing-installation")
+    assert incomplete["spec"]["action"] == "KEEP" and incomplete["title"]["action"] == "NEEDS_EVIDENCE"
+    reminder = incomplete["condition"]
+    params.fill("")
+    title.fill(original["draft"]["title"])
+    assert not products.post(page, "保存并校验", "copies")["report"]["blocked"]
+    assert all(r["action"] == "KEEP" for r in compare("color-only").values())
+    print("缺安装提醒", reminder["action"], "仅写颜色 4 处保留。", flush=True)
+
+    select("L-US")
+    title.fill("US unsaved edit")
+    select("L-JP")
+    title.fill(marker)
+    button(page, "换批清单").click()
+    expect(jp).to_be_visible()
+    display.revoke_japan(project, tenant)
+    button(page, "重新核对").click()
+    expect(jp).to_have_count(0)
+    expect(page.locator('[data-shop="L-US"]')).to_be_visible()
+    with page.expect_response(lambda r: ("/api/demo/" + products.COPIES) in r.url) as response:
+        button(page, "返回文案与交付").click()
+    result = response.value
+    if result.ok:
+        expect(shop).to_have_value("L-US")
+        expect(title).to_have_value("US unsaved edit")
+        expect(page.locator("option[value='L-JP']")).to_have_count(0)
+        capture(page, "remaining-shop")
+    else:
+        expect(page.locator("input[type=password]")).to_be_visible()
+    print("撤销日店后顶部返回", result.url.split("/copies")[-1], result.status,
+          "回到登录页", bool(page.locator("input[type=password]").count()), flush=True)
+    page.close()
+    assert returned == "L-JP" and kept
+    assert checked["action"] == "KEEP" and "已确认" in checked["reason"]
+    assert reminder["action"] == "CHANGE" and all(word in reminder["reason"] for word in ("桌沿", "底部", "安装空间"))
+    assert result.ok
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--jar", type=Path, default=ROOT / dev.JAR, help="需复核的本机合包")
     parser.add_argument("--chromium", help="本机 Chromium 可执行文件")
     args = parser.parse_args()
     if not __debug__:
         sys.exit("请勿禁用 Python 断言。")
     env = toolchain.environment()
-    jar = ROOT / dev.JAR
+    jar = args.jar.resolve()
     dev.check_jar(jar)
     expect.set_options(timeout=16000)
     toolchain.check(env, docker=True, runtime_only=True)
@@ -222,6 +319,7 @@ def main():
                 products.check_impact(browser, port, users, originals)
                 handoff = us_field(browser, port, users, project, settings["SPRING_FLYWAY_PLACEHOLDERS_EAST"])
                 mixed(browser, port, users, rows)
+                recheck(browser, port, users["EASTOP"], project, settings["SPRING_FLYWAY_PLACEHOLDERS_EAST"])
             with smoke.running(jar, toolchain.java(env), env | db | settings) as port:
                 path, cited = handoff
                 assert demo.request(port, users["EASTOP"], path) == cited

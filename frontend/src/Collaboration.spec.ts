@@ -142,6 +142,57 @@ it('文案复核人只看到获权入口，从审定旧链接返回事项后仍�
   ])
 })
 
+it('查旧单往返只在当前事项内保留分店手改，不写浏览器存储，换人或离开事项后丢弃', async () => {
+  const listings = ['L-US', 'L-JP'].map(mapping => ({ mapping, sku: 'CABLE-01', variant: 'B' }))
+  const saved = (mapping: string) => Response.json({
+    mapping, listings, version: 1, draftVersion: 1, runs: [], deliveries: [],
+    draft: { title: mapping + ' 已保存', feature: '', spec: '', condition: '' },
+  })
+  const content = '#/goods/US-103?panel=content'
+  const title = () => find<HTMLTextAreaElement>('textarea[aria-label="标题"]').value
+  async function go(hash: string) {
+    history.replaceState(null, '', hash)
+    window.dispatchEvent(new HashChangeEvent('hashchange'))
+    await settle()
+  }
+  api.mockImplementation(async path => {
+    const url = String(path)
+    if (url.endsWith('/desk')) return response()
+    if (url.includes('/review?')) return Response.json({ mapping: 'L-US', listings, imports: { candidates: [] },
+      proofs: [], reviews: { decisions: [] }, supply: { windows: [] } })
+    if (url.endsWith('/cutover')) return Response.json({ checkedAt: at,
+      shops: listings.map(listing => ({ listing, supply: null, draftVersion: 1, rows: [] })) })
+    return saved(url.endsWith('mapping=L-JP') ? 'L-JP' : 'L-US')
+  })
+  history.replaceState(null, '', '/?demo=1' + content)
+  sessionStorage.setItem('workbench.collaboration', code)
+  mount()
+  await settle()
+  const select = find<HTMLSelectElement>('[aria-label="文案店铺"]')
+  select.value = 'L-JP'
+  select.dispatchEvent(new Event('change'))
+  await settle()
+  await edit('日文手改')
+  click('换批清单')
+  await settle()
+  await go(find<HTMLAnchorElement>('[data-shop="L-US"] a[href*="OWNED"]').hash)
+  expect(find<HTMLSelectElement>('[aria-label="查询情形"]').value).toBe('OWNED')
+  expect(document.body.textContent).not.toContain('日文手改')
+  expect(JSON.stringify([localStorage, sessionStorage])).not.toContain('日文手改')
+  await go(content)
+  expect(title()).toBe('日文手改')
+  expect(api.mock.calls.every(([, init]) => init?.method === 'GET')).toBe(true)
+  task = { ...task, owner: 'cs', revision: 3 }
+  await go(content)
+  expect(title()).toBe('L-US 已保存')
+  task = { ...task, owner: 'op', revision: 4 }
+  await go(content)
+  await edit('美店手改')
+  await go('#/goods')
+  await go(content)
+  expect(title()).toBe('L-US 已保存')
+})
+
 it.each([403, 409])('文件返回 %i 后只重查稿件，保留获权店铺未保存内容，读取也被拒时清空', async status => {
   const report = { ruleVersion: 'test', blocked: false, lines: [] }
   const file = { id: 'test-file', draftVersion: 1, name: 'JP.txt', at, actorId: 'author',

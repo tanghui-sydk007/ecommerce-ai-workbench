@@ -128,6 +128,35 @@ it('换批只查已保存稿，返回后未保存的编辑仍在，失权清空�
   expect(find('[role=alert]').textContent).toContain('未读到清单')
 })
 
+it('清单撤销原店后顶部返回只读仍获权的店铺，保留本站编辑并丢弃已撤权编辑', async () => {
+  const us = snapshot({ listings: snapshot().listings.slice(0, 1) })
+  const jp = snapshot({ mapping: 'L-JP', draft: japanese })
+  await mount()
+  await type('标题', 'US unsaved')
+  await switchTo(jp)
+  await type('标题', 'JP unsaved')
+  const shops = jp.listings.map(listing => ({ listing, supply: null, draftVersion: 1, rows: [] }))
+  checklist.mockResolvedValueOnce({ checkedAt: at, shops })
+    .mockResolvedValueOnce({ checkedAt: at, shops: shops.slice(0, 1) })
+  click('换批清单')
+  await settle()
+  click('重新核对')
+  await settle()
+  expect(document.querySelector('[data-shop=L-JP]')).toBeNull()
+  const history = find<HTMLAnchorElement>('header a:last-of-type').href
+  load.mockResolvedValueOnce(us)
+  click('返回文案与交付')
+  await settle()
+  expect(load).toHaveBeenLastCalledWith('L-US')
+  expect(history).toContain('mapping=L-US')
+  expect(textarea('标题').value).toBe('US unsaved')
+  load.mockResolvedValueOnce(snapshot())
+  task.value = { ...original }
+  await settle()
+  await switchTo(jp)
+  expect(textarea('标题').value).toBe(japanese.title)
+})
+
 it('返回文案前按当前授权读取，不显示已撤权店铺的旧文案或交付详情', async () => {
   const original = snapshot({ mapping: 'L-JP', draft: japanese, deliveries: [delivery] })
   const directory = original.listings.map(listing => ({ listing, missing: 0, match: 0, mismatch: 0, pending: 0 }))
