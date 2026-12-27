@@ -338,10 +338,16 @@ def check_retry(browser, origin, saved, local):
         check_titles(page, session, "我的待办 · AI 运营工作台")
 
 
-def check_recreated(browser, origin, cached, saved):
+def check_recreated(browser, origin, cached, saved, tight=False):
     # New document removes the preference and explicitly saves the original shop.
     with desktop(browser, origin) as (page, session):
         page.add_init_script("addEventListener('pageshow', e => { window.restored = e.persisted })")
+        if tight:
+            page.goto(origin + "/assets/")
+            # Leave exactly enough space for the key and two code units.
+            page.evaluate("sessionStorage.setItem('pad', 'x'.repeat(9))")
+            fill_session_storage(page)
+            page.evaluate("sessionStorage.removeItem('pad')")
         page.goto(origin + "/#/inbox")
         market = page.get_by_label("店铺范围")
         market.select_option(saved)
@@ -349,8 +355,10 @@ def check_recreated(browser, origin, cached, saved):
         expect(page.locator(".task")).to_have_count(5)
         page.goto(origin + "/index.html#/inbox")
         expect(market).to_have_value(saved)
+        market.select_option("all")
         page.evaluate("sessionStorage.removeItem('demo.scope')")
         market.select_option(saved)
+        assert page.evaluate("!!sessionStorage.getItem('demo.scope')?.trim()"), "选择仅停留在本页"
         page.reload()
         expect(market).to_have_value(saved)
         page.go_back(wait_until="commit" if cached else "load")
@@ -438,10 +446,36 @@ def check_missing_reload(browser, origin, choice):
         check_titles(page, session, "问题处理 · AI 运营工作台")
 
 
+def check_failed_identity(browser, origin, cached):
+    # A readable but stale preference must not revive a different identity.
+    with desktop(browser, origin) as (page, session):
+        page.add_init_script("addEventListener('pageshow', e => { window.restored = e.persisted })")
+        page.goto(origin + "/#/inbox")
+        page.get_by_label("店铺范围").select_option("jp")
+        actor = page.get_by_label("切换演示身份")
+        fail_selection(page, actor, "guest")
+        page.goto(origin + "/index.html#/inbox")
+        expect(actor).to_have_value("guest")
+        expect(page.get_by_text("重新选择", exact=False)).to_be_visible()
+        expect(page.locator("article, .task, .counter, .results a")).to_have_count(0)
+        actor.select_option("cs")
+        page.go_back(wait_until="commit" if cached else "load")
+        assert page.evaluate("window.restored") is cached
+        expect(actor).to_have_value("cs")
+        expect(page.get_by_label("店铺范围")).to_have_value("us")
+        expect(page.locator(".task")).to_have_count(3)
+        expect(page.locator('a[href*="JP-"]')).to_have_count(0)
+        check_titles(page, session, "我的待办 · AI 运营工作台")
+
+
 def check_scope_history(browser, origin, cached):
+    check_failed_identity(browser, origin, cached)
+    print(cached, "身份保存失败后跨页提示与重新确认核验通过")
     for saved in ("us", "jp"):
         check_recreated(browser, origin, cached, saved)
         print(saved, cached, "删除后重新保存原店核验通过")
+    check_recreated(browser, origin, cached, "us", tight=True)
+    print(cached, "仅能保存短记录时删后重存核验通过")
     for change in (True, False):
         check_no_slot(browser, origin, cached, change)
         print(change, cached, "无保存空间时跨文档返回核验通过")
