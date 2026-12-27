@@ -701,21 +701,27 @@ def check_missing_confirmation(browser, origin, cached, lost):
         check_fresh_detail(page, session, origin)
 
 
-def check_compact_selection(browser, origin, cached, action):
+def check_compact_selection(browser, origin, cached, action, key="demo.scope"):
     with desktop(browser, origin) as (page, session):
-        if action in ("failed", "full"):
+        if action in ("failed", "full", "saved"):
             page.add_init_script("Object.defineProperty(window, 'navigation', {value: undefined})")
         page.add_init_script("addEventListener('pageshow', e => { window.restored = e.persisted })")
         page.goto(origin + "/assets/")
-        # Leave room for the actual two-unit record, then free the filler.
-        page.evaluate("sessionStorage.setItem('pad', 'x'.repeat(9))")
+        # Leave room for the two-unit record or only an old preference.
+        if key == "demo.scope":
+            page.evaluate("sessionStorage.setItem('pad', 'x'.repeat(9))")
+        else:
+            page.evaluate("k => sessionStorage.setItem(k, k === 'demo.actor' ? 'op' : 'us')", key)
         fill_session_storage(page)
         page.evaluate("sessionStorage.removeItem('pad')")
         page.goto(origin + "/#/inbox")
         page.get_by_label("店铺范围").select_option("jp")
-        assert page.evaluate("sessionStorage.getItem('demo.scope')?.length === 2")
+        assert page.evaluate("""key => {
+            const value = sessionStorage.getItem(key)
+            return value?.length === 2 && value.charCodeAt(0) === 0xe002
+        }""", key)
         free_space = "Object.keys(sessionStorage).filter(k => k.length === 1).forEach(k => sessionStorage.removeItem(k))"
-        if action != "full":
+        if action not in ("full", "saved"):
             page.evaluate(free_space)
         open_detail(page, "JP-024")
         if action == "legacy":
@@ -726,15 +732,20 @@ def check_compact_selection(browser, origin, cached, action):
             expect(page.get_by_label("店铺范围")).to_have_value("jp")
             if action in ("failed", "full"):
                 fail_selection(page, page.get_by_label("切换演示身份"), "guest")
+            elif action == "saved":
+                page.get_by_label("切换演示身份").select_option("guest")
         page.go_back(wait_until="commit" if cached else "load")
         assert page.evaluate("window.restored") is cached
         if action:
-            check_hidden(page, session, prompt=True)
-            if action == "full":
+            failed = action != "saved"
+            check_hidden(page, session, prompt=failed)
+            if action in ("full", "saved"):
                 page.goto(origin + "/index.html#/cases/JP-024")
-                check_hidden(page, session, prompt=True)
+                check_hidden(page, session, prompt=failed)
+                if not failed:
+                    expect(page.get_by_text("重新选择", exact=False)).to_have_count(0)
                 page.evaluate(free_space)
-            check_fresh_detail(page, session, origin)
+            check_fresh_detail(page, session, origin, prompt=failed)
         else:
             page.reload()
             expect(page.locator(".task")).to_have_count(2)
@@ -900,6 +911,10 @@ def check_scope_history(browser, origin, cached):
     for action in ("legacy", "failed", "full", None):
         check_compact_selection(browser, origin, cached, action)
         print(cached, action, "紧凑记录切换和正常对照核验通过")
+    for key in ("demo.actor", "demo.market"):
+        for action in ("full", "saved"):
+            check_compact_selection(browser, origin, cached, action, key)
+            print(cached, key, action, "旧键紧凑选择在满额下的跨页核验通过")
     for case in CROSS_PAGE_CASES:
         check_cross_page(browser, origin, cached, *case)
         print(cached, case, "跨页恢复、刷新与正常访问核验通过")
