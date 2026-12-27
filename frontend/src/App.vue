@@ -216,7 +216,7 @@ onUnmounted(() => {
         <span v-else-if="desk && shopNames">{{ shopNames }}</span>
         <label v-else-if="markets.length" class="choice">
           {{ shops[market] }}<ArrowDown v-if="markets.length > 1" />
-          <select v-model="market" aria-label="店铺范围" :disabled="markets.length === 1"
+          <select v-model="market" autocomplete="off" aria-label="店铺范围" :disabled="markets.length === 1"
                   @change="changeScope('market')">
             <option v-for="shop in markets" :key="shop" :value="shop">{{ shops[shop] }}</option>
           </select>
@@ -234,7 +234,7 @@ onUnmounted(() => {
       </div>
       <label v-else class="choice identity">
         <b class="avatar">{{ profile.name[0] }}</b><span>{{ profile.name }} · </span>{{ profile.role }}<ArrowDown />
-        <select v-model="actor" @change="changeScope('actor')" aria-label="切换演示身份">
+        <select v-model="actor" autocomplete="off" @change="changeScope('actor')" aria-label="切换演示身份">
           <option v-for="(person, key) in people" :key="key" :value="key">{{ person.name }} · {{ person.role }}</option>
         </select>
       </label>
@@ -373,7 +373,8 @@ onUnmounted(() => {
       <section>
         <div class="dialog-head">
           <Search />
-          <input v-model="query" aria-label="搜索任务、SKU 或编号" placeholder="输入任务、SKU 或编号" autofocus />
+          <input v-model="query" autocomplete="off" aria-label="搜索任务、SKU 或编号"
+                 placeholder="输入任务、SKU 或编号" autofocus />
           <button aria-label="关闭搜索" @click="search?.close()"><Close /></button>
         </div>
         <div class="results">

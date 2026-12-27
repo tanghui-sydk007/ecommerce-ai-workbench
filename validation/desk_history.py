@@ -79,7 +79,7 @@ def open_detail(page, code):
     expect(page.locator("article .breadcrumb")).to_contain_text("问题处理 · " + code)
 
 
-def check_restored_page(browser, origin, scope):
+def check_restored_page(browser, origin, scope, *, cached):
     with desktop(browser, origin) as (page, session):
         page.add_init_script("""addEventListener('pageshow', e => {
             window.restored = e.persisted
@@ -97,9 +97,10 @@ def check_restored_page(browser, origin, scope):
             page.get_by_label("店铺范围").select_option("us")
         check_titles(page, session, "我的待办 · AI 运营工作台")
 
-        page.go_back(wait_until="commit")
+        page.go_back(wait_until="commit" if cached else "load")
         expect(page).to_have_url(link)
-        assert page.evaluate("window.restored"), "未命中前进后退缓存"
+        assert page.evaluate("window.restored") is cached, "实际缓存路径与测试设定不符"
+        expect(page.locator("dialog input")).to_have_value("")
         expect(page.get_by_label("切换演示身份")).to_have_value(actor)
         if scope == "all":
             expect(page.locator("article .breadcrumb")).to_contain_text("问题处理 · JP-024")
@@ -110,7 +111,7 @@ def check_restored_page(browser, origin, scope):
                 expect(page.get_by_label("店铺范围")).to_have_value("us")
             check_denied(page, session, actor)
 
-        page.go_forward(wait_until="commit")
+        page.go_forward(wait_until="commit" if cached else "load")
         expect(page).to_have_url(origin + "/index.html#/inbox")
         expect(page.get_by_label("切换演示身份")).to_have_value(actor)
         expect(page.locator(".task")).to_have_count({"guest": 0, "cs": 3, "us": 3, "all": 5}[scope])
@@ -161,15 +162,21 @@ if __name__ == "__main__":
     with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server, sync_playwright() as pw:
         Thread(target=server.serve_forever, daemon=True).start()
         try:
+            origin = f"http://127.0.0.1:{server.server_port}"
+            scopes = ("guest", "cs", "us", "all")
+            # 未命中缓存时，浏览器仍可能单独恢复旧的表单值。
+            with pw.chromium.launch(executable_path=args.chromium, args=["--disable-back-forward-cache"]) as browser:
+                for scope in scopes:
+                    check_restored_page(browser, origin, scope, cached=False)
+                    print(scope, "跨文档重新加载核验通过")
             # Playwright 默认禁用了前进后退缓存，恢复用例必须实际命中缓存。
             with pw.chromium.launch(executable_path=args.chromium,
                                     ignore_default_args=["--disable-back-forward-cache"]) as browser:
-                origin = f"http://127.0.0.1:{server.server_port}"
                 for role in ("guest", "admin", "cs", "op"):
                     check(browser, origin, role)
                     print(role, "前进后退与标题核验通过")
-                for scope in ("guest", "cs", "us", "all"):
-                    check_restored_page(browser, origin, scope)
+                for scope in scopes:
+                    check_restored_page(browser, origin, scope, cached=True)
                     print(scope, "跨文档缓存恢复核验通过")
                 for forward in (False, True):
                     check_consecutive(browser, origin, forward)
