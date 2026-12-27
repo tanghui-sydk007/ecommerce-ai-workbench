@@ -21,22 +21,18 @@ import AiRuntimePanel from './features/settings/AiRuntimePanel.vue'
 import ConnectorPanel from './features/settings/ConnectorPanel.vue'
 import TaskDetail from './features/desk/TaskDetail.vue'
 import { pages, people, searchTasks, shops, type Actor, type Market } from './features/desk/model'
-import { previewShops, visibleTasks } from './features/desk/preview'
+import { createPreviewScope, previewShops, visibleTasks } from './features/desk/preview'
 import { listLink, readRoute, recordLink } from './features/desk/navigation'
 import './workbench.css'
 
 const icons = { inbox: Files, goods: Box, cases: ChatLineRound, settings: Setting }
 const kinds = { 规格差异: Switch, 客户来信: ChatLineRound, 图片纠正: Picture, 多语文案: Tickets }
 
-function preference<T extends string>(key: string, options: readonly T[], fallback: T) {
-  try {
-    const saved = sessionStorage.getItem('demo.' + key)
-    return options.find(value => value === saved) ?? fallback
-  } catch { return fallback }
-}
-
 const { enabled: shared, desk, busy, notice, signIn, signOut, reload, submit, resource, downloadFile, caseResource, caseFile } = useDesk()
-const actor = ref(preference('actor', Object.keys(people) as Actor[], 'op'))
+const previewScope = createPreviewScope()
+if (!shared) previewScope.read('open', history.state?.previewChoice)
+const { actor, market, reselect } = previewScope
+const reselectHint = '无法确认当前预览范围。请在右上角重新选择演示身份，再确认店铺。'
 const member = computed(() => desk.value?.actor ?? actor.value)
 const merchant = computed(() => desk.value?.merchant ?? '海岬家居')
 const granted = computed(() => shared ? [...new Set(desk.value?.tasks.map(t => t.shop))] : previewShops[actor.value])
@@ -50,7 +46,6 @@ const markets = computed<Market[]>(() => {
   const allowed = granted.value
   return allowed.length > 1 ? ['all', ...allowed] : [...allowed]
 })
-const market = ref<Market>(shared ? 'all' : preference('market', markets.value, markets.value[0] ?? 'all'))
 const route = ref(readRoute(location.hash))
 const page = computed(() => route.value.page)
 const heading = computed(() => page.value === 'health' ? '服务状态' : pages[page.value])
@@ -67,6 +62,17 @@ const current = computed(() => {
   const target = route.value.target
   if (target) return visible.value.find(t => t.workspace === target.workspace && t.id === target.id)
   return queue.value[0]
+})
+const detailTitle = computed(() => {
+  const task = route.value.target && current.value
+  return task ? `${pages[task.workspace]} · ${task.id}` : undefined
+})
+// Chromium restores history titles independently of the DOM. Keep record IDs in the visible detail only.
+const cached = ref(false)
+const tabModule = computed(() => {
+  if (cached.value) return undefined
+  if (!route.value.target || casePanel.value) return heading.value
+  return current.value ? pages[current.value.workspace] : undefined
 })
 const ticket = computed(() => desk.value?.tasks.find(t => t === current.value))
 const product = computed(() => ticket.value?.workspace === 'goods' ? ticket.value : undefined)
@@ -111,9 +117,12 @@ const query = ref('')
 const search = ref<HTMLDialogElement>()
 const matches = computed(() => searchTasks(visible.value, query.value))
 
+let activeHash = location.hash
 function refresh() {
+  activeHash = location.hash
   if (search.value?.open) search.value.close()
   route.value = readRoute(location.hash)
+  if (!shared && !history.state?.previewChoice) previewScope.remember()
   if (desk.value) void reload()
 }
 
@@ -137,25 +146,69 @@ watch(desk, (value, previous) => {
     reverse.value = false
   }
 })
-watch(heading, title => { document.title = title + ' · AI 运营工作台' }, { immediate: true })
-watch(actor, () => { market.value = markets.value[0] ?? 'all' })
-watch([actor, market], () => {
+function publishTitle() {
+  const next = tabModule.value ? tabModule.value + ' · AI 运营工作台' : 'AI 运营工作台'
+  // Consecutive entries can share a DOM title but have different cached tab titles.
+  // Chromium ignores an identical assignment, so publish a change within this turn.
+  if (document.title === next) document.title = '工作台'
+  document.title = next
+}
+watch([route, tabModule], publishTitle, { immediate: true })
+
+function changeScope(source: 'actor' | 'market', event: Event) {
+  const value = (event.target as HTMLSelectElement).value
+  if (source === 'actor') previewScope.save(value as Actor, 'all')
+  else previewScope.save(actor.value, value as Market)
   // Never carry an open source or search across a demo scope change.
   if (search.value?.open) search.value.close()
   query.value = ''
-  const path = listLink(page.value)
-  history.replaceState(null, '', path)
+  const path = listLink(page.value, source === 'market' && route.value.mine)
+  previewScope.remember(path)
+  activeHash = location.hash
   route.value = readRoute(path)
-  try {
-    sessionStorage.setItem('demo.actor', actor.value)
-    sessionStorage.setItem('demo.market', market.value)
-  } catch { /* The selection still works in memory. */ }
-})
+}
+
+// Do not freeze preview content that may be out of scope when this document returns.
+function hidePreview(event: PageTransitionEvent) {
+  previewScope.suspend()
+  if (event.persisted) cached.value = true
+}
+
+function traverse() {
+  if (cached.value) return
+  if (!shared) {
+    previewScope.remember()
+    query.value = ''
+  }
+  // Identical URLs have no hashchange, but Chromium restores a title per
+  // history entry. For a changed hash publish only after the route refresh.
+  if (activeHash === location.hash) publishTitle()
+}
+
+function restorePreview(event: PageTransitionEvent) {
+  if (!event.persisted) return
+  previewScope.read('restore')
+  previewScope.remember()
+  query.value = ''
+  activeHash = location.hash
+  route.value = readRoute(location.hash)
+  cached.value = false
+}
+
 onMounted(() => {
+  if (!shared) {
+    previewScope.remember()
+    window.addEventListener('pagehide', hidePreview)
+    window.addEventListener('pageshow', restorePreview)
+  }
+  window.addEventListener('popstate', traverse)
   window.addEventListener('hashchange', refresh)
   window.addEventListener('keydown', keyboard)
 })
 onUnmounted(() => {
+  window.removeEventListener('popstate', traverse)
+  window.removeEventListener('pagehide', hidePreview)
+  window.removeEventListener('pageshow', restorePreview)
   window.removeEventListener('hashchange', refresh)
   window.removeEventListener('keydown', keyboard)
 })
@@ -164,7 +217,7 @@ onUnmounted(() => {
 <template>
   <DemoLogin v-if="shared && !desk" :busy="busy" :notice="notice" @enter="signIn" />
   <HealthPage v-else-if="page === 'health'" />
-  <div v-else class="workbench" :class="{ shared }">
+  <div v-else-if="!cached" class="workbench" :class="{ shared }">
     <header class="topbar">
       <a href="#/inbox" class="logo"><img src="./mark.svg?no-inline" alt="" width="32" height="32" />AI 运营工作台</a>
       <div class="context">
@@ -174,7 +227,8 @@ onUnmounted(() => {
         <span v-else-if="desk && shopNames">{{ shopNames }}</span>
         <label v-else-if="markets.length" class="choice">
           {{ shops[market] }}<ArrowDown v-if="markets.length > 1" />
-          <select v-model="market" aria-label="店铺范围" :disabled="markets.length === 1">
+          <select :value="market" autocomplete="off" aria-label="店铺范围" :disabled="markets.length === 1"
+                  @change="changeScope('market', $event)">
             <option v-for="shop in markets" :key="shop" :value="shop">{{ shops[shop] }}</option>
           </select>
         </label>
@@ -191,7 +245,7 @@ onUnmounted(() => {
       </div>
       <label v-else class="choice identity">
         <b class="avatar">{{ profile.name[0] }}</b><span>{{ profile.name }} · </span>{{ profile.role }}<ArrowDown />
-        <select v-model="actor" aria-label="切换演示身份">
+        <select :value="actor" autocomplete="off" @change="changeScope('actor', $event)" aria-label="切换演示身份">
           <option v-for="(person, key) in people" :key="key" :value="key">{{ person.name }} · {{ person.role }}</option>
         </select>
       </label>
@@ -213,6 +267,7 @@ onUnmounted(() => {
 
     <main v-if="page === 'settings' && !route.target" class="settings">
       <h1>管理设置</h1>
+      <p v-if="reselect" role="status">{{ reselectHint }}</p>
       <section>
         <h2><House />{{ merchant }}</h2>
         <dl>
@@ -243,7 +298,9 @@ onUnmounted(() => {
 
     <main v-else-if="!markets.length" class="empty">
       <Lock /><h1>当前身份没有业务权限</h1>
-      <p>{{ desk ? '请联系管理员补充授权。' : '请联系管理员授权，或切换演示身份。' }}</p><a href="#/settings">查看管理设置</a>
+      <p v-if="reselect" role="status">{{ reselectHint }}</p>
+      <p v-else>{{ desk ? '请联系管理员补充授权。' : '请联系管理员授权，或切换演示身份。' }}</p>
+      <a href="#/settings">查看管理设置</a>
     </main>
 
     <ContentDesk v-else-if="desk && product && route.panel === 'content'"
@@ -308,7 +365,8 @@ onUnmounted(() => {
       </section>
       <TaskDetail v-if="current" :key="[member, market, current.id, ticket?.evidenceRevision].join('-')" :task="current"
                   :shared="shared" :recheck="shared ? reload : undefined"
-                  :return-url="listLink(page, route.mine)" :origin="heading" :explicit="!!route.target">
+                  :return-url="listLink(page, route.mine)" :origin="heading" :detail-title="detailTitle"
+                  :outside-list="page !== 'settings' && !queue.includes(current)">
         <div v-if="product" class="product-links" aria-label="商品操作">
           <a v-if="importsLink" :href="importsLink"><Document />商品资料核对<ArrowRight /></a>
           <a v-if="reviewLink" :href="reviewLink"><Tickets />审定与供货<ArrowRight /></a>
@@ -329,7 +387,8 @@ onUnmounted(() => {
       <section>
         <div class="dialog-head">
           <Search />
-          <input v-model="query" aria-label="搜索任务、SKU 或编号" placeholder="输入任务、SKU 或编号" autofocus />
+          <input v-model="query" autocomplete="off" aria-label="搜索任务、SKU 或编号"
+                 placeholder="输入任务、SKU 或编号" autofocus />
           <button aria-label="关闭搜索" @click="search?.close()"><Close /></button>
         </div>
         <div class="results">
