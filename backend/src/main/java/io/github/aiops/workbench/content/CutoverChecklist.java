@@ -20,7 +20,7 @@ public record CutoverChecklist(OffsetDateTime checkedAt, List<Shop> shops) {
     public record Row(String field, String text, Action action, String reason,
                       List<Reference> saved, List<Reference> current) {}
 
-    static Shop project(Basis basis, long version, Draft draft, Report saved, Report current) {
+    static Shop project(Basis basis, long version, Draft draft, Report saved, Report current, boolean confirmed) {
         var result = basis.thickness();
         var window = result.window();
         var supply = window == null ? null : new Supply(window.version(), window.lots(), window.from(), window.until(),
@@ -41,8 +41,9 @@ public record CutoverChecklist(OffsetDateTime checkedAt, List<Shop> shops) {
             };
             var prior = saved.lines().stream().filter(s -> s.field().equals(line.field()))
                     .findFirst().map(Line::refs).orElse(List.of());
-            var action = classify(line, text);
-            String reason = line.reason();
+            boolean reviewed = confirmed && line.status().equals("REVIEW");
+            var action = reviewed ? Action.KEEP : classify(line);
+            String reason = reviewed ? "复核人已确认此版，核验依据未变。" : line.reason();
             if (action == Action.NEEDS_EVIDENCE && !text.isEmpty() && line.field().equals("spec")) {
                 if (!result.pending().isEmpty()) reason = result.pending();
                 else if (result.lots().size() > 1) reason = "混供批次缺少一致的完整范围，不能统一承诺。";
@@ -52,9 +53,11 @@ public record CutoverChecklist(OffsetDateTime checkedAt, List<Shop> shops) {
     }
 
     // A block alone is not a correction. Without one applicable value there is nothing to replace it with.
-    private static Action classify(Line line, String text) {
+    private static Action classify(Line line) {
         if (line.status().equals("PASS")) return Action.KEEP;
-        if (!line.status().equals("BLOCK") || text.isEmpty()) return Action.NEEDS_EVIDENCE;
+        if (!line.status().equals("BLOCK")) return Action.NEEDS_EVIDENCE;
+        // A required installation reminder can be missing even when every fact is known.
+        // For a color-only draft the template already marks the empty reminder as PASS.
         if (line.field().equals("spec") && CopyTemplate.Range.common(line.refs()) == null
                 || line.field().equals("feature") && CopyTemplate.Color.common(line.refs()) == null) {
             return Action.NEEDS_EVIDENCE;

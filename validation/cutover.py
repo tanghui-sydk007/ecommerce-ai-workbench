@@ -216,6 +216,11 @@ def recheck(browser, port, op, project, tenant):
         expect(jp).to_be_visible()
         capture(page, label)
         rows = next(s["rows"] for s in response.value.json()["shops"] if s["listing"]["mapping"] == "L-JP")
+        expect(jp).not_to_contain_text(marker)
+        for row in rows:
+            line = jp.locator(f'[data-field="{row["field"]}"]')
+            expect(line).to_have_attribute("data-action", row["action"])
+            expect(line).to_contain_text(row["reason"])
         button(jp, "核对本站稿").click()
         expect(shop).to_have_value("L-JP")
         return {r["field"]: r for r in rows}
@@ -224,20 +229,30 @@ def recheck(browser, port, op, project, tenant):
     title.fill(marker)
     compare("unsaved")
     expect(title).to_have_value(marker)
-    button(page, "换批清单").click()
-    page.locator('[data-shop="L-US"]').get_by_role("link", name="查旧单").click()
-    expect(page.get_by_label("查询情形")).to_have_value("OWNED")
-    button(page, "09:06:00").click()
-    assert products.post(page, "查询依据", "resolve")["pending"]
-    page.go_back()
-    expect(shop).to_be_visible()
-    returned = shop.input_value()
-    if returned != "L-JP":
-        select("L-JP")
-    kept = title.input_value() == marker
-    capture(page, "return-from-order")
-    assert demo.request(port, op, products.COPIES + "?mapping=L-JP") == original
-    print("直接核稿保留手改。查旧单返回", returned, "手改保留", kept, "服务端稿件未写入。", flush=True)
+    print("直接核稿保留手改。", flush=True)
+    returns = []
+    for via_task in (False, True):
+        title.fill(marker)
+        button(page, "换批清单").click()
+        page.locator('[data-shop="L-US"]').get_by_role("link", name="查旧单").click()
+        expect(page.get_by_label("查询情形")).to_have_value("OWNED")
+        button(page, "09:06:00").click()
+        assert products.post(page, "查询依据", "resolve")["pending"]
+        if via_task:
+            page.get_by_role("link", name="返回原事项").click()
+            page.get_by_text("多语言稿件", exact=True).click()
+        else:
+            page.go_back()
+        expect(shop).to_be_visible()
+        returned = shop.input_value()
+        capture(page, "return-via-task" if via_task else "return-from-order")
+        if returned != "L-JP":
+            select("L-JP")
+        kept = title.input_value() == marker
+        returns.append((returned, kept))
+        assert demo.request(port, op, products.COPIES + "?mapping=L-JP") == original
+        print("查旧单", "经原事项" if via_task else "后退", "返回", returned,
+              "手改保留", kept, "服务端稿件未写入。", flush=True)
 
     title.fill(alias)
     assert not products.post(page, "保存并校验", "copies")["confirmed"]
@@ -283,7 +298,7 @@ def recheck(browser, port, op, project, tenant):
     print("撤销日店后顶部返回", result.url.split("/copies")[-1], result.status,
           "回到登录页", bool(page.locator("input[type=password]").count()), flush=True)
     page.close()
-    assert returned == "L-JP" and kept
+    assert returns == [("L-JP", True)] * 2
     assert checked["action"] == "KEEP" and "已确认" in checked["reason"]
     assert reminder["action"] == "CHANGE" and all(word in reminder["reason"] for word in ("桌沿", "底部", "安装空间"))
     assert result.ok

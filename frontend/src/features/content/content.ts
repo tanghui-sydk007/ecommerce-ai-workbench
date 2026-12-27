@@ -1,6 +1,24 @@
 export const fields = { title: '标题', feature: '卖点', spec: '参数', condition: '使用限制' }
 export type Field = keyof typeof fields
 export type Draft = Record<Field, string>
+export interface Edit {
+  base: Draft
+  version: number
+  draft: Draft
+  selection?: { id: string, keys: Field[] }
+}
+
+// In memory for one editor and one assignment. Only the saved copy is authoritative.
+export class CopySession {
+  readonly edits = new Map<string, Edit>()
+  mapping?: string
+
+  limitTo(visible: string[]) {
+    for (const key of this.edits.keys()) if (!visible.includes(key)) this.edits.delete(key)
+    if (this.mapping && !visible.includes(this.mapping)) this.mapping = undefined
+  }
+}
+
 export const positions = Object.keys(fields) as Field[]
 export const targets: Record<string, string> = { 'L-US': '美国站 · 英语', 'L-JP': '日本站 · 日语' }
 export const statuses = { READY: '候选已就绪', TIMEOUT: '生成超时', LATE: '迟到结果，仅供对比', STALE: '旧候选，仅供对比' }

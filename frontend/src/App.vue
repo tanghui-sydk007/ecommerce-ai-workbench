@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { ArrowDown, ArrowRight, Box, ChatLineRound, Close, Files, House, Lock,
   Monitor, Picture, Search, Setting, Shop as ShopIcon, Sort, Switch, Tickets, Document, EditPen } from '@element-plus/icons-vue'
 import AnswerDesk from './features/advice/AnswerDesk.vue'
@@ -8,7 +8,7 @@ import ContentDesk from './features/content/ContentDesk.vue'
 import ObservationPage from './features/content/ObservationPage.vue'
 import type { Observation } from './features/content/display'
 import CopyTrace from './features/content/CopyTrace.vue'
-import type { Change as CopyChange, State as CopyState, Checklist } from './features/content/content'
+import { CopySession, type Change as CopyChange, type State as CopyState, type Checklist } from './features/content/content'
 import CaseDesk from './features/cases/CaseDesk.vue'
 import DemoLogin from './features/collaboration/DemoLogin.vue'
 import TaskCollaboration from './features/collaboration/TaskCollaboration.vue'
@@ -72,16 +72,30 @@ const current = computed(() => {
 })
 const ticket = computed(() => desk.value?.tasks.find(t => t === current.value))
 const product = computed(() => ticket.value?.workspace === 'goods' ? ticket.value : undefined)
-const productKey = computed(() => [desk.value?.merchant, member.value, product.value?.id,
-  product.value?.owner, product.value?.revision, route.value.mapping, route.value.history, route.value.owned].join('-'))
+const assignmentKey = computed(() => JSON.stringify([desk.value?.merchant, member.value, product.value?.id,
+  product.value?.owner, product.value?.revision, product.value?.canReadMaterials]))
+const productKey = computed(() => [assignmentKey.value, route.value.mapping, route.value.history, route.value.owned].join('-'))
 const materials = computed(() => product.value?.canReadMaterials ? product.value : undefined)
+// A lookup and its return via the task page can unmount the editor. Never carry a draft to a
+// different assignment, the default list selection, another account, or a read-only view.
+const copyScope = computed(() => {
+  if (!route.value.target || !materials.value || materials.value.owner !== desk.value?.actor) return undefined
+  const panel = route.value.panel
+  return !panel || panel === 'content' || panel === 'review' ? assignmentKey.value : undefined
+})
+const copySession = shallowRef<CopySession>()
+watch(copyScope, scope => { copySession.value = scope ? new CopySession() : undefined }, { immediate: true })
 const reviewLink = computed(() => materials.value && recordLink(materials.value, route.value) + '&panel=review')
 const importsLink = computed(() => materials.value && recordLink(materials.value, route.value) + '&panel=imports')
 
 async function review(mapping?: string, change?: Change) {
   if (!product.value) return
-  if (!change) return resource<ReviewState>(product.value, 'review', undefined, mapping)
-  return resource<ReviewState>(product.value, 'action' in change ? 'decisions' : 'supply', change)
+  const session = copySession.value
+  const result = change
+    ? await resource<ReviewState>(product.value, 'action' in change ? 'decisions' : 'supply', change)
+    : await resource<ReviewState>(product.value, 'review', undefined, mapping)
+  if (result) session?.limitTo(result.listings.map(l => l.mapping))
+  return result
 }
 
 async function resolve(input: Lookup) {
@@ -263,7 +277,7 @@ onUnmounted(() => {
     <ContentDesk v-else-if="desk && product && route.panel === 'content'"
                  :key="productKey" :task="product" :editable="product.canReadMaterials && product.owner === desk.actor" :busy="busy"
                  :return-url="recordLink(product, route)" :review-url="reviewLink"
-                 :load="loadCopies" :download="download" :checklist="loadChecklist"
+                 :load="loadCopies" :download="download" :checklist="loadChecklist" :session="copySession"
                  :observation-url="recordLink(product) + '?panel=observation'" />
 
     <AnswerDesk v-else-if="desk && product && reviewLink && route.panel === 'advice'"
