@@ -198,7 +198,6 @@ function restorePreview(event: PageTransitionEvent) {
 onMounted(() => {
   if (!shared) {
     previewScope.remember()
-    window.addEventListener('storage', previewScope.observe)
     window.addEventListener('pagehide', hidePreview)
     window.addEventListener('pageshow', restorePreview)
   }
@@ -208,7 +207,6 @@ onMounted(() => {
 })
 onUnmounted(() => {
   window.removeEventListener('popstate', traverse)
-  window.removeEventListener('storage', previewScope.observe)
   window.removeEventListener('pagehide', hidePreview)
   window.removeEventListener('pageshow', restorePreview)
   window.removeEventListener('hashchange', refresh)
