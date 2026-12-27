@@ -7,12 +7,12 @@ import CheckReport from './CheckReport.vue'
 import CutoverPanel from './CutoverPanel.vue'
 import DisplayDesk from './DisplayDesk.vue'
 import { actorName, copy, CopySession, fields, openShop, positions, same, targets, validLine, when, type Edit, type Change, type Delivery,
-  type Checklist, type Draft, type Field, type Run, type State } from './content'
+  type Checklist, type Draft, type Field, type Run, type ShopRead, type State } from './content'
 import './content.css'
 
 const props = defineProps<{
   task: Task, editable: boolean, busy: boolean, returnUrl: string, reviewUrl?: string,
-  load: (mapping?: string, change?: Change) => Promise<State | undefined>,
+  load: (mapping?: string, change?: Change) => Promise<ShopRead<State>>,
   checklist?: () => Promise<Checklist | undefined>,
   session?: CopySession,
   observationUrl?: string,
@@ -106,10 +106,12 @@ async function read(mapping?: string, mode: 'resume' | 'exact' = 'resume') {
   error.value = ''
   notice.value = ''
   confirmation.value?.close()
+  // Remember the user's choice before the read. Display only a confirmed response.
+  if (mapping) session.mapping = mapping
   if (mapping !== state.value?.mapping) state.value = undefined
   try {
     const result = mode === 'exact' ? await props.load(mapping)
-      : await openShop(props.load, mapping, () => request === turn, session)
+      : await openShop(props.load, mapping, () => request === turn)
     if (request !== turn) return
     if (result && (mode === 'resume' || result.mapping === mapping)) {
       accept(result)

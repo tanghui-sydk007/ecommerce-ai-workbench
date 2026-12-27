@@ -12,7 +12,7 @@ import { CopySession, openShop, type Change as CopyChange, type State as CopySta
 import CaseDesk from './features/cases/CaseDesk.vue'
 import DemoLogin from './features/collaboration/DemoLogin.vue'
 import TaskCollaboration from './features/collaboration/TaskCollaboration.vue'
-import { useDesk } from './features/collaboration/useDesk'
+import { useDesk, type Ticket } from './features/collaboration/useDesk'
 import ReviewDesk from './features/facts/ReviewDesk.vue'
 import type { ReviewState, Change, Lookup, Result } from './features/facts/review'
 import FactReview from './features/facts/FactReview.vue'
@@ -30,9 +30,9 @@ import './workbench.css'
 const icons = { inbox: Files, goods: Box, cases: ChatLineRound, settings: Setting }
 const kinds = { 规格差异: Switch, 客户来信: ChatLineRound, 图片纠正: Picture, 多语文案: Tickets }
 
-const { enabled: shared, desk, busy, notice, signIn, signOut, reload, submit, resource, observation, downloadFile, caseResource, caseFile } =
+const { enabled: shared, desk, busy, checking, notice, signIn, signOut, reload, submit, resource, observation, downloadFile, caseResource, caseFile } =
   useDesk((task, mapping) => {
-    if (task === product.value) copySession.value?.discard(mapping)
+    if (task === product.value) shopsInTask.value.discard(mapping)
   })
 const previewScope = createPreviewScope()
 if (!shared) previewScope.read('open', history.state?.previewChoice)
@@ -85,23 +85,35 @@ const assignmentKey = computed(() => JSON.stringify([desk.value?.merchant, membe
   product.value?.owner, product.value?.revision, product.value?.canReadMaterials]))
 const productKey = computed(() => [assignmentKey.value, route.value.mapping, route.value.history, route.value.owned].join('-'))
 const materials = computed(() => product.value?.canReadMaterials ? product.value : undefined)
-// A draft belongs to an explicit assignment, independent of which panel is mounted.
-const copyScope = computed(() => route.value.target && materials.value && materials.value.owner === desk.value?.actor
-  ? assignmentKey.value : undefined)
-const copySession = ref<CopySession>()
-watch(copyScope, scope => { copySession.value = scope ? new CopySession() : undefined }, { immediate: true })
+// Listing visibility belongs to the assignment. Only its editor carries drafts between panels.
+const shopsInTask = ref(new CopySession())
+watch([assignmentKey, () => !!route.value.target], () => { shopsInTask.value = new CopySession() })
+const copySession = computed(() => route.value.target && materials.value && materials.value.owner === desk.value?.actor
+  ? shopsInTask.value : undefined)
 const reviewLink = computed(() => materials.value && recordLink(materials.value, route.value) + '&panel=review')
 const importsLink = computed(() => materials.value && recordLink(materials.value, route.value) + '&panel=imports')
+
+// Process the directory when a response is accepted, including exact reads from a
+// review trace. Rendering a page or choosing a replacement shop is a separate decision.
+async function readShop<T extends CopyState | ReviewState>(task: Ticket, name: 'copies' | 'review', mapping?: string) {
+  const shops = shopsInTask.value
+  let denied = false
+  const page = await resource<T>(task, name, undefined, mapping, () => { denied = true })
+  if (shops !== shopsInTask.value || task !== product.value) return
+  if (denied) return null
+  if (page) shops.limitTo(page.listings.map(l => l.mapping))
+  return page
+}
 
 async function review(mapping?: string, change?: Change) {
   const task = materials.value
   if (!task) return
   const view = route.value
-  const session = copySession.value
-  if (!change) return openShop(shop => resource<ReviewState>(task, 'review', undefined, shop),
-    mapping, () => task === materials.value && view === route.value, session)
+  const session = shopsInTask.value
+  if (!change) return openShop(shop => readShop<ReviewState>(task, 'review', shop),
+    mapping, () => task === materials.value && view === route.value)
   const result = await resource<ReviewState>(task, 'action' in change ? 'decisions' : 'supply', change)
-  if (result) session?.limitTo(result.listings.map(l => l.mapping))
+  if (result) session.limitTo(result.listings.map(l => l.mapping))
   return result
 }
 
@@ -114,7 +126,8 @@ async function loadImports(body?: Submission) {
 }
 
 async function loadCopies(mapping?: string, change?: CopyChange) {
-  if (product.value) return resource<CopyState>(product.value, 'copies', change, change ? undefined : mapping)
+  if (!product.value) return
+  return change ? resource<CopyState>(product.value, 'copies', change) : readShop<CopyState>(product.value, 'copies', mapping)
 }
 
 async function loadChecklist() {
@@ -345,6 +358,10 @@ onUnmounted(() => {
       <a href="#/settings">查看管理设置</a>
     </main>
 
+    <main v-else-if="product && checking && (route.panel === 'content' || route.panel === 'observation')" class="empty">
+      <p role="status">正在重新核对商品权限…</p>
+    </main>
+
     <ObservationPage v-else-if="desk && product && route.panel === 'observation'" :key="productKey"
                      :task="product" :mapping="route.mapping" :reference="route.observation" :busy="busy"
                      :return-url="recordLink(product, route)" :load="loadObservation" />
@@ -360,6 +377,7 @@ onUnmounted(() => {
                 :review-url="reviewLink" :load="directory" :ask="ask" />
 
     <ReviewDesk v-else-if="desk && product && importsLink && route.panel === 'review'" :key="productKey"
+                :checking="checking" :excluded="shopsInTask.excluded"
                 :task="product" :editable="product.owner === desk.actor" :busy="busy" :load="review" :lookup="resolve"
                 :initial-mapping="route.mapping" :show-history="route.history" :owned="route.owned"
                 :return-url="recordLink(product, route)" :imports-url="importsLink">

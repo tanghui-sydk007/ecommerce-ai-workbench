@@ -12,6 +12,7 @@ import './review.css'
 
 const props = defineProps<{
   task: Task, editable: boolean, busy: boolean, returnUrl: string, importsUrl: string,
+  checking?: boolean, excluded?: ReadonlySet<string>,
   initialMapping?: string, showHistory?: boolean, owned?: boolean,
   load: (mapping?: string, change?: Change) => Promise<ReviewState | undefined>,
   lookup: (input: Lookup) => Promise<Result | undefined>,
@@ -23,7 +24,8 @@ const unavailable = ref(false)
 const shopNotice = ref('')
 const root = ref<HTMLElement>()
 const status = ref('')
-const listing = computed(() => state.value?.listings.find(l => l.mapping === state.value?.mapping))
+const listings = computed(() => state.value?.listings.filter(l => !props.excluded?.has(l.mapping)))
+const listing = computed(() => listings.value?.find(l => l.mapping === state.value?.mapping))
 const rows = computed(() => state.value?.imports.candidates.filter(r =>
   r.sku === listing.value?.sku && r.variant === listing.value?.variant) ?? [])
 const history = computed(() => tab.value === 'history')
@@ -33,23 +35,36 @@ const revision = computed(() => [state.value?.actorId, state.value?.mapping, sta
   state.value?.reviews.version, state.value?.supply.version].join('/'))
 
 let loaded: Task | undefined
+let selection = props.initialMapping
+// A sibling trace can be the first read to observe revocation. Dispose of the entire
+// shop snapshot (including its other traces), so a later grant cannot reveal it.
+watch(() => state.value && props.excluded?.has(state.value.mapping), denied => {
+  if (denied) {
+    state.value = undefined
+    unavailable.value = true
+  }
+})
+
 async function read(task: Task, preferred?: string) {
+  selection = preferred
   unavailable.value = false
   status.value = ''
   shopNotice.value = ''
   const result = await props.load(preferred)
-  if (task !== props.task) return
+  if (task !== props.task || props.checking) return
   state.value = result
+  if (result) selection = result.mapping
   unavailable.value = !result
   if (result && preferred && preferred !== result.mapping) {
     shopNotice.value = '原店铺已不可用，已切换至 ' + result.mapping + '。请重新核对店铺与实物证明。'
   }
 }
 
-watch([() => props.task, () => props.busy], async ([task, busy]) => {
+watch([() => props.task, () => props.busy, () => props.checking], async ([task, busy, checking]) => {
+  if (checking || loaded !== task) state.value = undefined
   if (busy || loaded === task) return
   loaded = task
-  await read(task, state.value?.mapping ?? props.initialMapping)
+  await read(task, selection)
 }, { immediate: true })
 
 function open(next: keyof typeof tabs) {
@@ -89,7 +104,7 @@ async function save(change: Change) {
         <h1>审定与供货</h1>
         <label v-if="state">店铺映射
           <select :value="state.mapping" aria-label="店铺映射" :disabled="busy" @change="switchListing">
-            <option v-for="l in state.listings" :key="l.mapping" :value="l.mapping">
+            <option v-for="l in listings" :key="l.mapping" :value="l.mapping">
               {{ l.mapping }} · {{ l.market }} · {{ l.sku }} · {{ l.variant }}
             </option>
           </select>

@@ -78,7 +78,9 @@ export function useDesk(onShopDenied?: (task: Ticket, mapping?: string) => void)
   const notice = ref('')
   let credential = ''
   const controllers = new Map<string, AbortController>()
-  let activeCount = 0
+  const checking = ref(false)
+  let recheckAfterWrite = false
+  let productRead = false
   let writing = false
 
   function abortAll() {
@@ -96,7 +98,8 @@ export function useDesk(onShopDenied?: (task: Ticket, mapping?: string) => void)
 
   function signOut(message = '') {
     abortAll()
-    activeCount = 0
+    checking.value = false
+    recheckAfterWrite = productRead = false
     writing = false
     busy.value = false
     desk.value = undefined
@@ -112,7 +115,10 @@ export function useDesk(onShopDenied?: (task: Ticket, mapping?: string) => void)
     controllers.get(scope)?.abort()
     const controller = new AbortController()
     controllers.set(scope, controller)
-    activeCount++
+    if (scope === 'main') {
+      checking.value = path === '/api/demo/desk'
+      productRead = !body && !!onDenied
+    }
     busy.value = true
     writing = !!body
     const timeout = window.setTimeout(() => controller.abort(), 15000)
@@ -158,8 +164,14 @@ export function useDesk(onShopDenied?: (task: Ticket, mapping?: string) => void)
       if (controllers.get(scope) !== controller) return false
       accept(result)
       return true
-    } catch {
+    } catch (error) {
       if (controllers.get(scope) === controller) {
+        const interrupted = controller.signal.aborted ||
+          (error instanceof DOMException || error instanceof Error) && error.name === 'AbortError'
+        if (scope === 'main' && productRead && interrupted) {
+          notice.value = '商品读取已中断，请刷新核对当前权限。'
+          return false
+        }
         signOut(body ? '本次提交结果未知。请重新进入并核对记录，勿重复提交。' : '无法读取协作记录，请确认本机演示服务已启动。')
       }
       return false
@@ -167,10 +179,11 @@ export function useDesk(onShopDenied?: (task: Ticket, mapping?: string) => void)
       clearTimeout(timeout)
       if (controllers.get(scope) === controller) {
         controllers.delete(scope)
+        if (scope === 'main') checking.value = productRead = false
+        if (body) writing = false
       }
-      activeCount = Math.max(0, activeCount - 1)
-      if (body) writing = false
-      busy.value = activeCount > 0 || writing
+      busy.value = controllers.size > 0 || writing
+      if (body && recheckAfterWrite && desk.value && !writing) void reload()
     }
   }
 
@@ -180,20 +193,24 @@ export function useDesk(onShopDenied?: (task: Ticket, mapping?: string) => void)
   }
 
   function reload() {
+    if (!writing) recheckAfterWrite = false
     return request('/api/demo/desk', acceptDesk)
   }
 
   // Task-specific responses share the session, cancellation and write lock, but never replace the desk.
   async function resource<T>(task: Ticket,
                              name: 'imports' | 'review' | 'decisions' | 'supply' | 'resolve' | 'copies' | 'questions' | 'display' | 'cutover',
-                             body?: object, mapping?: string) {
+                             body?: object, mapping?: string, denied?: () => void) {
     if (!desk.value?.tasks.includes(task)) return
     if (body) notice.value = ''
     let result: T | undefined
     const path = '/api/demo/tasks/' + encodeURIComponent(task.id) + '/' + name
     const scoped = !body && ['copies', 'review', 'display', 'cutover', 'questions'].includes(name)
     await request<T>(mapping ? path + '?mapping=' + encodeURIComponent(mapping) : path,
-      data => { result = data }, body, undefined, 'main', scoped ? () => onShopDenied?.(task, mapping) : undefined)
+      data => { result = data }, body, undefined, 'main', scoped ? () => {
+        onShopDenied?.(task, mapping)
+        denied?.()
+      } : undefined)
     return result
   }
 
@@ -266,7 +283,11 @@ export function useDesk(onShopDenied?: (task: Ticket, mapping?: string) => void)
   }
 
   function resume() {
-    if (desk.value && !busy.value) void reload()
+    if (!desk.value) return
+    // An old product read cannot confirm current grants. Supersede it even while busy.
+    // A write, however, must settle exactly once before we recheck.
+    if (writing) recheckAfterWrite = true
+    else if (!busy.value || productRead || checking.value) void reload()
   }
 
   if (enabled) {
@@ -280,5 +301,5 @@ export function useDesk(onShopDenied?: (task: Ticket, mapping?: string) => void)
       abortAll()
     })
   }
-  return { enabled, desk, busy, notice, signIn, signOut, reload, submit, resource, observation, downloadFile, caseResource, caseFile }
+  return { enabled, desk, busy, checking, notice, signIn, signOut, reload, submit, resource, observation, downloadFile, caseResource, caseFile }
 }
