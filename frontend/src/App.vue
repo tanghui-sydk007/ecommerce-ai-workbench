@@ -30,10 +30,9 @@ const kinds = { 规格差异: Switch, 客户来信: ChatLineRound, 图片纠正:
 
 const { enabled: shared, desk, busy, notice, signIn, signOut, reload, submit, resource, downloadFile, caseResource, caseFile } = useDesk()
 const previewScope = createPreviewScope()
-const initial = shared ? undefined : previewScope.read('open', history.state?.previewChoice)
-const reselect = ref(previewScope.uncertain)
+if (!shared) previewScope.read('open', history.state?.previewChoice)
+const { actor, market, reselect } = previewScope
 const reselectHint = '无法确认当前预览范围。请在右上角重新选择演示身份，再确认店铺。'
-const actor = ref<Actor>(initial?.[0] ?? 'op')
 const member = computed(() => desk.value?.actor ?? actor.value)
 const merchant = computed(() => desk.value?.merchant ?? '海岬家居')
 const granted = computed(() => shared ? [...new Set(desk.value?.tasks.map(t => t.shop))] : previewShops[actor.value])
@@ -47,7 +46,6 @@ const markets = computed<Market[]>(() => {
   const allowed = granted.value
   return allowed.length > 1 ? ['all', ...allowed] : [...allowed]
 })
-const market = ref<Market>(initial?.[1] ?? 'all')
 const route = ref(readRoute(location.hash))
 const page = computed(() => route.value.page)
 const heading = computed(() => page.value === 'health' ? '服务状态' : pages[page.value])
@@ -154,37 +152,35 @@ watch([route, tabModule], ([, title]) => {
   document.title = next
 }, { immediate: true })
 
-function changeScope(source: 'actor' | 'market') {
-  if (source === 'actor') market.value = markets.value[0] ?? 'all'
+function changeScope(source: 'actor' | 'market', event: Event) {
+  const value = (event.target as HTMLSelectElement).value
+  if (source === 'actor') previewScope.save(value as Actor, 'all')
+  else previewScope.save(actor.value, value as Market)
   // Never carry an open source or search across a demo scope change.
   if (search.value?.open) search.value.close()
   query.value = ''
   const path = listLink(page.value, source === 'market' && route.value.mine)
-  previewScope.save(actor.value, market.value)
-  reselect.value = false
   previewScope.remember(path)
   route.value = readRoute(path)
 }
 
 // Do not freeze preview content that may be out of scope when this document returns.
 function hidePreview(event: PageTransitionEvent) {
+  previewScope.suspend()
   if (event.persisted) cached.value = true
 }
 
-// Same-URL traversals only emit popstate. Leave a changed hash to refresh()
-// so it cannot close a search started from the newly rendered queue.
-function recheckPreviewScope() {
-  const [nextActor, nextMarket] = previewScope.read('restore')
-  actor.value = nextActor
-  market.value = nextMarket
-  reselect.value = previewScope.uncertain
+// Same-document navigation carries the live choice, even for same-URL
+// traversal without a hashchange. Only an activated document needs recovery.
+function carryPreviewScope() {
   previewScope.remember()
   query.value = ''
 }
 
 function restorePreview(event: PageTransitionEvent) {
   if (!event.persisted) return
-  recheckPreviewScope()
+  previewScope.read('restore')
+  carryPreviewScope()
   route.value = readRoute(location.hash)
   cached.value = false
 }
@@ -192,7 +188,7 @@ function restorePreview(event: PageTransitionEvent) {
 onMounted(() => {
   if (!shared) {
     previewScope.remember()
-    window.addEventListener('popstate', recheckPreviewScope)
+    window.addEventListener('popstate', carryPreviewScope)
     window.addEventListener('pagehide', hidePreview)
     window.addEventListener('pageshow', restorePreview)
   }
@@ -200,7 +196,7 @@ onMounted(() => {
   window.addEventListener('keydown', keyboard)
 })
 onUnmounted(() => {
-  window.removeEventListener('popstate', recheckPreviewScope)
+  window.removeEventListener('popstate', carryPreviewScope)
   window.removeEventListener('pagehide', hidePreview)
   window.removeEventListener('pageshow', restorePreview)
   window.removeEventListener('hashchange', refresh)
@@ -221,8 +217,8 @@ onUnmounted(() => {
         <span v-else-if="desk && shopNames">{{ shopNames }}</span>
         <label v-else-if="markets.length" class="choice">
           {{ shops[market] }}<ArrowDown v-if="markets.length > 1" />
-          <select v-model="market" autocomplete="off" aria-label="店铺范围" :disabled="markets.length === 1"
-                  @change="changeScope('market')">
+          <select :value="market" autocomplete="off" aria-label="店铺范围" :disabled="markets.length === 1"
+                  @change="changeScope('market', $event)">
             <option v-for="shop in markets" :key="shop" :value="shop">{{ shops[shop] }}</option>
           </select>
         </label>
@@ -239,7 +235,7 @@ onUnmounted(() => {
       </div>
       <label v-else class="choice identity">
         <b class="avatar">{{ profile.name[0] }}</b><span>{{ profile.name }} · </span>{{ profile.role }}<ArrowDown />
-        <select v-model="actor" autocomplete="off" @change="changeScope('actor')" aria-label="切换演示身份">
+        <select :value="actor" autocomplete="off" @change="changeScope('actor', $event)" aria-label="切换演示身份">
           <option v-for="(person, key) in people" :key="key" :value="key">{{ person.name }} · {{ person.role }}</option>
         </select>
       </label>
