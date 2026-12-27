@@ -38,12 +38,12 @@ type Legacy = { actor: boolean, market: boolean, reserved: boolean }
 type RecordState = { stamp: string, legacy?: Legacy }
 type Baseline = RecordState & { fields: string, checked?: string }
 type RecordValue = RecordState & { key: string, scope: Scope, compact: boolean }
-type Snapshot = RecordValue & Baseline & { conflict: boolean, blocked: boolean }
+type Snapshot = RecordValue & Baseline & { conflict: boolean, blocked: boolean, confirmed: boolean }
 // Only an invalidation notice is shared through same-tab navigation entries.
 // Neither a history entry nor its ordering can grant access to a shop.
 type Change = { sequence: number } & (
   | { result: 'observed', legacy?: Legacy }
-  | { result: 'saved' | 'localShop' | 'unconfirmed' }
+  | { result: 'saved' | 'unconfirmed' }
 )
 type PageState = {
   against?: Baseline, change?: Change, pending?: Scope, uncertain?: boolean
@@ -127,11 +127,14 @@ function snapshot(reserve: boolean): Snapshot {
   // legacy field still conflicts with them, even in a fresh document.
   const mismatch = (record.key !== actorKey && actor !== null && actor !== record.scope[0]) ||
     (record.key !== marketKey && market !== null && market !== record.scope[1])
-  const changedFields = !record.legacy && (checked ? witness?.slice(32) !== fields : mismatch)
+  // A full record already contains the id of its write. With compact
+  // storage bind the confirmation to the two saved units when space permits.
+  const compactMatch = !!checked && !record.legacy && record.compact && witness === checked + fields + record.stamp
+  const changedFields = !record.legacy && !compactMatch && (checked ? witness?.slice(32) !== fields : mismatch)
   const missing = !!checked && !!record.legacy && !record.legacy.reserved
   const conflict = missing || changedFields || (required && (!checked || checked.slice(1) !== record.stamp.slice(2)))
   if (!blocked && !conflict && !checked && reserve) checked = confirm(fields)
-  return { ...record, fields, checked, conflict, blocked }
+  return { ...record, fields, checked, conflict, blocked, confirmed: required || compactMatch }
 }
 
 function baseline({ stamp, legacy, fields, checked }: Baseline): Baseline {
@@ -205,77 +208,74 @@ function encode(scope: Scope, saved: Snapshot, sequence: number, checked?: strin
   return code + (checked ? '!' + checked.slice(1) : nonce())
 }
 
-// Check the saved record before considering a page-local selection. Navigation
-// entries carry presence and invalidation only, never a role or a shop to grant.
+// Decide once for the whole selection. Storage formats and browser events
+// supply evidence, never an alternate way to leave the reselect state.
 type Activation = 'open' | 'reload' | 'restore' | 'unverified'
+type Recovery = 'saved' | 'local' | 'reselect'
 
-function needsChoice(previous: PageState, saved: Snapshot, mode: Activation, change?: Change) {
+function decide(previous: PageState, saved: Snapshot, mode: Activation, change?: Change): Recovery {
   const before = previous.against
   const same = before?.stamp === saved.stamp
-  const own = same && !!previous.pending && previous.change?.sequence === change?.sequence
-  // A failed shop write leaves the witness in place. Its later disappearance
-  // is evidence of another selection, even without a tab change log.
-  const removedHere = own && previous.change?.result === 'unconfirmed' && !saved.checked
-  if (mode === 'unverified' || saved.blocked || saved.scope === denied) return true
-  if (saved.conflict && !removedHere) return true
-  if (!before && saved.legacy && !saved.legacy.reserved && !saved.legacy.actor &&
-      !saved.legacy.market && !saved.checked && !hasTabLog()) return true
-  if (same && before?.checked && before.checked !== saved.checked && !removedHere) return true
-  if (same && !saved.legacy && before?.fields !== undefined && before.fields !== saved.fields) return true
-  if (previous.against && lostPreference(previous.against.legacy, saved.legacy)) return true
-  if (change?.result === 'observed' && lostPreference(change.legacy, saved.legacy)) return true
+  const advanced = !!change && change.sequence !== previous.change?.sequence
+  if (mode === 'unverified' || saved.blocked || saved.conflict || saved.scope === denied) return 'reselect'
+  if (advanced && change.result === 'unconfirmed') return 'reselect'
 
-  // A returning document cannot distinguish a pristine tab from a failed
-  // identity change if neither a writable slot nor a change log exists.
-  if (same && !saved.checked && !hasTabLog()) {
-    // The selecting page knows it removed its own witness. Other pages
-    // cannot use the same evidence to revive the old selection.
-    const localReload = mode === 'reload' && window.navigation?.currentEntry
-    if (!own || (!before?.checked && !localReload)) return true
+  // Only save() publishes a selection. A changed preference, a successful
+  // read, a reservation or an old format reappearing is not a new choice.
+  const selected = !saved.legacy && ((advanced && change.result === 'saved') ||
+    (saved.confirmed && before && saved.checked !== before.checked))
+  if (selected) return 'saved'
+  if (previous.uncertain) return 'reselect'
+
+  if (before && lostPreference(before.legacy, saved.legacy)) return 'reselect'
+  if (change?.result === 'observed' && lostPreference(change.legacy, saved.legacy)) return 'reselect'
+  if (change?.result === 'saved' && saved.legacy) return 'reselect'
+  if (same && (before.fields !== saved.fields || (before.checked && before.checked !== saved.checked))) {
+    return 'reselect'
   }
-  if (change && change.sequence !== previous.change?.sequence) {
-    if (change.result === 'unconfirmed') return true
-    // A fresh page may still use a saved single shop after a failed shop switch.
-    if (change.result === 'localShop') return !!previous.against || saved.scope[1] === 'all'
-    if (change.result === 'saved') return !!saved.legacy
+
+  // A local choice can follow its own entry only while the tab still
+  // accounts for it. Never substitute a previously saved actor or shop.
+  if (previous.pending || change?.result === 'unconfirmed') {
+    const local = previous.pending && same && !advanced &&
+      (hasTabLog() || (mode === 'reload' && window.navigation?.currentEntry))
+    return local ? 'local' : 'reselect'
   }
-  // Regaining read access is not a new save. Neither a default nor a
-  // reappearing legacy field confirms a choice made without a baseline.
-  if (previous.pending && !previous.against) return true
-  return previous.uncertain && (!previous.against || !!saved.legacy || previous.against.stamp === saved.stamp)
+  const empty = saved.legacy && !saved.legacy.reserved && !saved.legacy.actor && !saved.legacy.market
+  if ((same || (!before && empty)) && !saved.checked && !hasTabLog()) return 'reselect'
+  return 'saved'
 }
 
 type Preview = { scope: Scope, page: PageState }
 
 function recover(previous: PageState, mode: Activation): Preview {
-  const change = latestChange(previous.change)
+  let change = latestChange(previous.change)
   function unconfirmed(against?: Baseline): Preview {
     requireChoice()
     const notice: Change = { sequence: (change?.sequence ?? 0) + 1, result: 'unconfirmed' }
-    return { scope: denied, page: { against, change: notice, uncertain: true } }
+    // Keep the last known write through failed reads and missing records.
+    // Seeing that same write again cannot establish a new selection.
+    return { scope: denied, page: { against: previous.against ?? against, change: notice, uncertain: true } }
   }
   try {
-    // Reserving on return could mask a failed choice followed by a quota change.
     const saved = snapshot(!previous.against && !change)
-    const { stamp, legacy } = saved
-    const page: PageState = {
-      against: baseline(saved),
-      change: change ?? { sequence: 1, result: 'observed', legacy },
+    const decision = decide(previous, saved, mode, change)
+    if (decision === 'reselect') return unconfirmed(baseline(saved))
+    if (decision === 'local' && previous.pending) return { scope: selection(...previous.pending), page: previous }
+
+    // Carry a verified selection from another document through the next
+    // reload, even when its navigation entry was unavailable here.
+    const legacy = saved.legacy
+    if (change?.result === 'unconfirmed') {
+      change = { sequence: change.sequence + 1, result: 'saved' }
+    } else if (!change || (change.result === 'observed' && (
+      legacy?.actor !== change.legacy?.actor || legacy?.market !== change.legacy?.market ||
+      legacy?.reserved !== change.legacy?.reserved))) {
+      change = { sequence: (change?.sequence ?? 0) + 1, result: 'observed', legacy }
     }
-    if (needsChoice(previous, saved, mode, change)) return unconfirmed(page.against)
-    // After ruling out loss, publish any newly observed fields too.
-    if (change?.result === 'observed' && change.legacy &&
-        (legacy?.actor !== change.legacy.actor || legacy?.market !== change.legacy.market ||
-         legacy?.reserved !== change.legacy.reserved)) {
-      page.change = { sequence: change.sequence + 1, result: 'observed', legacy }
-    }
-    if (change?.sequence === previous.change?.sequence && previous.against?.stamp === stamp) {
-      page.pending = previous.pending
-      if (page.pending) page.against = previous.against
-    }
-    return { scope: selection(...(page.pending ?? saved.scope)), page }
+    return { scope: saved.scope, page: { against: baseline(saved), change } }
   } catch {
-    return unconfirmed(previous.against)
+    return unconfirmed()
   }
 }
 
@@ -284,21 +284,18 @@ function persist(previous: PageState, scope: Scope): PageState {
   let saved: Snapshot | undefined
   try {
     saved = snapshot(true)
-    // Do not invalidate a confirmed shop if only the choice write fails.
     const checked = saved.checked ? nonce() : confirm(saved.fields)
     const stamp = encode(scope, saved, sequence, checked)
     sessionStorage.setItem(saved.key, stamp)
     if (sessionStorage.getItem(saved.key) !== stamp) throw new Error('Preview choice was not saved')
-    if (saved.checked && checked && !confirm(saved.fields, checked)) throw new Error('Unconfirmed preview choice')
+    const receipt = saved.compact ? saved.fields + stamp : saved.fields
+    if (checked && !confirm(receipt, checked)) throw new Error('Unconfirmed preview choice')
     if (saved.blocked && !checked) sessionStorage.removeItem(checkKey)
     return { against: { stamp, fields: saved.fields, checked }, change: { sequence, result: 'saved' } }
   } catch {
     const against = saved ? baseline(saved) : previous.against
-    const localShop = saved && !saved.blocked && !saved.conflict &&
-      saved.scope[0] === scope[0] && saved.scope[1] !== 'all'
-    if (!localShop) requireChoice()
-    const change: Change = { sequence, result: localShop ? 'localShop' : 'unconfirmed' }
-    return { against, change, pending: scope }
+    requireChoice()
+    return { against, change: { sequence, result: 'unconfirmed' }, pending: scope }
   }
 }
 
@@ -331,13 +328,11 @@ export function createPreviewScope() {
     departure = history.length
     const { scope, page } = active.value
     const before = page.against
-    if (page.uncertain || page.change?.result === 'unconfirmed') {
-      // A guarded choice already requires its original witness. A compact
-      // record needs an explicit marker once storage is writable again.
-      if (page.uncertain || before?.stamp[1] !== '!') requireChoice()
+    if (page.uncertain || page.pending) {
+      requireChoice()
       return
     }
-    if (window.navigation || page.pending || !before || before.checked) return
+    if (window.navigation || !before || before.checked) return
     try {
       // Retry a transient first reservation before leaving, never on return.
       const saved = snapshot(true)
