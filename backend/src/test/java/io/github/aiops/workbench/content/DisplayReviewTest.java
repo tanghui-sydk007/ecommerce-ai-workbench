@@ -136,6 +136,24 @@ class DisplayReviewTest {
     }
 
     @Test
+    void revisionTieDoesNotContradictAnAgreedCurrentReading() {
+        var target = change("V2", "10:00");
+        var a = seen("A", "11:00", "V2", "35 mm");
+        var b = seen("B", "11:00", "V1", "35 mm");
+        for (var finding : new Finding[]{check(target, a, b), check(target, b, a)}) {
+            assertEquals(Status.MATCH, finding.current());
+            assertEquals("35 mm", finding.value());
+            assertEquals(Status.CONFLICT, finding.display());
+            assertFalse(finding.eligible());
+        }
+        assertEquals(Status.CONFLICT, check(target, a, seen("C", "11:00", "V1", "45 mm")).current());
+        var disputed = new DisplayReview(jp, target, null);
+        disputed.record(a, false);
+        disputed.record(b, true);
+        assertEquals(Status.CONFLICT, disputed.finding().current());
+    }
+
+    @Test
     void receiptsStaySeparateEvenWithDifferentOffsetsAndWrongOperations() {
         var goal = change("V2", "10:00");
         for (var kind : Kind.values()) {

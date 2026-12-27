@@ -5,7 +5,7 @@ import UsCases from './UsCases.vue'
 const first = {
   item: { id: 'one', ticket: 'T1', order: 'O1', mine: true, due: '2026-12-24T14:00Z', ended: true },
   line: 'O1-1', excerpt: 'First complaint', label: 'physical label', result: 'T1/result',
-  version: 2, assignment: 1, history: [], reopened: 0, canClose: false,
+  version: 2, assignment: 1, editable: true, history: [], reopened: 0, canClose: false,
 }
 const page = {
   version: 4, reference: 'image/ref', slot: 'image-2', region: '40,80,310,90', owner: 'op',
@@ -78,4 +78,26 @@ it('makes no request for an unauthorized deep link', async () => {
   expect(load).not.toHaveBeenCalled()
   expect(text()).not.toContain(first.excerpt)
   app.unmount()
+})
+
+it('allows an eligible colleague to claim a restored case and re-reads its assignment', async () => {
+  const vacant = { ...first, item: { ...first.item, mine: false, canClaim: true } }
+  const { app, text, button, click, load } = await mount([vacant])
+  expect(text()).toContain('待认领')
+  expect(button('关联图二核验')).toBeUndefined()
+  await click('认领本单', { ...first, assignment: 2 })
+  expect(load.mock.calls.at(-2)).toEqual([['us', 'one'], expect.objectContaining({ action: 'CLAIM', assignment: 1 })])
+  expect(button('认领本单')).toBeUndefined()
+  expect(button('关联图二核验')).toBeTruthy()
+  app.unmount()
+})
+
+it('keeps an original read-only even if the recorded owner or claimable flag is still present', async () => {
+  for (const mine of [true, false]) {
+    const item = { ...first.item, mine, canClaim: !mine, ended: false }
+    const { app, button, text } = await mount([{ ...first, item, editable: false, canEnd: true }])
+    expect(text()).toContain('只读')
+    for (const action of ['关联图二核验', '核对本单沟通结束凭据', '认领本单']) expect(button(action)).toBeUndefined()
+    app.unmount()
+  }
 })
