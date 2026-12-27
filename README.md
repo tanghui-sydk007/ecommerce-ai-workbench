@@ -120,7 +120,7 @@ python3 -I -B -X utf8 validation/us_cases_upgrade.py --legacy /path/to/v23.jar
 python3 -I -B -X utf8 validation/us_cases_windows.py --chromium /usr/bin/chromium --out .local/validation/us-windows
 ```
 
-这两条命令可追加 `--old /path/to/v24.jar` 复现旧行为，截图另选目录。另用 `--legacy /path/to/v24.jar --only revision` 对照已保存实见版本的旧单。V23、V24 分别指已具备美店逐单结案、已增加原文编辑资格和实见版本字段的历史成品。升级对照显式让 V24 补跑低于演示迁移编号的脚本，当前版由演示配置处理。V25 仅为能与原结案快照唯一核对的已审实见补版本，不从当前页面倒推。
+这两条命令可追加 `--old /path/to/v24.jar` 复现旧行为，截图另选目录。另用 `--legacy /path/to/v24.jar --only revision` 对照已保存实见版本的旧单。带单升级脚本用 `--legacy /path/to/v23.jar --via /path/to/v24.jar` 可单测连续升级。V24 关联图二前保留的转查请求在升级后仍须拒绝，已提交的关联用原键重放应成功。V23、V24 分别指已具备美店逐单结案、已增加原文编辑资格和实见版本字段的历史成品。升级对照显式让 V24 补跑低于演示迁移编号的脚本，当前版由演示配置处理。V25 仅为能与原结案快照唯一核对的已审实见补版本，不从当前页面倒推。
 
 ### 日店客服问题与交接（#15）
 

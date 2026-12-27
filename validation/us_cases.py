@@ -115,8 +115,7 @@ def exercise(browser, port, cs, op, west, before):
     display.record(product, evidence("old", 5, "35 mm"))
     assert read(port, cs)["U1"]["picture"]["state"] == "MISMATCH"
     display.record(product, evidence("correct", 15, "32 mm"))
-    button(product, "完成位置核验").click()
-    expect(product.locator(".reading")).to_contain_text("已完成")
+    display.complete_position(product)
     page.reload()
     select(page, "U1")
     good = read(port, cs)["U1"]

@@ -146,19 +146,76 @@ def exercise(jar, legacy, old, name, env):
             print(name, "重启一致。乙单独立结案，两单沟通仍结束。", flush=True)
 
 
+def pending_window(legacy, middle, jar, env):
+    """Hold an unsent decision and a committed request across two migrations."""
+    dev.check_jar(middle)
+    settings = demo.settings()
+    java = toolchain.java(env)
+    with services.local_project(env, temporary=True) as (project, db):
+        assert project.temporary
+        runtime = env | db | settings
+        with smoke.running(legacy, java, runtime) as port:
+            t = Trial(port, settings)
+            t.act("U1", "LINK")
+            t.act("U1", "END")
+            t.write(t.product("CREATE", target=TARGET))
+            t.write(t.record(evidence("receipt", 1)))
+            t.write(t.record(evidence("proof", 15, "32 mm")))
+            assert t.act("U1", "CLOSE")["pageVersion"] == 3
+            original = t.rows()["U1"]["history"]
+            assert not t.rows()["U2"]["picture"]
+            print("V23 甲单以 v3 结案，乙单未关联。", flush=True)
+        with smoke.running(middle, java, runtime | {"SPRING_FLYWAY_OUT_OF_ORDER": "true"}) as t.port:
+            path = t.paths["U2"]
+            stale = command(t.rows()["U2"], "SPLIT")
+            link = t.act("U2", "LINK")
+            u2 = t.rows()["U2"]
+            assert u2["version"] == stale["version"] and u2["picture"]
+            t.write(t.product("CREATE", target=TARGET | dict(revision="B3", operation="next",
+                                                            changedAt="2026-12-24T09:30:00-08:00")))
+            assert t.rows()["U1"]["history"] == original
+            print("V24 乙单提交关联，旧转查请求保持未送。甲单实见所属修订已归档。", flush=True)
+        with smoke.running(jar, java, runtime) as t.port:
+            initial = t.rows()
+            assert initial["U1"]["history"] == original
+            assert initial["U2"]["version"] > stale["version"]
+            for _ in range(2):
+                demo.request(t.port, t.cs, path, stale, 409)
+                demo.request(t.port, t.cs, path, link)
+                assert t.rows() == initial
+            print("V25 跨版旧窗口两次 409，前版 LINK 原键两次 200，关联仍在。", flush=True)
+            for step in ("SPLIT", "VERIFY", "END", "CLOSE"):
+                t.act("U2", step)
+            t.shipment = t.rows()["U2"]
+            t.check(0)
+            correction = t.record(evidence("changed", 15, "35 mm") | dict(receivedAt="2026-12-24T09:35:00-08:00"))
+            for _ in range(2):
+                t.write(correction)
+                t.check(1)
+            saved = t.rows()
+        with smoke.running(jar, java, runtime) as port:
+            assert read(port, t.cs) == saved
+            print("V25 确认新版本后拆分结案。旧修订迟到反证仅甲重开一次，乙已结案，两单沟通结束，重启一致。")
+
+
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--legacy", type=Path, required=True, help="实际办结两单的 V23 合包，或保留已有实见版本的 V24 对照合包")
     cli.add_argument("--old", type=Path, help="用 V24 断言旧缺陷")
+    cli.add_argument("--via", type=Path, help="仅做 V23 → V24 → 当前版的跨版旧窗口与同键对照，传入中间 V24 合包")
     cli.add_argument("--only", choices=("revision", "counter", "AB", "BA"))
     args = cli.parse_args()
     if not __debug__:
         cli.error("请勿禁用断言")
+    if args.via and (args.old or args.only):
+        cli.error("--via 单独与 --legacy 使用")
     jar = args.old or ROOT / dev.JAR
     for package in (args.legacy, jar):
         dev.check_jar(package)
     env = toolchain.environment()
     toolchain.check(env, docker=True, runtime_only=True)
+    if args.via:
+        return pending_window(args.legacy, args.via, jar, env)
     for name in [args.only] if args.only else ("revision", "counter", "AB", "BA"):
         exercise(jar, args.legacy, bool(args.old), name, env)
 
