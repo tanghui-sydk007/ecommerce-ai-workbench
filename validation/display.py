@@ -135,6 +135,17 @@ def record(page, row, rejected=False):
     return saved
 
 
+def complete_position(page):
+    # The explanatory copy also mentions completion. Wait for this action and its actual verdict.
+    state = page.locator(".reading .pill:not(.pending)")
+    expect(state).to_have_text("可完成核验")
+    with page.expect_response("**/api/demo/" + PATH) as saved:
+        button(page, "完成位置核验").click()
+    assert saved.value.ok and saved.value.request.post_data_json["action"] == "CLOSE"
+    expect(state).to_have_text("已完成")
+    ui.ready(page)
+
+
 def time_and_replay(page, port, peer, goal, current):
     future = goal["location"] | dict(slot="image-future")
     add_goal(page, goal | dict(location=future))
@@ -157,14 +168,13 @@ def time_and_replay(page, port, peer, goal, current):
     add_goal(page, goal | dict(location=location))
     proof = sample | dict(event="replay", location=location)
     record(page, proof)
-    button(page, "完成位置核验").click()
-    expect(page.locator(".reading")).to_contain_text("已完成")
+    complete_position(page)
     closed = demo.request(port, peer, READ)
     empty = proof | dict(observedRevision="", operation="")
     retry = record(page, empty)
     assert retry == closed | {"duplicate": True}
     expect(page.locator(".display")).to_contain_text("相同证据已登记")
-    expect(page.locator(".reading")).to_contain_text("已完成")
+    expect(page.locator(".reading .pill:not(.pending)")).to_have_text("已完成")
     assert demo.request(port, peer, READ) == closed
     ui.capture(page, "empty-retry")
     conflict = record(page, empty | dict(value="45 mm"))
@@ -248,8 +258,7 @@ def exercise(browser, port, users):
             page.locator(".content-desk").evaluate("node => node.scrollTop = 0")
             ui.capture(page, "step-" + str(checked))
         if row is good:
-            button(page, "完成位置核验").click()
-            expect(page.locator(".reading")).to_contain_text("已完成")
+            complete_position(page)
             assert demo.request(port, peer, READ)["items"][0]["finding"]["closed"]
         elif row is again:
             assert state["version"] == 7
@@ -265,8 +274,7 @@ def exercise(browser, port, users):
     assert result["items"][-1]["finding"]["eligible"]
     expect(page.get_by_test_id("receipt")).to_have_text("结果未知")
     expect(page.get_by_test_id("display")).to_have_text("相符")
-    button(page, "完成位置核验").click()
-    expect(page.locator(".reading")).to_contain_text("已完成")
+    complete_position(page)
     page.set_viewport_size({"width": 390, "height": 844})
     page.locator(".reading").scroll_into_view_if_needed()
     assert page.locator(".content-desk").evaluate("e => e.scrollWidth <= e.clientWidth")
