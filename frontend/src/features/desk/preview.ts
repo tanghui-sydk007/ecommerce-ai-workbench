@@ -16,7 +16,7 @@ type Scope = [Actor, Market]
 const denied: Scope = ['guest', 'all']
 
 // Even a single old preference (demo.actor=op) has room for two UTF-16 units.
-// The first is a stable private-use code (append only), the second a revision.
+// Keep the choice codes stable (append only) for compact and full records.
 const firstCode = 0xe000
 const choices: Scope[] = [
   ['op', 'all'], ['op', 'us'], ['op', 'jp'], ['cs', 'us'],
@@ -35,8 +35,25 @@ type Baseline = {
   stamp: string
   legacy?: { actor: boolean, market: boolean, reserved: boolean }
 }
-type Snapshot = Baseline & { key: string, scope: Scope, revision: number }
-type Pending = { against: Baseline, scope: Scope }
+type Snapshot = Baseline & { key: string, scope: Scope, compact: boolean }
+// Only an invalidation notice is shared through same-tab navigation entries.
+// Neither a history entry nor its ordering can grant access to a shop.
+type Change = { sequence: number, result: 'saved' | 'localShop' | 'unconfirmed' }
+type PageState = {
+  against?: Baseline, change?: Change, pending?: Scope, uncertain?: boolean
+}
+
+const width = 33 // choice plus a fresh id, even after the previous key was deleted
+function reserveSlot() {
+  for (const size of [width, 2]) {
+    try {
+      const blank = ' '.repeat(size)
+      sessionStorage.setItem(scopeKey, blank)
+      return blank
+    } catch { /* A full tab may only have room for the compact format. */ }
+  }
+  return null
+}
 
 function snapshot(reserve: boolean): Snapshot {
   let entry = sessionStorage.getItem(scopeKey)
@@ -44,29 +61,25 @@ function snapshot(reserve: boolean): Snapshot {
   const market = sessionStorage.getItem(marketKey)
   // If a full tab had only a legacy preference, it was replaced in place.
   for (const [key, value] of [[scopeKey, entry], [actorKey, actor], [marketKey, market]] as const) {
-    const scope = value?.length === 2 && choices[value.charCodeAt(0) - firstCode]
-    if (scope && value) return { key, stamp: value, scope, revision: value.charCodeAt(1) }
+    if (!value || (value.length !== 2 && (value.length !== width || !/^[0-9a-f]+$/.test(value.slice(1))))) continue
+    const scope = choices[value.charCodeAt(0) - firstCode]
+    if (scope) return { key, stamp: value, scope, compact: value.length === 2 }
   }
   if (entry?.trim()) {
-    // Previous fixed-width actor:market record.
     const [role, shop, ...extra] = entry.trimEnd().split(':')
     const scope = role && shop && !extra.length ? selection(role, shop) : denied
-    return { key: scopeKey, stamp: entry, scope, revision: 0 }
+    return { key: scopeKey, stamp: entry, scope, compact: true }
   }
-  if (entry === null && reserve) {
-    try {
-      sessionStorage.setItem(scopeKey, '  ')
-      entry = '  '
-    } catch { /* No slot yet. Keep the initial selection as the baseline. */ }
-  }
-  // Never delete a preference before a write that may itself fail.
+  if (entry === null && reserve) entry = reserveSlot()
+  // Never delete an old preference before a write that may itself fail.
   let key = scopeKey
   if (entry === null) {
     if (actor && actor.length >= 2) key = actorKey
     else if (market && market.length >= 2) key = marketKey
   }
   return {
-    key, stamp: JSON.stringify([actor, market]), scope: selection(actor, market), revision: 0,
+    key, stamp: JSON.stringify([actor, market]), scope: selection(actor, market),
+    compact: key !== scopeKey || entry?.length === 2,
     legacy: { actor: actor !== null, market: market !== null, reserved: entry !== null },
   }
 }
@@ -78,47 +91,92 @@ function lostPreference(previous: Baseline, saved: Snapshot) {
     (before.actor && !saved.legacy.actor) || (before.market && !saved.legacy.market)
 }
 
-export function createPreviewScope() {
-  let last: Snapshot | undefined
-  let pending: Pending | undefined
-
-  function keepLocal(scope: Scope) {
-    if (last) pending = { against: { stamp: last.stamp, legacy: last.legacy }, scope }
+function latestChange(current?: Change) {
+  // A frozen document misses events. Re-read the tab's entries on restoration,
+  // including forward entries, without relying on URL differences or the clock.
+  for (const entry of window.navigation?.entries() ?? []) {
+    const change: Change | undefined = entry.getState()?.previewChange
+    if (change && change.sequence > (current?.sequence ?? 0)) current = change
   }
+  return current
+}
 
-  function read(mode: 'open' | 'restore', local?: Pending): Scope {
+function encode(scope: Scope, saved: Snapshot, sequence: number) {
+  const index = choices.findIndex(([role, shop]) => role === scope[0] && shop === scope[1])
+  if (index < 0) throw new Error('Unknown preview choice')
+  const code = String.fromCharCode(firstCode + index)
+  if (saved.compact) {
+    // Without room for a full id, the tab change notice also distinguishes
+    // successive writes of the same value, including after deletion.
+    const revision = saved.stamp.length === 2 ? saved.stamp.charCodeAt(1) + 1 : sequence
+    return code + String.fromCharCode(revision % 0xd800)
+  }
+  const id = crypto.getRandomValues(new Uint32Array(4))
+  return code + Array.from(id, n => n.toString(16).padStart(8, '0')).join('')
+}
+
+function needsChoice(previous: PageState, saved: Snapshot, change?: Change) {
+  if (saved.scope === denied) return true
+  if (previous.against && lostPreference(previous.against, saved)) return true
+  if (change && change.sequence !== previous.change?.sequence) {
+    if (change.result === 'unconfirmed') return true
+    // A new page can open a saved single shop, but a returning document
+    // cannot assume that the failed switch left its own selection valid.
+    if (change.result === 'localShop') return !!previous.against || saved.scope[1] === 'all'
+    return !!saved.legacy
+  }
+  return previous.uncertain && (!previous.against || previous.against.stamp === saved.stamp)
+}
+
+export function createPreviewScope() {
+  let state: PageState = {}
+
+  function read(mode: 'open' | 'restore', local?: PageState): Scope {
+    if (mode === 'open') state = local ?? {}
     try {
-      if (mode === 'open') pending = local
-      const previous = last ?? pending?.against
-      last = snapshot(mode === 'open')
-      // A reload must check for lost records just like a cache restore.
-      if (previous && lostPreference(previous, last)) keepLocal(denied)
-      if (pending?.against.stamp === last.stamp) return selection(...pending.scope)
-      pending = undefined
-      return selection(...last.scope)
+      const change = latestChange(state.change)
+      // Reserving a replacement before checking for loss would hide it.
+      const saved = snapshot(!state.against && !change)
+      const uncertain = needsChoice(state, saved, change)
+      const same = change?.sequence === state.change?.sequence && state.against?.stamp === saved.stamp
+      const pending = same && !uncertain ? state.pending : undefined
+      const { stamp, legacy } = saved
+      state = { against: { stamp, legacy }, change, pending, uncertain: !!uncertain }
+      return uncertain ? denied : selection(...(pending ?? saved.scope))
     } catch {
+      state = { ...state, pending: undefined, uncertain: true }
       return denied
     }
   }
 
   function save(actor: Actor, market: Market) {
     const scope = selection(actor, market)
+    const sequence = (latestChange(state.change)?.sequence ?? 0) + 1
+    let saved: Snapshot | undefined
     try {
-      last = snapshot(false)
-      const index = choices.findIndex(([role, shop]) => role === scope[0] && shop === scope[1])
-      if (index < 0) throw new Error('Unknown preview choice')
-      // Advance even on a return to the same shop. Avoid UTF-16 surrogates.
-      const revision = (last.revision + 1) % 0xd800
-      const stamp = String.fromCharCode(firstCode + index, revision)
-      sessionStorage.setItem(last.key, stamp)
-      last = { key: last.key, stamp, scope, revision }
-      pending = undefined
+      // Explicit reselection can reserve a new slot after deletion, even at low quota.
+      saved = snapshot(true)
+      const stamp = encode(scope, saved, sequence)
+      sessionStorage.setItem(saved.key, stamp)
+      if (sessionStorage.getItem(saved.key) !== stamp) throw new Error('Preview choice was not saved')
+      state = { against: { stamp }, change: { sequence, result: 'saved' } }
     } catch {
-      keepLocal(scope)
+      const against = saved ? { stamp: saved.stamp, legacy: saved.legacy } : state.against
+      const localShop = saved && saved.scope[0] === actor && saved.scope[1] !== 'all'
+      const change: Change = { sequence, result: localShop ? 'localShop' : 'unconfirmed' }
+      state = { against, change, pending: scope }
     }
   }
 
-  return { read, save, get pending() { return pending } }
+  function remember(url?: string) {
+    history.replaceState({ ...history.state, previewChoice: state }, '', url)
+    if (state.change && window.navigation?.currentEntry) {
+      const current = window.navigation.currentEntry.getState()
+      window.navigation.updateCurrentEntry({ state: { ...current, previewChange: state.change } })
+    }
+  }
+
+  return { read, save, remember, get uncertain() { return !!state.uncertain } }
 }
 
 const oldBatch = {

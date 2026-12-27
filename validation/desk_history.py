@@ -481,6 +481,29 @@ def check_scope_history(browser, origin, cached):
         print(change, cached, "无保存空间时跨文档返回核验通过")
 
 
+def check_search_after_filter(browser, origin):
+    with desktop(browser, origin) as (page, session):
+        page.goto(origin + "/#/goods")
+        expect(page.locator(".task")).to_have_count(2)
+        # Invoke the shortcut on the first render of the filtered queue,
+        # before a delayed hashchange could close the newly opened search.
+        page.evaluate("""() => {
+            window.addEventListener('hashchange', () => { window.changed = true }, { once: true })
+            const watch = new MutationObserver(() => {
+                if (document.querySelectorAll('.task').length !== 1) return
+                watch.disconnect()
+                window.dispatchEvent(new KeyboardEvent('keydown', {key: 'k', ctrlKey: true}))
+            })
+            watch.observe(document.body, {childList: true, subtree: true})
+        }""")
+        page.get_by_role("link", name="我负责 1").click()
+        page.wait_for_function("window.changed")
+        page.locator("dialog[open] input").fill("JP-024")
+        page.locator(".results a").click()
+        expect(page.locator(".breadcrumb")).to_contain_text("问题处理 · JP-024")
+        check_titles(page, session, "问题处理 · AI 运营工作台")
+
+
 def check_consecutive(browser, origin, forward):
     with desktop(browser, origin) as (page, session):
         inbox = origin + "/#/inbox"
@@ -537,6 +560,8 @@ if __name__ == "__main__":
             with pw.chromium.launch(executable_path=args.chromium,
                                     ignore_default_args=["--disable-back-forward-cache"]) as browser:
                 check_scope_history(browser, origin, cached=True)
+                check_search_after_filter(browser, origin)
+                print("筛选首帧打开搜索核验通过")
                 for role in ("guest", "cs"):
                     check_same_url(browser, origin, role)
                     print(role, "同址后退再刷新核验通过")

@@ -31,6 +31,8 @@ const kinds = { 规格差异: Switch, 客户来信: ChatLineRound, 图片纠正:
 const { enabled: shared, desk, busy, notice, signIn, signOut, reload, submit, resource, downloadFile, caseResource, caseFile } = useDesk()
 const previewScope = createPreviewScope()
 const initial = shared ? undefined : previewScope.read('open', history.state?.previewChoice)
+const reselect = ref(previewScope.uncertain)
+const reselectHint = '无法确认当前预览范围。请在右上角重新选择演示身份，再确认店铺。'
 const actor = ref<Actor>(initial?.[0] ?? 'op')
 const member = computed(() => desk.value?.actor ?? actor.value)
 const merchant = computed(() => desk.value?.merchant ?? '海岬家居')
@@ -117,17 +119,10 @@ const query = ref('')
 const search = ref<HTMLDialogElement>()
 const matches = computed(() => searchTasks(visible.value, query.value))
 
-// Carry an unsaved choice or an unconfirmed restore only on this page.
-function rememberPreview() {
-  if (shared) return
-  if (previewScope.pending) history.replaceState({ previewChoice: previewScope.pending }, '')
-  else if (history.state?.previewChoice) history.replaceState(null, '')
-}
-
 function refresh() {
   if (search.value?.open) search.value.close()
   route.value = readRoute(location.hash)
-  rememberPreview()
+  if (!shared && !history.state?.previewChoice) previewScope.remember()
   if (desk.value) void reload()
 }
 
@@ -166,7 +161,8 @@ function changeScope(source: 'actor' | 'market') {
   query.value = ''
   const path = listLink(page.value, source === 'market' && route.value.mine)
   previewScope.save(actor.value, market.value)
-  history.replaceState(previewScope.pending ? { previewChoice: previewScope.pending } : null, '', path)
+  reselect.value = false
+  previewScope.remember(path)
   route.value = readRoute(path)
 }
 
@@ -175,19 +171,28 @@ function hidePreview(event: PageTransitionEvent) {
   if (event.persisted) cached.value = true
 }
 
-function restorePreview(event: PageTransitionEvent) {
-  if (!event.persisted) return
+// Same-URL traversals only emit popstate. Leave a changed hash to refresh()
+// so it cannot close a search started from the newly rendered queue.
+function recheckPreviewScope() {
   const [nextActor, nextMarket] = previewScope.read('restore')
   actor.value = nextActor
   market.value = nextMarket
-  rememberPreview()
+  reselect.value = previewScope.uncertain
+  previewScope.remember()
   query.value = ''
+}
+
+function restorePreview(event: PageTransitionEvent) {
+  if (!event.persisted) return
+  recheckPreviewScope()
   route.value = readRoute(location.hash)
   cached.value = false
 }
 
 onMounted(() => {
   if (!shared) {
+    previewScope.remember()
+    window.addEventListener('popstate', recheckPreviewScope)
     window.addEventListener('pagehide', hidePreview)
     window.addEventListener('pageshow', restorePreview)
   }
@@ -195,6 +200,7 @@ onMounted(() => {
   window.addEventListener('keydown', keyboard)
 })
 onUnmounted(() => {
+  window.removeEventListener('popstate', recheckPreviewScope)
   window.removeEventListener('pagehide', hidePreview)
   window.removeEventListener('pageshow', restorePreview)
   window.removeEventListener('hashchange', refresh)
@@ -255,6 +261,7 @@ onUnmounted(() => {
 
     <main v-if="page === 'settings' && !route.target" class="settings">
       <h1>管理设置</h1>
+      <p v-if="reselect" role="status">{{ reselectHint }}</p>
       <section>
         <h2><House />{{ merchant }}</h2>
         <dl>
@@ -285,7 +292,9 @@ onUnmounted(() => {
 
     <main v-else-if="!markets.length" class="empty">
       <Lock /><h1>当前身份没有业务权限</h1>
-      <p>{{ desk ? '请联系管理员补充授权。' : '请联系管理员授权，或切换演示身份。' }}</p><a href="#/settings">查看管理设置</a>
+      <p v-if="reselect" role="status">{{ reselectHint }}</p>
+      <p v-else>{{ desk ? '请联系管理员补充授权。' : '请联系管理员授权，或切换演示身份。' }}</p>
+      <a href="#/settings">查看管理设置</a>
     </main>
 
     <ContentDesk v-else-if="desk && product && route.panel === 'content'"
