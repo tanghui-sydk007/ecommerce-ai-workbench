@@ -65,6 +65,46 @@ class DisplayReviewTest {
         assertEquals(List.of(1L), DisplayDesk.invalidated(listing, target, start, end, List.of(pinned, nextLot, late)));
     }
 
+    @Test
+    void correctingThePinnedReadingAfterARetrospectiveSplitStillInvalidatesThatReading() {
+        var listing = new Listing("L-US", "CABLE-01", "B", "US");
+        var target = new Target(image, "en-US", "LOT-2", "32 mm", "guide", Goal.CURRENT, null, null);
+        var start = instant(at("09:00"));
+        // Inserting LOT-1 [09:30, 10:00) later shortens the fragment that starts at 09:00.
+        var cutoff = instant(at("09:30"));
+        var earlier = usReading(1, "09:15", "32 mm");
+        var pinned = usReading(2, "11:00", "32 mm");
+        var otherLot = usReading(3, "09:45", "35 mm");
+        var replacement = usReading(2, "11:00", "35 mm").evidence();
+        assertEquals(pinned.evidence().key(), replacement.key());
+        assertFalse(pinned.evidence().sameOriginal(replacement));
+        var corrected = new DisplayDesk.Proof(4, pinned.actor(), instant(at("13:00")), replacement, true);
+        var proofs = List.of(earlier, pinned, otherLot, corrected);
+
+        var product = new DisplayReview(listing, target, null);
+        product.record(pinned.evidence(), false);
+        product.record(corrected.evidence(), true);
+        assertEquals(Status.CONFLICT, product.finding().current());
+        assertEquals(List.of(), DisplayDesk.invalidated(listing, target, start, cutoff, proofs.subList(0, 3)));
+        assertEquals(List.of(2L), DisplayDesk.invalidated(listing, target, start, cutoff, proofs));
+    }
+
+    @Test
+    void aSplitPreservesConflictsAtThePinnedInstantWithoutExtendingTheOldPeriod() {
+        var listing = new Listing("L-US", "CABLE-01", "B", "US");
+        var target = new Target(image, "en-US", "LOT-2", "32 mm", "guide", Goal.CURRENT, null, null);
+        var start = instant(at("09:00"));
+        var cutoff = instant(at("09:30"));
+        var pinned = usReading(1, "11:00", "32 mm");
+        var contradiction = usReading(2, "11:00", "35 mm");
+        assertEquals(List.of(), DisplayDesk.invalidated(listing, target, start, cutoff,
+                List.of(pinned, usReading(2, "11:00", "32 mm"))));
+        assertEquals(List.of(), DisplayDesk.invalidated(listing, target, start, cutoff,
+                List.of(pinned, usReading(2, "11:30", "35 mm"))));
+        assertEquals(List.of(1L), DisplayDesk.invalidated(listing, target, start, null, List.of(pinned, contradiction)));
+        assertEquals(List.of(1L), DisplayDesk.invalidated(listing, target, start, cutoff, List.of(pinned, contradiction)));
+    }
+
     private DisplayDesk.Proof usReading(long version, String time, String actual) {
         var proof = new Evidence(Kind.OBSERVATION, Method.MANUAL, "desk", "us-" + version, "1", "archive/" + version,
                 "L-US", "US", "en-US", "CABLE-01", "B", image, "B", at(time), at("13:00"), actual,
