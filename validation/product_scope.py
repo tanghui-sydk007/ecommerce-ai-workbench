@@ -16,13 +16,15 @@ def hold(page, suffix):
 
     page.route(path, lambda route: pending.append(route), times=1)
 
-    def capture():
+    def capture(inspect_response=None):
         deadline = monotonic() + 5
         while not pending and monotonic() < deadline:
             page.wait_for_timeout(10)  # The request event can precede the interception callback.
         (route,) = pending
         response = route.fetch()
         assert response.ok
+        if inspect_response:
+            inspect_response(response.json())
         return lambda: route.fulfill(response=response)
 
     return path, capture

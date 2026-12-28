@@ -195,6 +195,81 @@ async function withEdits() {
   return scope
 }
 
+it.each(['leave', 'focus', 'stay', 'allowed'])('保存美店时日店目录变化，按实际回包清稿一次 %s', async mode => {
+  await withEdits()
+  await chooseShop('L-US')
+  let release!: (value: Response) => void
+  api.mockImplementationOnce(() => new Promise<Response>(ok => { release = ok }))
+  click('保存并校验')
+  await settle()
+  expect(body()).toMatchObject({ operation: 'SAVE', mapping: 'L-US' })
+  if (mode === 'focus') window.dispatchEvent(new Event('focus'))
+  else if (mode !== 'stay') await navigate('#/goods/US-103')
+  // Both shops are already readable on the next GET. Only the saved snapshot witnessed the loss.
+  const listings = (mode === 'allowed' ? ['L-US', 'L-JP'] : ['L-US']).map(mapping => ({ mapping }))
+  release(Response.json({ mapping: 'L-US', listings, version: 2, draftVersion: 2, runs: [], deliveries: [],
+    draft: { title: '美店手改', feature: '', spec: '', condition: '' } }))
+  await settle()
+  await navigate(goodsContent)
+  await chooseShop('L-JP')
+  expect(copyTitle()).toBe(mode === 'allowed' ? '日店手改' : 'L-JP 已保存')
+  expect(api.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1)
+})
+
+async function reviewer(materials: boolean, reverse = false) {
+  task = { ...task, owner: 'cs', canReadMaterials: materials }
+  const scope = { shops: reverse ? ['L-JP', 'L-US'] : ['L-US', 'L-JP'] }
+  api.mockImplementation(async (path, init) => {
+    const url = new URL(String(path), location.href)
+    if (url.pathname.endsWith('/desk')) return response()
+    const mapping = init?.body ? body().mapping : url.searchParams.get('mapping') ?? scope.shops[0]
+    const version = mapping === 'L-US' ? 7 : 11
+    return Response.json({ mapping, version, draftVersion: version, listings: scope.shops.map(mapping => ({ mapping })),
+      draft: { title: mapping + ' 已保存', feature: '', spec: '', condition: '' },
+      report: { blocked: false, lines: [] }, runs: [], deliveries: [], requiresReview: true, canConfirm: true,
+      confirmed: !!init?.body })
+  })
+  history.replaceState(null, '', '/?demo=1' + goodsContent)
+  sessionStorage.setItem('workbench.collaboration', code)
+  mount()
+  await settle()
+  await chooseShop(scope.shops[1]!)
+  expect(find<HTMLTextAreaElement>('[aria-label=标题]').readOnly).toBe(true)
+  return scope
+}
+
+it.each(['search', 'refresh', 'focus', 'reverse', 'limited'])('复核人重新核权仍确认原选店及版本 %s', async mode => {
+  await reviewer(mode !== 'limited', mode === 'reverse')
+  const selected = editorShop().value
+  if (mode === 'search') window.dispatchEvent(new KeyboardEvent('keydown', { ctrlKey: true, key: 'k' }))
+  else if (mode === 'refresh') click('刷新')
+  else window.dispatchEvent(new Event('focus'))
+  await settle()
+  if (mode === 'search') find<HTMLDialogElement>('dialog[open]').close()
+  expect(editorShop().value).toBe(selected)
+  expect(button('保存并校验')).toBeUndefined()
+  click('复核此版')
+  expect(find('dialog[open]').textContent).toContain(selected === 'L-US' ? '美国站 · 英语 · v7' : '日本站 · 日语 · v11')
+  click('确认此版')
+  await settle()
+  expect(body()).toMatchObject({ operation: 'CONFIRM', mapping: selected, version: selected === 'L-US' ? 7 : 11 })
+  expect(api.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1)
+})
+
+it('复核弹窗中原店失权，原确认失效，绝不带到另一店', async () => {
+  const scope = await reviewer(true)
+  click('复核此版')
+  const previous = button('确认此版')!
+  scope.shops = ['L-US']
+  window.dispatchEvent(new Event('focus'))
+  await settle()
+  expect(editorShop().value).toBe('L-US')
+  expect(find('dialog[open]')).toBeNull()
+  previous.click()
+  await settle()
+  expect(api.mock.calls.every(([, init]) => init?.method === 'GET')).toBe(true)
+})
+
 it('搜索中断换批读取时不能当作空目录，关闭后仍在原店并保留两店手稿', async () => {
   await withEdits()
   api.mockImplementationOnce((_, init) => new Promise((_, reject) => {
