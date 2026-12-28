@@ -7,6 +7,14 @@ import re
 from zipfile import BadZipFile, ZipFile
 
 
+# Classpath locations used by the application and tools/demo.py, including subdirectories.
+SQL_LOCATIONS = ("db/migration/", "demo/")
+
+
+def is_script(name):
+    return name.startswith(SQL_LOCATIONS) and name.lower().endswith(".sql")
+
+
 def inventory(lines):
     """Review and store the expected SHA-256 list separately from the candidate."""
     expected = {}
@@ -65,9 +73,21 @@ def verify_rollback(root, approved, nested=(), *, executable=()):
 
 def schema_inventory(approved):
     expected = inventory(approved.read_text(encoding="utf-8").splitlines())
-    if not all(any(name.startswith(part + "/") for name in expected) for part in ("db/migration", "demo")):
+    if not all(is_script(name) for name in expected):
+        raise ValueError("Unexpected SQL inventory entry")
+    if not all(any(name.startswith(part) for name in expected) for part in SQL_LOCATIONS):
         raise ValueError("Missing migration or permission inventory")
     return expected
+
+
+def check_dependency(archive, entry):
+    # A dependency is a separate classpath root, never a copy approved by the source list.
+    try:
+        with archive.open(entry) as stream, ZipFile(stream) as library:
+            if any(is_script(item.filename) for item in library.infolist()):
+                raise ValueError("Unexpected SQL in dependency")
+    except BadZipFile as exc:
+        raise ValueError("Unreadable dependency") from exc
 
 
 def verify_schema(resources, jar, approved, *, previous=None):
@@ -76,20 +96,27 @@ def verify_schema(resources, jar, approved, *, previous=None):
     expected = schema_inventory(approved)
     if previous is not None and not schema_inventory(previous).items() <= expected.items():
         raise ValueError("Previous SQL removed or changed")
-    paths = {file.relative_to(root).as_posix() for file in root.rglob("*.sql")}
+    names = (file.relative_to(root).as_posix() for file in root.rglob("*") if file.is_file())
+    paths = {name for name in names if is_script(name)}
     if paths != expected.keys():
         raise ValueError("SQL source set changed")
     for name, checksum in expected.items():
         with checked_path(root, name).open("rb") as source:
             if digest(source) != checksum:
                 raise ValueError("SQL source changed")
-    prefix = "BOOT-INF/classes/"
     seen = set()
     with ZipFile(jar) as archive:
         for entry in archive.infolist():
-            if not entry.filename.startswith(prefix) or not entry.filename.endswith(".sql"):
+            if entry.is_dir():
                 continue
-            name = entry.filename.removeprefix(prefix)
+            if entry.filename.startswith("BOOT-INF/lib/"):
+                check_dependency(archive, entry)
+                continue
+            if is_script(entry.filename):
+                raise ValueError("Unexpected SQL at JAR root")
+            name = entry.filename.removeprefix("BOOT-INF/classes/")
+            if not is_script(name):
+                continue
             if name in seen or name not in expected:
                 raise ValueError("Unexpected SQL entry")
             with archive.open(entry) as source:
