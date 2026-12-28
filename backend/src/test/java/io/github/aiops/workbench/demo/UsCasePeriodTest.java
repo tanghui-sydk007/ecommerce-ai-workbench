@@ -18,6 +18,7 @@ import io.github.aiops.workbench.security.AccessControl;
 import io.github.aiops.workbench.security.AccessControl.Identity;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.security.access.AccessDeniedException;
 import tools.jackson.databind.json.JsonMapper;
 
 import static io.github.aiops.workbench.cases.CorrectionRules.*;
@@ -135,6 +136,20 @@ class UsCasePeriodTest {
     void imageCannotCloseIfSupplySwitchesWhileWaitingForTheClosureLock() {
         var close = imageClosureAt(OTHER.since());
         assertThrows(CaseDesk.Conflict.class, () -> controller.change(user, ticket, close));
+    }
+
+    @Test
+    void aNewImageClosureRequiresProductAccessBeforeReportingAnAlreadyClosedCase() {
+        var close = imageClosureAt(START.plusSeconds(30));
+        assertTrue(controller.change(user, ticket, close).saved());
+        doThrow(new CorrectionDesk.Conflict("Case is already closed"))
+                .when(desk).resolveCase(eq(SHOP), eq(ticket), any(), any());
+        var duplicate = new Change(UUID.randomUUID(), Operation.CLOSE, close.version(), close.assignment(),
+                close.cycle(), close.pageVersion(), null);
+        assertThrows(CorrectionDesk.Conflict.class, () -> controller.change(user, ticket, duplicate));
+
+        when(pages.visible(merchant.materials())).thenReturn(false);
+        assertThrows(AccessDeniedException.class, () -> controller.change(user, ticket, duplicate));
     }
 
     @Test

@@ -316,6 +316,7 @@ class UsCasesController {
         }
         var board = corrections.board(SHOP, null);
         if (change.action() == Operation.CLOSE) {
+            if (change.pageVersion() > 0 && !pages.visible(material)) throw new AccessDeniedException("Unavailable");
             var detail = detail(user, key);
             corrections.resolveCase(SHOP, key.objectId(), command, closedAt -> {
                 var supply = pages.supply(material, closedAt);
