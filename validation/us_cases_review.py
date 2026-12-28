@@ -9,7 +9,7 @@ import tempfile
 from uuid import UUID, uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from us_cases import (CASES, CS, ROOT, TARGET, button, click, command, demo, dev, display, evidence,
+from us_cases import (CASES, supply_fixture, CS, ROOT, TARGET, button, click, command, demo, dev, display, evidence,
                       expect, login, provision, read, select, services, smoke, sync_playwright, toolchain, ui)
 
 STORE, TASK, MATERIAL = (UUID(int=n) for n in (3, 4, 5))
@@ -271,6 +271,8 @@ def main():
         runtime = env | db | settings
         with sync_playwright() as pw, pw.chromium.launch(executable_path=args.chromium, headless=True) as browser:
             with smoke.running(jar, toolchain.java(env), runtime) as port:
+                if not args.old:
+                    supply_fixture(port, op)
                 rows = exercise(browser, project, tenant, port, cs, op, west, bool(args.old))
         with smoke.running(jar, toolchain.java(env), runtime) as port:
             assert read(port, cs) == rows

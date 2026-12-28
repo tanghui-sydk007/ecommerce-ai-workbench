@@ -23,7 +23,8 @@ class UsCasesControllerTest {
         var item = new CaseDesk.Item(UUID.randomUUID(), "ticket", "order", "B", Instant.EPOCH, 1,
                 mine ? ACTOR : null, mine, !mine, false);
         return new Row(item, "line", "message", null, null, 7, handling.assignment(), null, null, null, false, false,
-                editable, false, handling.canEnd(outcomeAvailable), false, List.of(), false, 0, null, List.of());
+                editable, false, handling.canEnd(outcomeAvailable), false, List.of(), false, 0, null, List.of(),
+                null, null, false, false);
     }
 
     private static Change end(long version, long assignment, int cycle) {

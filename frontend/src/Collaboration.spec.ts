@@ -159,12 +159,12 @@ async function chooseShop(mapping: string) {
   await settle()
 }
 
-async function withEdits() {
+function mockCopyApi(desk: () => Response = response) {
   const scope = { japan: true, editableShops: ['L-US', 'L-JP'], expireJapanOnRead: false, expired: false, denied: [] as string[], stale: false }
   api.mockImplementation(async path => {
     const url = new URL(String(path), location.href)
     if (scope.expired) return new Response(null, { status: 401 })
-    if (url.pathname.endsWith('/desk')) return response()
+    if (url.pathname.endsWith('/desk')) return desk()
     const listings = (scope.japan ? ['US', 'JP'] : ['US'])
       .map(market => ({ mapping: 'L-' + market, sku: 'CABLE-01', variant: 'B', market }))
     const mapping = url.searchParams.get('mapping') ?? 'L-US'
@@ -185,6 +185,11 @@ async function withEdits() {
     return Response.json({ assignmentRevision: task.revision, mapping, listings, editableShops: scope.editableShops, version: 1, draftVersion: 1, runs: [], deliveries: [],
       draft: { title: mapping + ' 已保存', feature: '', spec: '', condition: '' } })
   })
+  return scope
+}
+
+async function withEdits() {
+  const scope = mockCopyApi()
   history.replaceState(null, '', '/?demo=1' + goodsContent)
   sessionStorage.setItem('workbench.collaboration', code)
   mount()
@@ -194,6 +199,92 @@ async function withEdits() {
   await edit('日店手改')
   return scope
 }
+
+async function openJapanCopy() {
+  const desk: Desk = { merchant: '合成商家', actor: 'op', tasks: [task],
+    productMappings: ['L-US', 'L-JP'], hasCaseInbox: true, hasUsCases: true }
+  mockCopyApi(() => Response.json(desk))
+  history.replaceState(null, '', '/?demo=1#/inbox?mine=1')
+  sessionStorage.setItem('workbench.collaboration', code)
+  sessionStorage.setItem('collaboration.market', 'jp')
+  mount()
+  await settle()
+  await navigate(find<HTMLAnchorElement>('a[href*="panel=content"][href*="mapping=L-JP"]').hash)
+  expect(editorShop().value).toBe('L-JP')
+  return desk
+}
+
+it.each(['审定与供货', '查旧单', '核对本站稿'])('日店文案跨店进入美店%s，返回原稿且保留两个店的手改和首页筛选', async entry => {
+  await openJapanCopy()
+  await edit('日店手改')
+  await chooseShop('L-US')
+  await edit('美店手改')
+  await chooseShop('L-JP')
+  click('换批清单')
+  await settle()
+  const card = '[data-shop="L-US"]'
+  if (entry === '核对本站稿') {
+    find<HTMLButtonElement>(card + ' button').click()
+    await settle()
+    expect(editorShop().value).toBe('L-US')
+  }
+  const source = entry === '核对本站稿' ? '.content-desk header' : card
+  const mode = entry === '查旧单' ? 'use=OWNED' : 'history=1'
+  await navigate(find<HTMLAnchorElement>(source + ' a[href*="' + mode + '"]').hash)
+  expect(find<HTMLSelectElement>('[aria-label=店铺映射]')?.value).toBe('L-US')
+  if (entry === '查旧单') expect(find<HTMLSelectElement>('[aria-label=查询情形]').value).toBe('OWNED')
+  else expect(button('变更记录')?.getAttribute('aria-pressed')).toBe('true')
+  await navigate(find<HTMLAnchorElement>('.fact-review header a').hash)
+  expect(editorShop().value).toBe(entry === '核对本站稿' ? 'L-US' : 'L-JP')
+  await chooseShop('L-US')
+  expect(copyTitle()).toBe('美店手改')
+  await chooseShop('L-JP')
+  expect(copyTitle()).toBe('日店手改')
+  await navigate(find<HTMLAnchorElement>('.content-desk header a').hash)
+  expect(location.hash).toBe('#/inbox?mine=1')
+  expect(find<HTMLSelectElement>('[aria-label=店铺范围]').value).toBe('jp')
+  expect(find('a.task, a[href*="/cases/us"]')).toBeNull()
+  expect(api.mock.calls.every(([, init]) => init?.method === 'GET')).toBe(true)
+  expect(JSON.stringify([sessionStorage, localStorage])).not.toContain('手改')
+})
+
+it.each(['重新指派', '只收回美店编辑权'])('日店文案跨店后%s，返回仅保留仍有效的手改', async mode => {
+  await openJapanCopy()
+  await edit('日店手改')
+  await chooseShop('L-US')
+  await edit('美店手改')
+  await navigate(find<HTMLAnchorElement>('.content-desk header a[href*="history=1"]').hash)
+  expect(find<HTMLSelectElement>('[aria-label=店铺映射]')?.value).toBe('L-US')
+  if (mode === '重新指派') task.revision++
+  else {
+    task.editableShops = ['L-JP']
+    click('刷新')
+    await settle()
+    task.editableShops = ['L-JP', 'L-US']
+  }
+  await navigate(find<HTMLAnchorElement>('.fact-review header a').hash)
+  expect(editorShop().value).toBe('L-US')
+  expect(copyTitle()).toBe('L-US 已保存')
+  await chooseShop('L-JP')
+  expect(copyTitle()).toBe(mode === '重新指派' ? 'L-JP 已保存' : '日店手改')
+})
+
+it('日店文案跨店入口只适用于同时可见的两店，普通美店事项和审定链接仍按首页筛选', async () => {
+  const desk = await openJapanCopy()
+  click('换批清单')
+  await settle()
+  const link = find<HTMLAnchorElement>('[data-shop="L-US"] a[href*="use=OWNED"]').hash
+  api.mockClear()
+  await navigate('#/goods/US-103?from=inbox&panel=review&mapping=L-US&history=1')
+  expect(find('.fact-review')).toBeNull()
+  await navigate('#/goods/US-103?from=inbox')
+  expect(find('article')).toBeNull()
+  desk.productMappings = ['L-JP']
+  await navigate(link)
+  expect(find('.fact-review')).toBeNull()
+  expect(find<HTMLSelectElement>('[aria-label=店铺范围]').value).toBe('jp')
+  expect(api.mock.calls.every(([path]) => path === '/api/demo/desk')).toBe(true)
+})
 
 it.each(['leave', 'focus', 'stay', 'allowed'])('保存美店时日店目录变化，按实际回包清稿一次 %s', async mode => {
   await withEdits()
@@ -899,4 +990,47 @@ it('模型关闭时允许完全手工保存。提交结果未知则清空工作�
   expect(api).toHaveBeenCalledTimes(3)
   expect(find('article')).toBeNull()
   expect(document.body.textContent).toContain('提交结果未知')
+})
+
+it('协作选店只用本次授权，保留我负责，撤权后清除入口、旧筛选和计数', async () => {
+  await login()
+  const view = { merchant: '合成商家', actor: 'op', tasks: [task], hasCaseInbox: true, hasUsCases: true,
+    usTotals: { total: 2, ended: 2, closed: 1, reopened: 0 } } satisfies Desk
+  api.mockImplementation(async () => Response.json(view))
+  click('刷新')
+  await settle()
+  expect(find('.us-totals').textContent).toContain('已结案 1/2')
+  await navigate('#/inbox?mine=1')
+  const selector = find<HTMLSelectElement>('[aria-label="店铺范围"]')
+  selector.value = 'jp'
+  selector.dispatchEvent(new Event('change'))
+  await settle()
+  expect(location.hash).toBe('#/inbox?mine=1')
+  expect(find('.us-totals')).toBeNull()
+  expect(find('a.task')).toBeNull()
+  expect(find('a[href*="/cases/us"]')).toBeNull()
+  expect(find('a[href*="/cases/japan"]')).toBeTruthy()
+  api.mockResolvedValueOnce(response())
+  click('刷新')
+  await settle()
+  expect(selector.value).toBe('us')
+  expect(selector.disabled).toBe(true)
+  expect(sessionStorage.getItem('collaboration.market')).toBeNull()
+  expect(find('a[href*="/cases/japan"]')).toBeNull()
+  expect(find('a.task')).toBeTruthy()
+})
+
+it('没有共享事项也能进入单独授权的客服台，预览偏好不扩大范围', async () => {
+  await login()
+  sessionStorage.setItem('demo.market', 'jp')
+  api.mockResolvedValueOnce(Response.json({ merchant: '合成商家', actor: 'cs', tasks: [], hasUsCases: true }))
+  click('刷新')
+  await settle()
+  expect(find<HTMLSelectElement>('[aria-label="店铺范围"]').value).toBe('us')
+  expect(find('a[href*="/cases/us"]')).toBeTruthy()
+  expect(find('a[href*="/cases/japan"]')).toBeNull()
+  expect(find('a[href*="/goods/"]')).toBeNull()
+  click('退出')
+  await settle()
+  expect(sessionStorage.getItem('demo.market')).toBe('jp')
 })
