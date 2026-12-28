@@ -38,7 +38,7 @@ flowchart LR
 | 改动范围 | 路径选择 | 适用检查 |
 | --- | --- | --- |
 | 仅根目录、`docs/` 与 `.agents/skills/` 中的 Markdown | `docs` | [文档和技能测试](../tools/test_workbench_skills.py)核对本地行内链接、图片路径、显式锚点、常用 Markdown 标题及技能入口格式。检查所有这些目录中的文档，包含未改动的引用方。外部链接和实际技能加载另验。 |
-| 仅 `prototype/` 下的 HTML、CSS、JS、PNG 和 `fit.test.cjs` 入口 | `prototype` | 文档和技能测试，再按前端锁文件安装依赖，运行 `node --test prototype/fit.test.cjs`。静态原型由浏览器单独加载，不进入前端合包或后端 JAR。 |
+| 仅 `prototype/` 下的 HTML、CSS、JS、PNG 和 `fit.test.cjs` 入口 | `prototype` | 文档和技能测试，再按前端锁文件安装依赖，用 Node 运行 `prototype/fit.test.cjs`。按 JUnit 报告核对六项必跑用例的名称和结果，缺项、跳过、待办或失败都会阻断。更名时同步核对工作流清单。静态原型由浏览器单独加载，不进入前端合包或后端 JAR。 |
 | 其他改动 | `full` | Linux 运行工具测试（含文档和技能）、沙箱及容器契约、应用构建、覆盖率、PostgreSQL 和 Redis 集成、成品冒烟。涉及原型目录、前端清单或锁文件、选择器、CI 工作流时另跑原型测试。 |
 | 目标非 `develop`、手动触发、改动 `tools/`、Maven Wrapper、POM、前端清单或锁文件、CI 工作流 | `full` 并开启 `run_windows` | 在 Linux 之外保留 Windows 工具、契约测试及合包。 |
 

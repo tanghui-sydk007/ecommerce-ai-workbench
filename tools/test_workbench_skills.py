@@ -121,7 +121,7 @@ class WorkbenchSkillsTest(unittest.TestCase):
         for source in sources:
             for link in inline_links(markdown(source)):
                 with self.subTest(source=source.relative_to(ROOT), link=link):
-                    target = local_target(ROOT, source, link.strip("<>"))
+                    target = local_target(ROOT, source, link)
                     if source == SKILLS / "workbench-poteto" / "SKILL.md":
                         poteto_targets.add(target)
         self.assertIn(SKILLS / "product-discovery" / "SKILL.md", poteto_targets)
@@ -130,6 +130,8 @@ class WorkbenchSkillsTest(unittest.TestCase):
         for example in ("`[a](missing.md)`", "`` `[a](missing.md)` ``"):
             with self.subTest(example=example):
                 self.assertEqual(list(inline_links(example + " ![a](missing.png)")), ["missing.png"])
+        self.assertEqual(list(inline_links("[a](ok.md)![b](missing.png)")), ["ok.md", "missing.png"])
+        self.assertEqual(list(inline_links("[a](<docs/plan (v2).md>)")), ["docs/plan (v2).md"])
         for target in ("docs/plan(v2).md", "docs/plan(v2(a)).md#intro", "docs/topic.md#missing"):
             with self.subTest(target=target):
                 self.assertEqual(list(inline_links(f'[a]({target} "title")')), [target])
@@ -156,7 +158,25 @@ def markdown(path):
 
 
 def inline_links(text):
-    return re.findall(r"\]\((<[^>\n]*>|[^)\s]+)(?:\s+[^)\n]*)?\)", text)
+    # Only matching backtick runs delimit code. Keep real links on the same line.
+    text = re.sub(r"(?<!`)(`+)(?!`)[^\n]*?(?<!`)\1(?!`)", "", text)
+    for match in re.finditer(r"\]\([ \t]*(?:<([^>\n]+)>|(?=(\S+)))", text):
+        if match[1] is not None:
+            yield match[1]
+            continue
+        # A bare destination may contain nested parentheses, followed by an optional title.
+        value = match[2]
+        depth = 0
+        for index, char in enumerate(value):
+            if char == "(":
+                depth += 1
+            elif char == ")":
+                if not depth:
+                    value = value[:index]
+                    break
+                depth -= 1
+        if value:
+            yield value
 
 
 def local_target(root, source, link):

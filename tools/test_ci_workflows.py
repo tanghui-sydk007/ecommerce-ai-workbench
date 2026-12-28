@@ -142,7 +142,7 @@ class CiCdWorkflowSecurityTest(unittest.TestCase):
             "ops/delivery",
             "tools/dev.py verify",
             "tools/dev.py build",
-            "node --test prototype/fit.test.cjs",
+            "node --test --test-reporter=junit prototype/fit.test.cjs",
             "-p test_workbench_skills.py",
             "if: steps.changes.outputs.run_prototype == 'true'",
             "if: needs.offline.outputs.scope == 'full'",

@@ -63,7 +63,31 @@ jobs:
         run: |
           npm ci --prefix frontend --ignore-scripts --no-audit --no-fund
           test -s prototype/fit.test.cjs
-          node --test prototype/fit.test.cjs
+          node --test --test-reporter=junit prototype/fit.test.cjs | python -I -B -X utf8 -c '
+          import sys
+          from xml.etree import ElementTree
+
+          # A comments-only file can produce a passing file-level test.
+          required = {
+              "商品试问和客服待办从原始厚度得到相同的边界、换算和追问结论",
+              "待办筛选标签和视图名称保留站点原文",
+              "搜索和问 AI 重绘时保留输入的文字和符号",
+              "客服试问按原文显示款式并保留换算结果",
+              "同类查证技能改编号后复用评测与入口，运行和撤权仍按各自身份检查",
+              "库存简报仍按实际候选版本评测，回放完成后保留原版本",
+          }
+          report = sys.stdin.read()
+          print(report)
+          cases = ElementTree.fromstring(report).iter("testcase")
+          passed = set()
+          for case in cases:
+              name = case.attrib["name"]
+              if len(case):
+                  sys.exit(f"Prototype test failed, skipped or pending: {name}")
+              passed.add(name)
+          if missing := required - passed:
+              sys.exit(f"Missing prototype tests: {sorted(missing)}")
+          '
       - name: Verify trial cost in an offline browser
         id: trial
         if: steps.changes.outputs.run_trial == 'true'
