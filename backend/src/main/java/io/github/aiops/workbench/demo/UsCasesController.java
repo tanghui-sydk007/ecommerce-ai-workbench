@@ -315,10 +315,20 @@ class UsCasesController {
             pages.display().lockForDecision(material, MAPPING);
         }
         var board = corrections.board(SHOP, null);
-        var supply = pages.supply(material);
-        if ((change.bindsImage() || change.action() == Operation.CLOSE && change.pageVersion() > 0) && supply == null) {
-            throw new AccessDeniedException("Unavailable");
+        if (change.action() == Operation.CLOSE) {
+            if (change.pageVersion() > 0 && !pages.visible(material)) throw new AccessDeniedException("Unavailable");
+            var detail = detail(user, key);
+            corrections.resolveCase(SHOP, key.objectId(), command, closedAt -> {
+                var supply = pages.supply(material, closedAt);
+                if (change.pageVersion() > 0 && supply == null) throw new AccessDeniedException("Unavailable");
+                var row = row(user, key, detail, board, supply);
+                row.requireCurrent(change);
+                return closureReason(row, change);
+            });
+            return;
         }
+        var supply = pages.supply(material);
+        if (change.bindsImage() && supply == null) throw new AccessDeniedException("Unavailable");
         var detail = detail(user, key);
         var row = row(user, key, detail, board, supply);
         row.requireCurrent(change);
@@ -330,7 +340,6 @@ class UsCasesController {
             case LINK, REVIEW -> link(row, change.requestId(), board);
             case SPLIT -> split(row, change.requestId());
             case VERIFY -> verify(row, change.requestId(), board);
-            case CLOSE -> corrections.resolveCase(SHOP, key.objectId(), command, () -> closureReason(row, change));
         }
     }
 

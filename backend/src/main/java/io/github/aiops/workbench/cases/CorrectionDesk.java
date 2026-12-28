@@ -8,6 +8,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -20,7 +21,6 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
 import java.util.function.Function;
-import java.util.function.Supplier;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import io.github.aiops.workbench.assignment.Assignments;
@@ -810,21 +810,21 @@ public class CorrectionDesk {
     public CaseClosureView closeCase(UUID storeId, UUID caseObjectId, CloseRequest req) {
         byte[] digest = sha256(caseObjectId.toString(), req.result().name(), req.reason().trim(),
                 Objects.toString(req.residualRisk(), "").trim(), Objects.toString(req.reviewCondition(), "").trim());
-        return closeCase(storeId, caseObjectId, req.requestId(), digest, 0, () -> req);
+        return closeCase(storeId, caseObjectId, req.requestId(), digest, 0, ignored -> req);
     }
 
     public record Resolution(UUID requestId, long caseVersion, long assignment, int cycle, long pageVersion) {}
 
     /** A retry identifies the original decision, not a new reason assembled from today's product data. */
-    public CaseClosureView resolveCase(UUID storeId, UUID caseObjectId, Resolution command, Supplier<String> reason) {
+    public CaseClosureView resolveCase(UUID storeId, UUID caseObjectId, Resolution command, Function<Instant, String> reason) {
         var digest = sha256(caseObjectId.toString(), "RESOLVED", Long.toString(command.caseVersion()),
                 Long.toString(command.assignment()), Integer.toString(command.cycle()), Long.toString(command.pageVersion()));
-        return closeCase(storeId, caseObjectId, command.requestId(), digest, command.pageVersion(), () ->
-                new CloseRequest(command.requestId(), ClosureResult.RESOLVED, reason.get(), null, null));
+        return closeCase(storeId, caseObjectId, command.requestId(), digest, command.pageVersion(), closedAt ->
+                new CloseRequest(command.requestId(), ClosureResult.RESOLVED, reason.apply(closedAt), null, null));
     }
 
     private CaseClosureView closeCase(UUID storeId, UUID caseObjectId, UUID requestId, byte[] digest,
-                                      long pageVersion, Supplier<CloseRequest> decision) {
+                                      long pageVersion, Function<Instant, CloseRequest> decision) {
         Identity initial = requireCaseOwner(storeId, caseObjectId);
         var linkedCorrections = new TreeSet<UUID>(jdbc.sql("""
                 select distinct correction_id from case_requirement
@@ -852,7 +852,9 @@ public class CorrectionDesk {
         if (current.closed()) {
             throw new Conflict("Case is already closed");
         }
-        var req = decision.get();
+        // Decide at the exact instant PostgreSQL will retain, even at a supply cutover.
+        var closedAt = clock.instant().truncatedTo(ChronoUnit.MICROS);
+        var req = decision.apply(closedAt);
         boolean allowed = switch (req.result()) {
             case RESOLVED -> current.eligibility().canResolve();
             case EXCLUDED -> current.eligibility().canExclude();
@@ -878,7 +880,7 @@ public class CorrectionDesk {
                 req.result().name(), user.subjectId(), req.requestId(), req.reason().trim(),
                 blank(req.residualRisk()) ? null : req.residualRisk().trim(),
                 blank(req.reviewCondition()) ? null : req.reviewCondition().trim(),
-                utc(clock.instant())).update();
+                utc(closedAt)).update();
 
         for (var r : current.requirements()) {
             if (!r.required()) continue;

@@ -6,16 +6,19 @@ import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Function;
 
 import io.github.aiops.workbench.assignment.Assignments;
 import io.github.aiops.workbench.cases.CaseDesk;
 import io.github.aiops.workbench.cases.CaseRules;
 import io.github.aiops.workbench.cases.CorrectionDesk;
 import io.github.aiops.workbench.cases.CorrectionDesk.*;
+import io.github.aiops.workbench.content.DisplayDesk;
 import io.github.aiops.workbench.security.AccessControl;
 import io.github.aiops.workbench.security.AccessControl.Identity;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.security.access.AccessDeniedException;
 import tools.jackson.databind.json.JsonMapper;
 
 import static io.github.aiops.workbench.cases.CorrectionRules.*;
@@ -102,6 +105,51 @@ class UsCasePeriodTest {
         var key = json.valueToTree(row).get("supplyKey").asString();
         return new Change(UUID.randomUUID(), action, row.version(), 1, 0,
                 row.picture() == null ? 0 : row.picture().version(), key);
+    }
+
+    private Change imageClosureAt(Instant decisionTime) {
+        open("U1");
+        var target = target(BEFORE, true);
+        var row = read(BEFORE, List.of(target), communication, image(target, null));
+        assertTrue(row.canClose());
+        when(pages.display()).thenReturn(mock(DisplayDesk.class));
+        when(pages.supply(eq(merchant.materials()), any(Instant.class))).thenAnswer(call -> {
+            Instant at = call.getArgument(1);
+            return at.isBefore(OTHER.since()) ? BEFORE : OTHER;
+        });
+        when(desk.resolveCase(eq(SHOP), eq(ticket), any(), any())).thenAnswer(call -> {
+            Function<Instant, String> reason = call.getArgument(3);
+            reason.apply(decisionTime);
+            return null;
+        });
+        return new Change(UUID.randomUUID(), Operation.CLOSE, row.version(), row.assignment(), 0,
+                row.picture().version(), null);
+    }
+
+    @Test
+    void imageCanCloseUntilTheLastMicrosecondOfItsSupplyPeriod() {
+        var close = imageClosureAt(OTHER.since().minusNanos(1_000));
+        assertTrue(controller.change(user, ticket, close).saved());
+    }
+
+    @Test
+    void imageCannotCloseIfSupplySwitchesWhileWaitingForTheClosureLock() {
+        var close = imageClosureAt(OTHER.since());
+        assertThrows(CaseDesk.Conflict.class, () -> controller.change(user, ticket, close));
+    }
+
+    @Test
+    void aNewImageClosureRequiresProductAccessBeforeReportingAnAlreadyClosedCase() {
+        var close = imageClosureAt(START.plusSeconds(30));
+        assertTrue(controller.change(user, ticket, close).saved());
+        doThrow(new CorrectionDesk.Conflict("Case is already closed"))
+                .when(desk).resolveCase(eq(SHOP), eq(ticket), any(), any());
+        var duplicate = new Change(UUID.randomUUID(), Operation.CLOSE, close.version(), close.assignment(),
+                close.cycle(), close.pageVersion(), null);
+        assertThrows(CorrectionDesk.Conflict.class, () -> controller.change(user, ticket, duplicate));
+
+        when(pages.visible(merchant.materials())).thenReturn(false);
+        assertThrows(AccessDeniedException.class, () -> controller.change(user, ticket, duplicate));
     }
 
     @Test

@@ -72,8 +72,13 @@ record UsDisplay(DemoAccounts accounts, Catalog catalog, AccessControl access, D
 
     // Resolve the shop at server time. A supply window is never a substitute for the ticket's label.
     Supply supply(ObjectKey material) {
+        return supply(material, null);
+    }
+
+    Supply supply(ObjectKey material, Instant closedAt) {
         if (!visible(material)) return null;
-        var basis = rules.basis(material, MAPPING, OffsetDateTime.now(clock));
+        var at = closedAt == null ? OffsetDateTime.now(clock) : OffsetDateTime.ofInstant(closedAt, clock.getZone());
+        var basis = rules.basis(material, MAPPING, at);
         var facts = basis.thickness();
         if (facts.window() == null || facts.lots().isEmpty()) {
             return new Supply(null, null, null, 0, "待核供货，请先登记有效供货凭据");
