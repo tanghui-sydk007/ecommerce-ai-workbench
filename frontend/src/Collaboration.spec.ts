@@ -329,6 +329,35 @@ async function reviewer(materials: boolean, reverse = false) {
   return scope
 }
 
+it.each(['换批清单', '页面与素材核验'])('%s 资料拒读后按文案目录恢复复核店铺，撤店时不再请求原稿', async panel => {
+  const scope = await reviewer(true)
+  api.mockResolvedValueOnce(new Response(null, { status: 403 }))
+  click(panel)
+  await settle()
+  expect(find('.content-desk [role=alert]')).toBeTruthy()
+
+  task = { ...task, canReadMaterials: false, editableShops: [] }
+  const desk = { merchant: '合成商家', actor: 'op', tasks: [task], productMappings: [] } satisfies Desk
+  api.mockClear().mockResolvedValueOnce(Response.json(desk))
+  click('返回文案与交付')
+  await settle()
+  expect(editorShop().value).toBe('L-JP')
+  expect(copyTitle()).toBe('L-JP 已保存')
+  expect(find('.content-desk a[href*="panel=review"]')).toBeNull()
+  expect(api.mock.calls.map(([path]) => String(path).split('/').pop())).toEqual([
+    'desk', 'copies', 'copies?mapping=L-JP',
+  ])
+
+  scope.shops = ['L-US']
+  api.mockClear().mockResolvedValueOnce(Response.json(desk))
+  click('刷新')
+  await settle()
+  expect(editorShop().value).toBe('L-US')
+  expect(copyTitle()).toBe('L-US 已保存')
+  expect(api.mock.calls.map(([path]) => String(path).split('/').pop())).toEqual(['desk', 'copies'])
+  expect(api.mock.calls.every(([, init]) => init?.method === 'GET')).toBe(true)
+})
+
 it.each(['search', 'refresh', 'focus', 'reverse', 'limited', 'gain', 'lose'])('复核人重新核权仍确认原选店及版本 %s', async mode => {
   await reviewer(mode !== 'limited' && mode !== 'gain', mode === 'reverse')
   if (mode === 'gain' || mode === 'lose') task = { ...task, canReadMaterials: mode === 'gain' }
