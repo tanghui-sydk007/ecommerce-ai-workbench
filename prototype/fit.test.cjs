@@ -60,6 +60,42 @@ test('商品试问和客服待办从原始厚度得到相同的边界、换算�
   assert.ok(support('fitReplay().every(row => row.pass)'))
 })
 
+test('待办筛选标签和视图名称保留站点原文', t => {
+  const run = open(t, 'index.html')
+  const site = '甲 &amp; 乙 "A"'
+  run("taskList('all'); act('filter')")
+  run("value => $('shop').add(new Option(value, value, true, true))")(site)
+  run("act('applyfilter')")
+  const label = run("document.querySelector('.queueFilter [data-act=nofilter]').textContent")
+  run("act('views'); act('addview')")
+  assert.equal(run("$('newView').value"), '团队 · ' + site)
+  assert.equal(label, site)
+})
+
+test('搜索和问 AI 重绘时保留输入的文字和符号', t => {
+  const run = open(t, 'index.html')
+  const text = 'A < B &amp; "C" > D'
+  run("taskList('all')")
+  run("value => { $('search').value = value; onQuery($('search')) }")(text)
+  assert.equal(run("$('search').value"), text)
+  run("act('assistant')")
+  run("value => { $('askText').value = value; act('talk') }")(text)
+  assert.equal(run("pop.querySelector('.bubble').textContent"), text)
+})
+
+test('客服试问按原文显示款式并保留换算结果', t => {
+  const run = open(t, 'index.html')
+  const model = '样例 &amp; 乙'
+  run("ask('A')")
+  run("value => $('ver').add(new Option(value, value, true, true))")(model)
+  run("$('thick').value = '3.5'; answer()")
+  assert.equal(run("$('answer').querySelector('b').textContent"), '3.5 cm = 35 mm')
+  assert.equal(run("$('answer').querySelector('.tag').textContent"), model + ' 款 · 15–35 mm')
+  assert.ok(run("$('answer').querySelector('small').textContent").startsWith(model + '1 说明书'))
+  run("act('preset:A')")
+  assert.match(run("$('answer').textContent"), /A 款支持 15–45 mm/)
+})
+
 test('同类查证技能改编号后复用评测与入口，运行和撤权仍按各自身份检查', t => {
   const run = open(t, 'capabilities/index.html')
   run("model.role='op'; page='inbox'; choose('JP-117')")
