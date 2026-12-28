@@ -83,6 +83,47 @@ python3 -m http.server 3000 --bind 127.0.0.1 --directory prototype
 
 执行 `python -I -B -X utf8 tools/dev.py verify` 检查成品默认拒绝访问和隔离演示下的两条交接路径。外部测试库跳过演示专用迁移和演示 HTTP 场景。对照 `57fb098` 尚无可比的交接或生成耗时。查找 `Assignment list + detail P95`、`Generation P95` 查看服务实测，固定响应无法评估真实模型质量、耗时或费用。
 
+<a id="us-cases"></a>
+
+### 美店换批后的两单投诉
+
+在空白[本机协作演示](#demo)里，客服从「问题处理 → 美店投诉工单」同步两次。这个合成情景沿用[供货切换样例](./docs/商品与内容.md#review)的时点和批号，已知换批后 B 款 LOT-2 上限为 32 mm。它不写入供货台账，不需要发消息。
+
+1. 打开 US-U1、US-U2，分别关联图二核验。两单指向同一目标，只有 U1 的实物标签已核。各自核对沟通结束凭据，两单都应保持未结案。
+2. 在 U2 查看本单发货补证。拣货复核单对应 U2-1，订购 B 而实发 A。解除这一单的错图关联，单独核实错发，再确认本单结案。也可先办 U2，直接在「查看本单发货补证」中转查本单错发，无需先关联改图。核实错发和核对沟通缺一不可，不承诺补发。
+3. 运营从 US-103 进入[页面与素材核验](#display)。沿用美店 L-US、CABLE-01、B、en-US 的图二上限位置。若为空，新增一次「只查现状」目标，图片位置 `image-2`，原图区域 `40,80,310,90`，修订 `B2`，应显示 `32 mm`，核对依据为合成新批说明书第 2 页。按观察时间先后登记清晰实见 `35 mm`、`32 mm`。采用不同事件号，时间取 2026-12-24 且带时区。
+4. 客服刷新 U1，核对实见时间、实际登记人、原件位置及记录版本。只有 32 mm 相符后才可人工结案。购买时页面仍待查。运营再登记较新的 35 mm，重复投递并补一条同值反证，U1 只重开一次，沟通保持结束，U2 保持结案。全部实见只在商品侧登记。
+
+在最新合包上运行 [美店专项](./validation/us_cases.py) `python3 -I -B -X utf8 validation/us_cases.py --chromium /usr/bin/chromium`，覆盖并发关联、错单拒绝、回执与实见、迟到、重放、重启和单票撤权。可加 `--out .local/validation/us-cases` 留本机截图，加 `--before 原版成品路径` 只看旧版入口。
+
+在空白演示复查权限和结案，用 [美店复核脚本](./validation/us_cases_review.py) 运行 `python3 -I -B -X utf8 validation/us_cases_review.py --chromium /usr/bin/chromium --out .local/validation/us-cases-review`。只在临时库调整合成授权和证明项。另加 `--old 返修前成品路径` 时按旧版反例断言，截图另选输出目录。用 [锁等待复核](./validation/us_cases_wait.py) 运行 `python3 -I -B -X utf8 validation/us_cases_wait.py`，在请求确实等待时撤回编辑权，认领和结案都应回滚，恢复后原请求可重试。加 `--old 返修前成品路径` 可复现旧版等待结案时撤权仍落库。
+
+- 失去商品任务或资料读权，工单仍保留结案时点，隐藏依赖商品实见的理由。错发单的本单证明仍可读。失去工单编辑权只读，恢复原文读权后须在空缺的工单上「认领本单」才能继续。
+- 原经办人失去原文编辑权时，同事有该工单的摘要和原文读写权即可认领。接手后原经办人恢复权限不会取回工单。切换工单时先清空旧内容。
+- 同刻同值可以说明页面现状，不能消除修订冲突。核实错发和排除错发分开判断。重试前先回读，沿用原请求和参数。原请求按当前权限回读处理结果，新请求须用当前版本，已重开的单不会被旧请求再次关闭。
+- 每轮结案固定当时采信的商品实见版本。补到同刻相反的清晰实见时，即使已登记下一修订，也只重开被推翻的那轮。单纯换版、较早观察或局部图不触发重开。登记时失去办理资格，登记和依赖复核一起回滚。
+
+[反证复查](./validation/us_cases_basis.py)调换新修订与反证的登记顺序，另测等锁撤权、重试和重启。[工单复查](./validation/us_cases_routes.py)用两个视口核对切单、换人、登记人及请求重放，附加 `--direct` 单测先办错发。以下命令均从仓库根目录运行，先用 `tools/dev.py build` 准备成品。
+
+```sh
+python3 -I -B -X utf8 validation/us_cases_basis.py
+python3 -I -B -X utf8 validation/us_cases_routes.py --chromium /usr/bin/chromium --out .local/validation/us-routes
+python3 -I -B -X utf8 validation/us_cases_routes.py --chromium /usr/bin/chromium --out .local/validation/us-routes --direct
+```
+
+这两个脚本加 `--old 旧版成品路径` 按修复前已有认领功能的版本断言反例，另选截图目录。反证复查也可用 `--only revision --upgrade-from 旧版成品路径` 在空白临时库先建 V23 默认结构，迁移到当前版再运行演示。
+
+[带单升级](./validation/us_cases_upgrade.py)用 V23 成品在空白临时库办结两单，再用待验成品接手同一库。仅此脚本在隔离环境保留跨版合成数据，勿复用日常演示卷。它检查新修订和反证的两种登记顺序、原经办人失去原文编辑权后的接手，以及新建库同刻两来源交换登记顺序后的更正。甲单只重开一次，乙单仍单独结案，两单沟通已结束。
+
+[双窗口复查](./validation/us_cases_windows.py)先保留乙单未关联时的发货补证，再从另一窗口关联图二。旧窗口转查错发应返回 409 并回读当前关联。确认最新记录后可主动拆分、核实，重复请求不增加办理次数。脚本还核对两单来源冲突隔离、同版竞写、接手与错发核实人、图二与其他位置的提示及重启结果。
+
+```sh
+python3 -I -B -X utf8 validation/us_cases_upgrade.py --legacy /path/to/v23.jar
+python3 -I -B -X utf8 validation/us_cases_windows.py --chromium /usr/bin/chromium --out .local/validation/us-windows
+```
+
+这两条命令可追加 `--old /path/to/v24.jar` 复现旧行为，截图另选目录。另用 `--legacy /path/to/v24.jar --only revision` 对照已保存实见版本的旧单。带单升级脚本用 `--legacy /path/to/v23.jar --via /path/to/v24.jar` 可单测连续升级。V24 关联图二前保留的转查请求在升级后仍须拒绝，已提交的关联用原键重放应成功。V23、V24 分别指已具备美店逐单结案、已增加原文编辑资格和实见版本字段的历史成品。升级对照显式让 V24 补跑低于演示迁移编号的脚本，当前版由演示配置处理。V25 仅为能与原结案快照唯一核对的已审实见补版本，不从当前页面倒推。
+
 ### 日店客服问题与交接（#15）
 
 按[本机协作演示](#demo)启动。海岬家居的陈默、林夏在两个标签页分别从「我的待办」或「问题处理」打开「日店客服待办」，各点一次「同步获准来信」。林夏在这里兼办第二单。刷新后核对四信两单，只有本人的获权工单和附件可打开。再同步不增加计数。日店使用单独的 [cases 模块](./backend/src/main/java/io/github/aiops/workbench/cases)与[问题详情](./frontend/src/features/cases)，共享原有身份、待办和已审商品依据。

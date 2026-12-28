@@ -37,7 +37,7 @@ class DemoDesk {
                   String summary, String due, String state, String next, List<Source> sources,
                   long revision, long evidenceRevision, boolean canClaim, boolean canReadMaterials, String recipient,
                   List<Event> history, Generations.State generation, List<String> editableShops) {}
-    record Desk(String merchant, String actor, List<Ticket> tasks, boolean hasCaseInbox) {}
+    record Desk(String merchant, String actor, List<Ticket> tasks, boolean hasCaseInbox, boolean hasUsCases) {}
 
     private static final DateTimeFormatter DUE = DateTimeFormatter.ofPattern("MM月dd日 HH:mm")
             .withZone(ZoneId.of("Asia/Shanghai"));
@@ -82,9 +82,12 @@ class DemoDesk {
                 .map(e -> ticket(user, merchant, e.getKey(), e.getValue(), manuals)).toList();
         // The standalone case queue is not represented by the shared sample tasks.
         var originals = access.visible(Workspace.CASE, Field.ORIGINAL, Action.READ);
-        boolean hasCaseInbox = access.visible(Workspace.CASE, Field.SUMMARY, Action.READ).stream()
+        var summaries = access.visible(Workspace.CASE, Field.SUMMARY, Action.READ);
+        boolean hasCaseInbox = summaries.stream()
                 .anyMatch(key -> JapanInbox.SHOP.equals(key.storeId()) && originals.contains(key));
-        return new Desk(merchant.name(), actor(user.subjectId()), tasks, hasCaseInbox);
+        boolean hasUsCases = new UsInbox().inbox(user.merchantId()).stream()
+                .anyMatch(key -> originals.contains(key) && summaries.contains(key));
+        return new Desk(merchant.name(), actor(user.subjectId()), tasks, hasCaseInbox, hasUsCases);
     }
 
     private static boolean matches(Assignments.Task task, Revisions.Entry entry) {

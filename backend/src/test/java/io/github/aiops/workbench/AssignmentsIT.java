@@ -142,6 +142,32 @@ class AssignmentsIT {
     }
 
     @Test
+    void aHandlerWhoCanOnlyReadTheOriginalCannotBlockTheNextEligibleEditor() {
+        grants(alice, inquiry, true, true, true);
+        grants(bob, inquiry, true, true, true);
+        assignments.initialize(inquiry, alice.subjectId(), due, true, true);
+        login(bob);
+        assertFalse(assignments.get(inquiry).canClaim());
+        assertThrows(Conflict.class, () -> assignments.claim(inquiry, change(1, Reason.HANDOFF)));
+        provision(alice, admin -> assertEquals(1, admin.sql("""
+                delete from object_access where store_id=? and workspace='CASE' and object_id=?
+                and field_name='ORIGINAL' and operation='EDIT'
+                """).params(inquiry.storeId(), inquiry.objectId()).update()));
+        login(alice);
+        assertNull(assignments.get(inquiry).ownerId());
+        assertFalse(assignments.get(inquiry).canClaim());
+        assertThrows(AccessDeniedException.class,
+                () -> transaction.executeWithoutResult(status -> assignments.requireOwner(inquiry)));
+        login(bob);
+        assertTrue(assignments.get(inquiry).canClaim());
+        var claim = change(1, Reason.HANDOFF);
+        assertEquals(2, assignments.claim(inquiry, claim));
+        assertEquals(2, assignments.claim(inquiry, claim));
+        assertEquals(alice.subjectId(), assignments.history(inquiry).getLast().previousOwnerId());
+        assertEquals(bob.subjectId(), assignments.get(inquiry).ownerId());
+    }
+
+    @Test
     void oneRecordPerWorkspaceWithVisibleEvidenceAndReplay() {
         grants(alice, inquiry, true, true, false);
         grants(bob, inquiry, true, true, false);

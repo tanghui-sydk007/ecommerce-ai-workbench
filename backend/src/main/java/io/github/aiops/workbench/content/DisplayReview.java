@@ -61,6 +61,11 @@ public final class DisplayReview {
         return conflict ? null : observation;
     }
 
+    // The same reading can establish the present value even when its revision is disputed.
+    private boolean revisionConflict() {
+        return target.goal() != Goal.CURRENT && (revisions.size() > 1 || operations.size() > 1);
+    }
+
     // Only originals actually admitted to the latest time group can corroborate its result.
     // A weaker clue cannot borrow a revision from a later proof at the same instant.
     boolean supports(Evidence original) {
@@ -76,7 +81,8 @@ public final class DisplayReview {
     Finding finding() {
         Kind delivery = receipt == null || receiptConflict ? Kind.UNKNOWN : receipt.kind();
         Status current = current();
-        Status display = observation == null || conflict || linked(observation) ? current : Status.UNVERIFIED;
+        Status display = revisionConflict() ? Status.CONFLICT
+                : observation == null || conflict || linked(observation) ? current : Status.UNVERIFIED;
         boolean eligible = display == Status.MATCH && (target.goal() != Goal.BOTH || delivery == Kind.ACCEPTED);
         return new Finding(delivery, receipt == null ? null : receipt.observedAt(), current, display,
                 observation == null || conflict ? null : observation.value(),
@@ -146,10 +152,10 @@ public final class DisplayReview {
         observations.put(item.key(), item);
         if (supplied(item.observedRevision())) revisions.add(item.observedRevision());
         if (supplied(item.operation())) operations.add(item.operation());
-        conflict |= disputed || order == 0 && !item.value().equals(observation.value())
-                || target.goal() != Goal.CURRENT && (revisions.size() > 1 || operations.size() > 1);
+        conflict |= disputed || order == 0 && !item.value().equals(observation.value());
         if (order > 0 || linked(item)) observation = item;
         if (conflict) return "证据矛盾，待复核";
+        if (revisionConflict()) return "现状读数一致，修订或操作有冲突，待复核";
         return linked(item) ? "已核对目标位置" : "仅能说明当时现状，不能指认本次修订";
     }
 }
