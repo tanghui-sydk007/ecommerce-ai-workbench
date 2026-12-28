@@ -78,10 +78,8 @@ public class Assignments {
                        order by ca.observed_at desc,ca.revision desc limit 1),a.due_at) as current_due,
                    e.owner_grants = assignment_grants(a.store_id, a.workspace, a.object_id, e.owner_id) as eligible,
                    current_setting('workbench.subject')::uuid as actor_id,
-                   exists (select 1 from object_access g
-                           where (g.merchant_id, g.store_id, g.workspace, g.object_id) =
-                                 (a.merchant_id, a.store_id, a.workspace, a.object_id)
-                             and g.field_name = 'SUMMARY' and g.operation = 'EDIT') as editable
+                   assignment_grants(a.store_id, a.workspace, a.object_id,
+                       current_setting('workbench.subject')::uuid) is not null as editable
             from assignment a join assignment_event e using (merchant_id, store_id, workspace, object_id, revision)
             """;
 
@@ -155,13 +153,19 @@ public class Assignments {
     }
 
     public void initialize(ObjectKey target, UUID ownerId, Instant dueAt, boolean requiresOriginal) {
+        initialize(target, ownerId, dueAt, requiresOriginal, false);
+    }
+
+    public void initialize(ObjectKey target, UUID ownerId, Instant dueAt, boolean requiresOriginal,
+                           boolean requiresOriginalEdit) {
         var actor = editor(target);
+        if (requiresOriginalEdit) access.require(target, Field.ORIGINAL, Action.EDIT);
         if (requiresOriginal) access.require(target, Field.ORIGINAL, Action.READ);
         int inserted = jdbc.sql("""
-                insert into assignment (merchant_id, store_id, workspace, object_id, due_at, requires_original)
-                values (:merchant, :store, :workspace, :object, :due, :original) on conflict do nothing
+                insert into assignment (merchant_id, store_id, workspace, object_id, due_at, requires_original, requires_original_edit)
+                values (:merchant, :store, :workspace, :object, :due, :original, :edit) on conflict do nothing
                 """).params(key(target)).param("due", dueAt.atOffset(ZoneOffset.UTC))
-                .param("original", requiresOriginal).update();
+                .param("original", requiresOriginal).param("edit", requiresOriginalEdit).update();
         if (inserted == 0) return;
         var reason = target.workspace() == Workspace.PRODUCT ? Reason.SPEC_REVIEW : Reason.MISSING_PROOF;
         var qualification = grants(target, ownerId);
@@ -181,6 +185,12 @@ public class Assignments {
     public void requireOwner(ObjectKey target) {
         lock(target);
         if (!current(target).task().mine()) throw denied();
+    }
+
+    /** Serialize a composite claim with owner operations before checking its replay key. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void requireClaimant(ObjectKey target) {
+        if (grants(target, lock(target)) == null) throw denied();
     }
 
     public long claim(ObjectKey target, Change change) {
