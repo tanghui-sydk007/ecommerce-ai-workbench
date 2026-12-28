@@ -44,6 +44,7 @@ def parse_args(argv):
     verify = commands.add_parser("verify", help="独立构建、集成测试并启动成品 JAR 验收")
     verify.add_argument("--report-dir", type=Path, help="导出覆盖率报告的目标目录")
     verify.add_argument("--export-jar", type=Path, help="完整验收后导出同一个 JAR，目标文件必须不存在")
+    verify.add_argument("--export-sha256", type=Path, help="与 --export-jar 同用，将验收时的 SHA-256 写入新文件")
     commands.add_parser("stop", help="停止本工作区的开发数据库和缓存，保留数据")
     for cmd in (run, dev, verify):
         cmd.add_argument("--external", action="store_true", help="使用已备好的独立服务，跳过 Docker")
@@ -211,8 +212,13 @@ def jar_digest(path):
         return hashlib.file_digest(source, "sha256").hexdigest()
 
 
-def verify(root, env, *, external=False, report_dir=None, export_jar=None):
+def verify(root, env, *, external=False, report_dir=None, export_jar=None, export_sha256=None):
     """Build into a fresh directory, leaving this exact JAR and its test reports for the caller."""
+    if export_sha256 is not None:
+        if export_jar is None or export_sha256.resolve() == export_jar.resolve():
+            raise ValueError("--export-sha256 需要同时指定不同的 --export-jar 路径")
+        if export_sha256.exists():
+            raise FileExistsError(f"拒绝覆盖已有摘要 {export_sha256}")
     if export_jar is not None:
         if external:
             raise ValueError("--external 会跳过部分验收，不能与 --export-jar 同用")
@@ -242,6 +248,10 @@ def verify(root, env, *, external=False, report_dir=None, export_jar=None):
             if jar_digest(copy) != digest:
                 raise RuntimeError("导出文件与验收的 JAR 摘要不一致")
             os.link(copy, export_jar)
+        if export_sha256 is not None:
+            # Hand off the digest checked above, without reading the exported path again.
+            with export_sha256.open("xb") as target:
+                target.write(digest.encode("ascii"))
         print(f"已验收 JAR SHA-256 {digest}", flush=True)
     return jar
 
@@ -265,7 +275,8 @@ def main(argv=None):
     toolchain.check(env, docker=not args.external, runtime_only=skip)
     if args.command == "verify":
         with tempfile.TemporaryDirectory(prefix="workbench-verify-") as tmp:
-            verify(Path(tmp), env, external=args.external, report_dir=args.report_dir, export_jar=args.export_jar)
+            verify(Path(tmp), env, external=args.external, report_dir=args.report_dir,
+                   export_jar=args.export_jar, export_sha256=args.export_sha256)
         print("独立构建、集成测试和成品验收通过，验证目录已清理")
         return
 
