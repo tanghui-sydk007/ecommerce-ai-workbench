@@ -6,7 +6,7 @@ import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.function.Supplier;
+import java.util.function.Function;
 
 import io.github.aiops.workbench.assignment.Assignments;
 import io.github.aiops.workbench.cases.CaseDesk;
@@ -112,13 +112,17 @@ class UsCasePeriodTest {
         var row = read(BEFORE, List.of(target), communication, image(target, null));
         assertTrue(row.canClose());
         when(pages.display()).thenReturn(mock(DisplayDesk.class));
+        when(pages.supply(eq(merchant.materials()), any(Instant.class))).thenAnswer(call -> {
+            Instant at = call.getArgument(1);
+            return at.isBefore(OTHER.since()) ? BEFORE : OTHER;
+        });
         when(desk.resolveCase(eq(SHOP), eq(ticket), any(), any())).thenAnswer(call -> {
-            when(pages.supply(merchant.materials())).thenReturn(decisionTime.isBefore(OTHER.since()) ? BEFORE : OTHER);
-            Supplier<String> reason = call.getArgument(3);
-            reason.get();
+            Function<Instant, String> reason = call.getArgument(3);
+            reason.apply(decisionTime);
             return null;
         });
-        return new Change(UUID.randomUUID(), Operation.CLOSE, row.version(), row.assignment(), 0, row.picture().version(), null);
+        return new Change(UUID.randomUUID(), Operation.CLOSE, row.version(), row.assignment(), 0,
+                row.picture().version(), null);
     }
 
     @Test
