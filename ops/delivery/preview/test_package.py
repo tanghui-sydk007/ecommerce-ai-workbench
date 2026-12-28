@@ -10,7 +10,7 @@ import unittest
 from zipfile import ZipFile
 
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parents[2]
+ROOT = Path.cwd()  # Also works in the isolated tree created by tools/dev.py verify.
 JAR = ROOT / "backend/target/workbench.jar"
 PREFIX = "BOOT-INF/classes/"
 
@@ -52,17 +52,50 @@ class PackageTest(unittest.TestCase):
             out.write(record(name, script.read_bytes()))
         return script.read_bytes()
 
-    def check(self, ok, jar=None):
-        result = subprocess.run([sys.executable, "-I", "-B", HERE / "check_release.py", "schema",
-                                 self.resources, jar or self.jar, self.listing, "--previous", self.old],
+    def check(self, ok, jar=None, *, stage=None):
+        inputs = ["schema", self.resources, jar or self.jar] if stage is None else [
+            "preview", self.resources, JAR, stage]
+        result = subprocess.run([sys.executable, "-I", "-B", HERE / "check_release.py",
+                                 *inputs, self.listing, "--previous", self.old],
                                 capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0 if ok else 1, result.stderr)
         if not ok:
-            self.assertIn("schema check failed", result.stderr)
+            self.assertIn(inputs[0] + " check failed", result.stderr)
             self.assertNotIn(str(self.resources), result.stderr)
 
     def test_standard(self):
         self.check(True, JAR)
+
+    def test_preview_checks_final_bytes_and_extra_classpath(self):
+        stage = self.resources.parent / "stage"
+        target = stage / "server/workbench.jar"
+        guest = "io/github/aiops/workbench/demo/DemoAccounts.class"
+        overlay = stage / "guests" / guest
+        target.parent.mkdir(parents=True)
+        overlay.parent.mkdir(parents=True)
+        with ZipFile(JAR) as src:
+            overlay.write_bytes(src.read(PREFIX + guest))
+        shutil.copyfile(JAR, target)
+        self.check(True, stage=stage)
+        injected = stage / "guests/demo/V1999__other.sql"
+        injected.parent.mkdir()
+        injected.write_bytes(b"SELECT 1;")
+        self.check(False, stage=stage)
+        injected.unlink()
+        settings = stage / "application-demo.properties"
+        settings.write_text("spring.flyway.locations=classpath:demo\n")
+        self.check(False, stage=stage)
+        settings.unlink()
+        with ZipFile(target, "a") as changed:
+            changed.writestr(PREFIX + "static/changed.txt", b"changed")
+        self.check(False, stage=stage)
+
+    def test_new_list_cannot_replace_a_previous_script(self):
+        name = "db/migration/V1__enable_btree_gist.sql"
+        original = record(name, (self.resources / name).read_bytes())
+        self.listing.write_text(self.listing.read_text().replace(original, ""))
+        self.rebuild(add={PREFIX + name: self.include(name)}, omit={PREFIX + name})
+        self.check(False)
 
     def test_ordinary_addition_and_callback(self):
         files = ["demo/sub/V1998__next.sQl", "db/migration/afterMigrate__example.sql"]
@@ -92,6 +125,10 @@ class PackageTest(unittest.TestCase):
         self.rebuild(omit={PREFIX + "demo/"})
         self.check(False)
 
+    def test_missing_entry_point(self):
+        self.rebuild(omit={PREFIX + "io/github/aiops/workbench/WorkbenchApplication.class"})
+        self.check(False)
+
     def test_unrecognized_name(self):
         name = "demo/v1998__lowercase_prefix.sql"
         self.rebuild(add={PREFIX + name: self.include(name)})
@@ -116,16 +153,22 @@ class PackageTest(unittest.TestCase):
         self.rebuild(add={PREFIX + name: config.read_bytes()}, omit={PREFIX + name})
         self.check(False)
 
-    def test_unapproved_application_and_dependency_sql(self):
+    def with_library(self, name, app=None):
         lib = BytesIO()
         with ZipFile(lib, "w") as nested:
-            nested.writestr("demo/", b"")
-            nested.writestr("demo/V1999__dependency.sql", b"SELECT 1;")
+            nested.writestr(name.rsplit("/", 1)[0] + "/", b"")
+            nested.writestr(name, b"SELECT 1;")
         index = "BOOT-INF/classpath.idx"
         with ZipFile(JAR) as src:
             cp = src.read(index) + b'- "BOOT-INF/lib/added.jar"\n'
-        self.rebuild(add={PREFIX + "db/migration/V390__inventory.SQL": b"SELECT 1;",
-                          "BOOT-INF/lib/added.jar": lib.getvalue(), index: cp}, omit={index})
+        self.rebuild(add={"BOOT-INF/lib/added.jar": lib.getvalue(), index: cp} | (app or {}), omit={index})
+
+    def test_unrelated_dependency_sql(self):
+        self.with_library("org/example/schema.sql")
+        self.check(True)
+
+    def test_unapproved_application_and_dependency_sql(self):
+        self.with_library("demo/V1999__dependency.sql", {PREFIX + "db/migration/V390__inventory.SQL": b"SELECT 1;"})
         self.check(False)
 
 

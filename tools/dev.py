@@ -14,6 +14,8 @@ from zipfile import BadZipFile, ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))  # python -I 不会把脚本目录加入搜索路径。
+sys.path.insert(0, str(ROOT / "ops/delivery"))
+from preview import check_release
 import demo
 import foundation
 import services
@@ -22,6 +24,7 @@ import toolchain
 
 HOST = "127.0.0.1"
 JAR = Path("backend/target/workbench.jar")
+RESOURCES = Path("backend/src/main/resources")
 
 
 def parse_args(argv):
@@ -75,25 +78,38 @@ def copy_sources(src, dest):
 
 
 def build(root, env, db=None):
+    check_release.check_working_directory(root)
+    scripts = check_release.source_inventory(root / RESOURCES)
     toolchain.install(env, root, clean=True)
     for task in ("check", "build"):
         execute([toolchain.npm(), "run", task], env, root / "frontend")
     profile = "-Pweb,integration" if db is not None else "-Pweb"
     execute([*toolchain.maven(env, root), profile, "clean", "verify"], env | (db or {}), root / "backend")
     jar = root / JAR
-    check_jar(jar)
+    check_jar(jar, root=root, env=env, before=scripts)
+    if db is not None:
+        # Use verify's own artifact and a clean environment without the service settings.
+        execute([sys.executable, "-I", "-B", "-X", "utf8",
+                 ROOT / "ops/delivery/preview/test_package.py", "-v"], env, root)
     return jar
 
 
-def check_jar(jar):
+def check_jar(jar, *, root=None, env=None, before=None):
     required = {"static/index.html", "application.properties", "db/migration/V1__enable_btree_gist.sql"}
     try:
         with ZipFile(jar) as archive:
-            if {f"BOOT-INF/classes/{item}" for item in required}.issubset(archive.namelist()):
-                return
-    except (BadZipFile, FileNotFoundError):
-        pass
-    raise RuntimeError("找不到完整的同源 JAR，请先运行 python tools/dev.py build")
+            if not {f"BOOT-INF/classes/{item}" for item in required}.issubset(archive.namelist()):
+                raise ValueError("缺少同源 JAR 的必要资源")
+    except (BadZipFile, FileNotFoundError) as exc:
+        raise RuntimeError("找不到完整的同源 JAR，请先运行 python tools/dev.py build") from exc
+    root = root or ROOT
+    check_release.check_working_directory(root)
+    resources = root / RESOURCES
+    scripts = check_release.source_inventory(resources)
+    if before is not None and scripts != before:
+        raise ValueError("构建期间迁移资源发生变化")
+    java = toolchain.java(toolchain.environment() if env is None else env)
+    check_release.verify_build(resources, jar, scripts, java=java)
 
 
 def compile_backend(env):
@@ -182,6 +198,8 @@ def export_coverage_reports(root, report_dir):
 
 def verify(root, env, *, external=False, report_dir=None):
     """Build into a fresh directory, leaving this exact JAR and its test reports for the caller."""
+    # copytree dereferences links, so check before copying or starting temporary services.
+    check_release.source_inventory(ROOT / RESOURCES)
     with services.connection(env, verify=True, external=external) as db:
         copy_sources(ROOT, root)
         jar = build(root, env, db)
@@ -230,7 +248,7 @@ def main(argv=None):
         toolchain.install(env, ROOT, clean=False)
         classpath = compile_backend(env)
     elif skip:
-        check_jar(ROOT / JAR)
+        check_jar(ROOT / JAR, env=env)
     else:
         build(ROOT, env)
     with services.connection(env, verify=args.command in ("demo", "foundation"), external=args.external) as db:

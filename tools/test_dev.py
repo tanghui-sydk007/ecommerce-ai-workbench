@@ -10,6 +10,46 @@ import dev
 
 
 class LauncherTest(unittest.TestCase):
+    def test_migration_links_stop_before_build_or_verification_copy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            resources = root / dev.RESOURCES
+            (resources / "db/migration").mkdir(parents=True)
+            (resources / "db/migration/V1__base.sql").touch()
+            (resources / "demo").mkdir()
+            (resources / "demo/V10__demo.sql").touch()
+            try:
+                (resources / "demo/linked").symlink_to(resources / "db/migration", target_is_directory=True)
+            except OSError:
+                self.skipTest("Directory symlinks unavailable")
+            with patch.object(dev, "ROOT", root), patch.object(dev, "copy_sources") as copy, \
+                    patch.object(dev.toolchain, "install") as install, patch.object(dev.services, "connection") as db:
+                with self.assertRaisesRegex(ValueError, "link"):
+                    dev.build(root, {})
+                with self.assertRaisesRegex(ValueError, "link"):
+                    dev.verify(root / "verify", {})
+                copy.assert_not_called()
+                install.assert_not_called()
+                db.assert_not_called()
+
+    def test_recheck_existing_package_before_services(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(dev, "ROOT", Path(tmp)), \
+                patch.object(dev.toolchain, "check"), patch.object(dev, "require_free"), \
+                patch.object(dev.services, "connection") as db:
+            jar = dev.ROOT / dev.JAR
+            jar.parent.mkdir(parents=True)
+            resources = dev.ROOT / dev.RESOURCES
+            with ZipFile(jar, "w") as package:
+                for name in ["static/index.html", "application.properties", "db/migration/V1__enable_btree_gist.sql",
+                             "demo/V10__demo.sql"]:
+                    (resources / name).parent.mkdir(parents=True, exist_ok=True)
+                    (resources / name).touch()
+                    package.writestr("BOOT-INF/classes/" + name, b"")
+            for command in ("demo", "foundation", "run"):
+                with self.subTest(command=command), self.assertRaises(ValueError):
+                    dev.main([command, "--skip-build"])
+            db.assert_not_called()
+
     def test_demo_requires_disposable_services_and_separate_credentials(self):
         with patch.object(dev.toolchain, "environment", return_value={}), patch.object(dev.toolchain, "check"), \
                 patch.object(dev, "check_jar"), patch.object(dev, "child") as child, \
@@ -24,6 +64,8 @@ class LauncherTest(unittest.TestCase):
             show.assert_called_once_with(runtime)
             self.assertEqual("127.0.0.1", runtime["SERVER_ADDRESS"])
             self.assertEqual("demo", runtime["SPRING_PROFILES_ACTIVE"])
+            self.assertEqual(runtime["SPRING_FLYWAY_LOCATIONS"],
+                             ",".join("classpath:" + loc.rstrip("/") for loc in dev.check_release.SQL_LOCATIONS))
             self.assertNotEqual(runtime["SPRING_FLYWAY_PLACEHOLDERS_EAST"], runtime["SPRING_FLYWAY_PLACEHOLDERS_WEST"])
             codes = {runtime["WORKBENCH_DEMO_" + user] for user in dev.demo.USERS}
             self.assertEqual(4, len(codes))
@@ -160,7 +202,7 @@ class LauncherTest(unittest.TestCase):
             connection.return_value.__enter__.return_value = {}
             dev.main(["run", "--skip-build"])
             check.assert_called_once_with({}, docker=True, runtime_only=True)
-            check_jar.assert_called_once_with(dev.ROOT / dev.JAR)
+            check_jar.assert_called_once_with(dev.ROOT / dev.JAR, env={})
             build.assert_not_called()
             self.assertEqual(launch.call_args.args[1]["SERVER_ADDRESS"], "127.0.0.1")
             self.assertEqual(launch.call_args.args[1]["SERVER_PORT"], "18333")

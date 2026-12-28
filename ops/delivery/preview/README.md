@@ -1,6 +1,6 @@
 # 协作预览换版检查
 
-这里的代码供独立预览适配器显式调用。默认应用、容器和本机演示不加载它。不提供监听、登录、开户、写库、上传或启动服务的入口。
+标准构建、本机成品启动和独立预览组装共用离线检查器。检查器不启动应用，不连接数据库，不执行迁移或回调。预览的交接、附件组件只供独立适配器调用，不进入默认应用和容器。
 
 ## 换版前核对
 
@@ -10,20 +10,30 @@
 - 回退清单相对于既有安装根目录，覆盖旧启动文件、代码及运行时。把每份子清单的摘要列入父清单。工具自动逐层检查以 `.sha256` 结尾的清单。其他名称的子清单须列在最外层并逐一传入 `--nested`。子项相对于清单所在目录，允许引用同一安装目录内的共享运行时。
 - 用实际启动用户在静止、可信的本地副本上检查。对直接执行的程序逐一传入 `--executable` 和相对安装根目录的路径。程序必须列在清单中且可执行。未列出的文件、动态依赖和实际数据库状态仍需单独核对。
 
+使用 Python 3.12、JDK 21。直接运行检查器时用 `JAVA_HOME` 或 `PATH` 指定 JDK。在仓库根目录按下列顺序检查，任一步失败就停止，保留旧服务。核对回退入口也须在换版之前完成。
+
 ```sh
+set -e
+python3 -I -B -X utf8 tools/dev.py build
+JAR=backend/target/workbench.jar
 python3 -I -B ops/delivery/preview/check_release.py schema \
   backend/src/main/resources "$JAR" "$APPROVED_SQL" --previous "$PRIOR_SQL"
+# 适配器完成临时目录组装后，发布该目录之前
+python3 -I -B ops/delivery/preview/check_release.py preview \
+  backend/src/main/resources "$JAR" "$STAGE" "$APPROVED_SQL" --previous "$PRIOR_SQL"
 python3 -I -B ops/delivery/preview/check_release.py rollback \
   "$PRIOR_ROOT" "$APPROVED_FILES" --executable "$RELATIVE_JAVA" --executable "$RELATIVE_REDIS"
 ```
 
 ## 迁移清单的范围
 
-按默认迁移目录 `classpath:db/migration` 和 [演示入口](../../../tools/demo.py)增加的 `classpath:demo` 核对。两个目录及子目录内的 SQL 都要列出，包括回调。扩展名不区分大小写，路径、文件名和摘要仍须逐一相符。工具不推断脚本是否会在某个库执行。
+1. [标准构建](../../../tools/dev.py)使用 Maven 的 `web` 配置生成可执行 Spring Boot JAR。`build`、`verify` 在复制或构建前检查资源树。源码中的链接、目录联接、特殊文件和不可读目录均停止构建。先把应交付的文件放入普通目录再重建。构建完成后重新核对源码和成品。`run`、`demo` 和 `foundation` 使用 `--skip-build` 也会在连接服务前核对现有包。构建通过只说明输入与成品相符。
+2. 组装器先调用 `schema` 对照独立清单，最后调用 `preview`。换版要给两步传相同的新旧清单，无新增时可指向同一份。只使用这一套检查，不能另用文件通配符筛选。`$STAGE/server/workbench.jar` 必须和标准包逐字节相同。预览入口以临时目录为工作目录，使用 `PropertiesLauncher` 和 `-Dloader.path=guests/`，只允许在 `guests/io/github/aiops/workbench/demo/` 放经另行审查的适配器类。检查器限定目录和文件类型，无法证明这些类的业务行为。
+3. [离线读取器](./MigrationInventory.java)使用包内已核对摘要的 Spring Boot 4.2.1 加载器和 Flyway 12.11.0 核心及 PostgreSQL 模块。分别解析默认的 `classpath:db/migration` 和 [演示入口](../../../tools/demo.py)另加 `classpath:demo` 的集合。按 Boot 资源地址读取文件，用 Flyway 识别版本迁移和 SQL 回调，再比对路径和 SHA-256。扩展名不区分大小写，实际文件名保留大小写。无法识别、重复版本、可重复迁移及脚本附加配置均停止。升级加载器或解析库时须复核实现、更新摘要并重跑成品对照。
 
 只有与源码和清单相符的 `BOOT-INF/classes/` 资源可以通过。外层 JAR 根目录和 `BOOT-INF/lib/` 下每个依赖都是独立来源。若它们在上述目录带入 SQL，即便同名同内容也停止换版。依赖无法检查时同样停止。其他目录的 SQL 不属于这两处加载范围。
 
-组装器须对最终交付的 JAR 单独运行 `schema`，检查失败就停止换版。这里只检查当前项目的 Spring Boot 包。改动 Flyway 位置、后缀或外部类路径时，先重新核对实际加载范围。另行提供的类目录或运行时挂载文件不在包内清单的验证结果中。
+不支持散装类目录替代标准包、手工重排依赖、缺少资源目录项或额外配置覆盖。核对包内两份应用配置，仅支持当前角色占位符与演示配置中可选的 `spring.flyway.out-of-order=true`。预览进程须保持自动迁移关闭。交付前另核启动参数、环境、挂载和经审查的适配器代码，确认没有改变加载范围。任何一项无法确认即停止。文件一致无法证明数据库历史、乱序升级或旧程序回读兼容。
 
 ## 适配器接入点
 
@@ -38,4 +48,6 @@ python3 -I -B ops/delivery/preview/check_release.py rollback \
 
 ## 离线回归
 
-使用 Python 3.12 和 JDK 21。在仓库根运行 `python3 -I -B -X utf8 -m unittest discover -s ops/delivery -v`。现有交付检查会发现这些测试。没有 JDK 时本地跳过 Java 用例，GitHub Actions 则报错。测试不连接外部服务。
+在仓库根运行 `python3 -I -B -X utf8 -m unittest discover -s ops/delivery -v`。没有 JDK 时本地跳过组件 Java 用例，GitHub Actions 则报错。小型 ZIP 样例仅覆盖文件比较。
+
+`build` 完成后用 `python3 -I -B -X utf8 ops/delivery/preview/test_package.py -v` 验证正常成品、临时组装目录和成品反例。测试清单只供合成对照。常规 `verify` 会用它自己的成品自动执行这组离线回归。完整 `verify` 另含一次性数据库集成测试，仅核对文件时不要运行。

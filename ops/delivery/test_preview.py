@@ -28,6 +28,13 @@ def library(name):
     return data.getvalue()
 
 
+def check_contents(resources, jar, approved, previous=None):
+    # Small ZIPs exercise the file layer only. test_package.py uses the actual Boot artifact.
+    expected = check_release.approved_sources(resources, approved, previous)
+    with ZipFile(jar) as archive:
+        check_release.check_files(archive, expected)
+
+
 class PreviewTest(unittest.TestCase):
     def setUp(self):
         work = tempfile.TemporaryDirectory()
@@ -70,7 +77,7 @@ class PreviewTest(unittest.TestCase):
                     archive.writestr("BOOT-INF/classes/" + name, data)
 
         def verify():
-            check_release.verify_schema(resources, jar, self.approved)
+            check_contents(resources, jar, self.approved)
 
         valid = [(n, n.encode()) for n in names]
         pack(valid)
@@ -109,7 +116,7 @@ class PreviewTest(unittest.TestCase):
             (resources / "demo/linked").symlink_to(actual, target_is_directory=True)
         except OSError:
             self.skipTest("Directory symlinks unavailable")
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, "link"):
             check_release.verify_schema(resources, jar, self.approved)
 
     def test_regular_files_alone_cannot_prove_boot_discovery(self):
@@ -135,7 +142,7 @@ class PreviewTest(unittest.TestCase):
                 archive.writestr("BOOT-INF/lib/framework.jar", library("org/example/schema.sql"))
                 for name, data in extra.items():
                     archive.writestr(name, data)
-            check_release.verify_schema(resources, jar, self.approved)
+            check_contents(resources, jar, self.approved)
 
         check({})
         mixed = {"BOOT-INF/classes/db/migration/V2__next.SQL": b"SELECT 2;"}
@@ -246,7 +253,7 @@ class PreviewTest(unittest.TestCase):
                     path.parent.mkdir(parents=True, exist_ok=True)
                     path.write_bytes(data)
                     archive.writestr("BOOT-INF/classes/" + name, data)
-            check_release.verify_schema(resources, jar, self.approved, previous=previous)
+            check_contents(resources, jar, self.approved, previous=previous)
 
         candidate = {**old, "db/migration/V2__next.sql": b"next"}
         check(candidate)
