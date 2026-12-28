@@ -1,4 +1,5 @@
 """Exercise the pre-publication shell locally without a registry, Docker or a toolchain."""
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -38,7 +39,24 @@ python() {
         *" tools/dev.py verify "*)
             echo verify >> builds
             [[ "$CASE" != failed ]] || return 1
-            printf verified > "${!#}" ;;
+            local artifact checksum=""
+            while (($#)); do
+                case "$1" in
+                    --export-jar) artifact="$2" ;;
+                    --export-sha256) checksum="$2" ;;
+                esac
+                shift
+            done
+            printf verified > "$artifact"
+            if [[ -n "$checksum" && "$CASE" != missing_digest ]]; then
+                printf '%s' "$EXPECTED_SHA256" > "$checksum"
+                case "$CASE" in
+                    empty_digest) : > "$checksum" ;;
+                    bad_digest) printf 'z%.0s' {1..64} > "$checksum" ;;
+                    extra_digest) printf '\n' >> "$checksum" ;;
+                esac
+            fi
+            if [[ "$CASE" == handoff ]]; then printf other > "$artifact"; fi ;;
         *" tools/dev.py build "*) echo build >> builds; return 1 ;;
     esac
 }
@@ -72,15 +90,25 @@ docker() {
         script = "\n".join([setup, verify, 'source "$GITHUB_ENV"',
                             'if [[ "$CASE" == wrong_attachment ]]; then printf other > dist-release/*.jar; fi',
                             package, image])
-        for case in ("ok", "failed", "wrong_attachment", "build_failed", "wrong_image"):
+        expected = hashlib.sha256(b"verified").hexdigest()
+        rejected_at_handoff = ("failed", "handoff", "missing_digest", "empty_digest", "bad_digest", "extra_digest")
+        for case in ("ok", *rejected_at_handoff, "wrong_attachment", "build_failed", "wrong_image"):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                env = dict(os.environ, CASE=case, EXPECTED_SHA256=expected)
                 result = subprocess.run([BASH, "--noprofile", "--norc"], cwd=tmp, input=script,
-                                        env=dict(os.environ, CASE=case), text=True, capture_output=True)
+                                        env=env, text=True, capture_output=True)
                 root = Path(tmp)
                 self.assertEqual("verify", (root / "builds").read_text().strip())
                 self.assertEqual(result.returncode == 0, case == "ok", result.stderr)
                 self.assertEqual((root / "image.jar").exists(), case in ("ok", "wrong_image"))
-                self.assertEqual("IMAGE_ID=" in (root / "env").read_text(), case == "ok")
+                exported = (root / "env").read_text()
+                self.assertEqual("IMAGE_ID=" in exported, case == "ok")
+                manifest = root / "dist-release/SHA256SUMS.txt"
+                if case in rejected_at_handoff:
+                    self.assertNotIn("VERIFIED_SHA256=", exported)
+                    self.assertFalse(manifest.exists())
                 if case == "ok":
+                    self.assertIn(f"VERIFIED_SHA256={expected}", exported.splitlines())
+                    self.assertEqual(manifest.read_text(), f"{expected}  workbench-v1.2.3.jar\n")
                     self.assertEqual(b"verified", (root / "image.jar").read_bytes())
                     self.assertEqual(b"verified", (root / "dist-release/workbench-v1.2.3.jar").read_bytes())

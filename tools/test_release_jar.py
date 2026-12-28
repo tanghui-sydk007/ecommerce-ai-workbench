@@ -15,13 +15,15 @@ class VerifiedJarTest(unittest.TestCase):
         stack = ExitStack()
         self.addCleanup(stack.close)
         self.out = Path(stack.enter_context(tempfile.TemporaryDirectory())) / "release.jar"
-        self.command = ["verify", "--export-jar", str(self.out)]
+        self.digest = self.out.with_suffix(".sha256")
+        self.command = ["verify", "--export-jar", str(self.out), "--export-sha256", str(self.digest)]
         self.release_failure = False
 
         @contextmanager
         def services(*args, **kwargs):
             yield {"db": "isolated"}
             self.assertFalse(self.out.exists())
+            self.assertFalse(self.digest.exists())
             if self.release_failure:
                 raise RuntimeError("service cleanup failed")
 
@@ -48,7 +50,14 @@ class VerifiedJarTest(unittest.TestCase):
             self.assertEqual(gate.call_args.args[0], checked)
         self.assertFalse(checked.exists())
         self.assertEqual(self.out.read_bytes(), b"fresh artifact")
-        self.assertIn(hashlib.sha256(self.out.read_bytes()).hexdigest(), output.getvalue())
+        expected = hashlib.sha256(b"fresh artifact").hexdigest()
+        self.assertEqual(self.digest.read_bytes(), expected.encode("ascii"))
+        self.assertIn(expected, output.getvalue())
+
+    def test_export_jar_alone_still_works(self):
+        dev.main(["verify", "--export-jar", str(self.out)])
+        self.assertEqual(self.out.read_bytes(), b"fresh artifact")
+        self.assertFalse(self.digest.exists())
 
     def test_failed_verification_never_exports(self):
         for gate in [self.build, *self.gates]:
@@ -58,17 +67,32 @@ class VerifiedJarTest(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "failed gate"):
                     dev.main(self.command)
                 self.assertFalse(self.out.exists())
+                self.assertFalse(self.digest.exists())
                 gate.side_effect = original
         self.release_failure = True
         with self.assertRaisesRegex(RuntimeError, "cleanup"):
             dev.main(self.command)
         self.assertFalse(self.out.exists())
+        self.assertFalse(self.digest.exists())
 
     def test_changed_jar_is_not_exported(self):
         self.gates[-1].side_effect = lambda jar, *_: jar.write_bytes(b"changed")
         with self.assertRaises(RuntimeError):
             dev.main(self.command)
         self.assertFalse(self.out.exists())
+        self.assertFalse(self.digest.exists())
+
+    def test_digest_requires_a_separate_fresh_target_and_jar_export(self):
+        with self.assertRaises(ValueError):
+            dev.main(["verify", "--export-sha256", str(self.digest)])
+        with self.assertRaises(ValueError):
+            dev.main(["verify", "--export-jar", str(self.out), "--export-sha256", str(self.out)])
+        self.digest.write_bytes(b"previous")
+        with self.assertRaises(FileExistsError):
+            dev.main(self.command)
+        self.assertEqual(self.digest.read_bytes(), b"previous")
+        self.assertFalse(self.out.exists())
+        self.build.assert_not_called()
 
     def test_partial_verification_and_existing_output_are_rejected(self):
         with self.assertRaises(ValueError):
@@ -78,4 +102,5 @@ class VerifiedJarTest(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             dev.main(self.command)
         self.assertEqual(self.out.read_bytes(), b"previous")
+        self.assertFalse(self.digest.exists())
         self.build.assert_not_called()
