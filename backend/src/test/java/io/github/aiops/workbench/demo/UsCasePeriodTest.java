@@ -6,12 +6,14 @@ import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Supplier;
 
 import io.github.aiops.workbench.assignment.Assignments;
 import io.github.aiops.workbench.cases.CaseDesk;
 import io.github.aiops.workbench.cases.CaseRules;
 import io.github.aiops.workbench.cases.CorrectionDesk;
 import io.github.aiops.workbench.cases.CorrectionDesk.*;
+import io.github.aiops.workbench.content.DisplayDesk;
 import io.github.aiops.workbench.security.AccessControl;
 import io.github.aiops.workbench.security.AccessControl.Identity;
 import org.junit.jupiter.api.Test;
@@ -102,6 +104,33 @@ class UsCasePeriodTest {
         var key = json.valueToTree(row).get("supplyKey").asString();
         return new Change(UUID.randomUUID(), action, row.version(), 1, 0,
                 row.picture() == null ? 0 : row.picture().version(), key);
+    }
+
+    private Change imageClosureAt(Instant decisionTime) {
+        open("U1");
+        var target = target(BEFORE, true);
+        var row = read(BEFORE, List.of(target), communication, image(target, null));
+        assertTrue(row.canClose());
+        when(pages.display()).thenReturn(mock(DisplayDesk.class));
+        when(desk.resolveCase(eq(SHOP), eq(ticket), any(), any())).thenAnswer(call -> {
+            when(pages.supply(merchant.materials())).thenReturn(decisionTime.isBefore(OTHER.since()) ? BEFORE : OTHER);
+            Supplier<String> reason = call.getArgument(3);
+            reason.get();
+            return null;
+        });
+        return new Change(UUID.randomUUID(), Operation.CLOSE, row.version(), row.assignment(), 0, row.picture().version(), null);
+    }
+
+    @Test
+    void imageCanCloseUntilTheLastMicrosecondOfItsSupplyPeriod() {
+        var close = imageClosureAt(OTHER.since().minusNanos(1_000));
+        assertTrue(controller.change(user, ticket, close).saved());
+    }
+
+    @Test
+    void imageCannotCloseIfSupplySwitchesWhileWaitingForTheClosureLock() {
+        var close = imageClosureAt(OTHER.since());
+        assertThrows(CaseDesk.Conflict.class, () -> controller.change(user, ticket, close));
     }
 
     @Test
