@@ -108,6 +108,8 @@ class PackageTest(unittest.TestCase):
 
     def test_configuration_cannot_start_a_second_initializer_or_disable_flyway(self):
         for name, override in [
+                ("application.properties", b"spring.datasource.hikari.jdbc-url=${spring.datasource.url}_other"),
+                ("application-demo.properties", b"spring.datasource.hikari.username=other"),
                 ("application-demo.properties", b"spring.sql.init.mode=always"),
                 ("application-demo.properties", b"spring.datasource.hikari.connection-init-sql=SELECT 1 / 0"),
                 ("application.properties",

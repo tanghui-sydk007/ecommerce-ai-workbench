@@ -8,12 +8,15 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 import warnings
 from zipfile import ZipFile
 
 from preview import check_release
 
 HERE = Path(__file__).resolve().parent / "preview"
+sys.path.insert(0, str(HERE.parents[2] / "tools"))
+import toolchain
 
 
 def row(name, data):
@@ -66,6 +69,20 @@ class PreviewTest(unittest.TestCase):
             with self.subTest(extra=extra), self.assertRaises(ValueError):
                 check_release.check_settings("application.properties", role + b"\n" + extra)
 
+    def test_datasource_comes_from_the_launcher(self):
+        role = b"spring.flyway.placeholders.runtimeRole=${spring.datasource.username}\n"
+        timeouts = (b"spring.datasource.hikari.connection-timeout=3000\n"
+                    b"spring.datasource.hikari.validation-timeout=1200\n"
+                    b"spring.datasource.hikari.data-source-properties[connectTimeout]=3\n"
+                    b"spring.datasource.hikari.data-source-properties[socketTimeout]=5\n")
+        for name, base in [("application.properties", role), ("application-demo.properties", b"")]:
+            check_release.check_settings(name, base + timeouts)
+            for entry in (b"url=jdbc:postgresql://localhost/other", b"username=other",
+                          b"hikari.jdbcUrl=${spring.datasource.url}_other", b"hikari.username=other",
+                          b"hikari.data-source-properties[user]=other"):
+                with self.subTest(name=name, entry=entry), self.assertRaises(ValueError):
+                    check_release.check_settings(name, base + timeouts + b"spring.datasource." + entry)
+
     def setUp(self):
         work = tempfile.TemporaryDirectory()
         self.addCleanup(work.cleanup)
@@ -73,6 +90,29 @@ class PreviewTest(unittest.TestCase):
         self.approved = self.root / "approved.sha256"
 
     def test_routes_binding_restore_and_authorized_content(self):
+        self.run_component()
+
+    def test_delivery_uses_the_project_jdk_when_the_host_disagrees(self):
+        local = self.root / ".local/dev"
+        local.mkdir(parents=True)
+        project = self.root / "project jdk"
+        host = self.root / "host jdk"
+        suffix = ".exe" if os.name == "nt" else ""
+        for home in (project, host):
+            (home / "bin").mkdir(parents=True)
+            for tool in ("java", "javac"):
+                binary = home / "bin" / (tool + suffix)
+                binary.touch()
+                binary.chmod(0o755)
+        (local / "java-home").write_text(str(project), encoding="utf-8-sig")
+        with patch.object(toolchain, "ROOT", self.root), \
+                patch.dict(os.environ, JAVA_HOME=str(host), JAVA_HOME_21_X64=str(host)), \
+                patch.object(subprocess, "run") as run:
+            self.run_component()
+        self.assertEqual([Path(call.args[0][0]) for call in run.call_args_list],
+                         [project / "bin" / (name + suffix) for name in ("javac", "java")])
+
+    def run_component(self):
         # Delivery tests also run before setup-java on hosted runners.
         local = HERE.parents[2] / ".local/dev/java-home"
         candidates = [os.environ.get("JAVA_HOME_21_X64"), os.environ.get("JAVA_HOME")]
