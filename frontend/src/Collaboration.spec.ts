@@ -125,7 +125,7 @@ it('文案复核人只看到获权入口，从审定旧链接返回事项后仍�
   const toContent = links[0]!.hash
   expect(toContent).toContain('panel=content')
   api.mockResolvedValueOnce(response()).mockResolvedValueOnce(Response.json({
-    mapping: 'L-JP', editableShops: [], version: 1, draftVersion: 1, runs: [], deliveries: [], confirmed: false,
+    assignmentRevision: task.revision, mapping: 'L-JP', editableShops: [], version: 1, draftVersion: 1, runs: [], deliveries: [], confirmed: false,
     requiresReview: true, canConfirm: true, generationBlock: '当前身份仅可复核本站稿件。',
     draft: { title: '日本語', feature: '', spec: '', condition: '' },
     listings: [{ mapping: 'L-JP', sku: 'CABLE-01', variant: 'B' }],
@@ -182,7 +182,7 @@ async function withEdits() {
     if (url.pathname.endsWith('/display')) return Response.json({ mapping, coverage: shops, items: [] })
     if (url.pathname.endsWith('/review')) return Response.json({ mapping, listings, imports: { candidates: [] },
       proofs: [], reviews: { decisions: [] }, supply: { windows: [] } })
-    return Response.json({ mapping, listings, editableShops: scope.editableShops, version: 1, draftVersion: 1, runs: [], deliveries: [],
+    return Response.json({ assignmentRevision: task.revision, mapping, listings, editableShops: scope.editableShops, version: 1, draftVersion: 1, runs: [], deliveries: [],
       draft: { title: mapping + ' 已保存', feature: '', spec: '', condition: '' } })
   })
   history.replaceState(null, '', '/?demo=1' + goodsContent)
@@ -207,7 +207,7 @@ it.each(['leave', 'focus', 'stay', 'allowed'])('保存美店时日店目录变�
   else if (mode !== 'stay') await navigate('#/goods/US-103')
   // Both shops are already readable on the next GET. Only the saved snapshot witnessed the loss.
   const listings = (mode === 'allowed' ? ['L-US', 'L-JP'] : ['L-US']).map(mapping => ({ mapping }))
-  release(Response.json({ mapping: 'L-US', listings, editableShops: ['L-US', 'L-JP'], version: 2, draftVersion: 2, runs: [], deliveries: [],
+  release(Response.json({ assignmentRevision: task.revision, mapping: 'L-US', listings, editableShops: ['L-US', 'L-JP'], version: 2, draftVersion: 2, runs: [], deliveries: [],
     draft: { title: '美店手改', feature: '', spec: '', condition: '' } }))
   await settle()
   await navigate(goodsContent)
@@ -224,7 +224,7 @@ async function reviewer(materials: boolean, reverse = false) {
     if (url.pathname.endsWith('/desk')) return response()
     const mapping = init?.body ? body().mapping : url.searchParams.get('mapping') ?? scope.shops[0]
     const version = mapping === 'L-US' ? 7 : 11
-    return Response.json({ mapping, version, draftVersion: version, editableShops: [], listings: scope.shops.map(mapping => ({ mapping })),
+    return Response.json({ assignmentRevision: task.revision, mapping, version, draftVersion: version, editableShops: [], listings: scope.shops.map(mapping => ({ mapping })),
       draft: { title: mapping + ' 已保存', feature: '', spec: '', condition: '' },
       report: { blocked: false, lines: [] }, runs: [], deliveries: [], requiresReview: true, canConfirm: true,
       confirmed: !!init?.body })
@@ -602,6 +602,50 @@ it.each(['换批清单', '页面与素材核验'])('%s 内刷新发现经办已�
   expect(copyTitle()).toBe('L-US 已保存')
 })
 
+it.each(['换批清单', '页面与素材核验'])('%s 同人重新认领后直接切店，保留新指派手改、丢弃旧指派手改', async panel => {
+  await withEdits()
+  task = { ...task, revision: task.revision + 3 }
+  await chooseShop('L-US')
+  await edit('本轮新稿')
+  click(panel)
+  await settle()
+  click('返回文案与交付')
+  await settle()
+  expect(editorShop().value).toBe('L-US')
+  expect(copyTitle()).toBe('本轮新稿')
+  await chooseShop('L-JP')
+  expect(copyTitle()).toBe('L-JP 已保存')
+  expect(api.mock.calls.every(([, init]) => init?.method === 'GET')).toBe(true)
+})
+
+it('工作台读取后才重新认领，文案读取核对的是新指派，不显示旧稿', async () => {
+  await withEdits()
+  const previous = holdRead('/desk')
+  click('刷新')
+  await settle()
+  task = { ...task, revision: task.revision + 3 }
+  previous.release()
+  await settle()
+  expect(editorShop().value).toBe('L-JP')
+  expect(copyTitle()).toBe('L-JP 已保存')
+  await chooseShop('L-US')
+  expect(copyTitle()).toBe('L-US 已保存')
+})
+
+it('旧窗口直接保存带原指派版本，交接冲突不重投，不带回旧稿', async () => {
+  await withEdits()
+  const original = task.revision
+  task = { ...task, revision: original + 3 }
+  api.mockClear().mockResolvedValueOnce(new Response(null, { status: 409 }))
+  click('保存并校验')
+  await settle()
+  const writes = api.mock.calls.filter(([, init]) => init?.method === 'POST')
+  expect(writes).toHaveLength(1)
+  expect(JSON.parse(String(writes[0]![1]?.body))).toMatchObject({ mapping: 'L-JP', assignmentRevision: original })
+  expect(editorShop().value).toBe('L-JP')
+  expect(copyTitle()).toBe('L-JP 已保存')
+})
+
 it('返回时先核指派，回焦取到新版本后，迟到的旧指派不能恢复手改', async () => {
   await withEdits()
   click('换批清单')
@@ -717,7 +761,7 @@ it.each([403, 409])('文件返回 %i 后只重查原店，拒绝时清空该店�
   const file = { id: 'test-file', draftVersion: 1, name: 'JP.txt', at, actorId: 'author',
     affectedFields: [], readers: [], report }
   const page = (mapping: string, available = false) => Response.json({
-    mapping, editableShops: ['L-US', 'L-JP'], version: 3, draftVersion: 1, runs: [], report, savedReport: report, confirmed: true, exportReady: available,
+    assignmentRevision: task.revision, mapping, editableShops: ['L-US', 'L-JP'], version: 3, draftVersion: 1, runs: [], report, savedReport: report, confirmed: true, exportReady: available,
     requiresReview: true, canConfirm: true, generationBlock: '',
     listings: ['L-US', 'L-JP'].map(mapping => ({ mapping, sku: 'CABLE-01', variant: 'B' })),
     draft: { title: mapping + ' 已保存', feature: '', spec: '', condition: '' },
