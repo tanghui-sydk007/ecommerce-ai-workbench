@@ -130,7 +130,7 @@ def check_working_directory(root):
     for entry in root.iterdir():
         name = entry.name.lower()
         if (name in {"loader.properties", "flyway.conf", "config"}
-                or re.fullmatch(r"application(?:-.+)?\.(?:properties|ya?ml)", name)):
+                or re.fullmatch(r"application(?:-.+)?\.(?:properties|xml|ya?ml)", name)):
             raise ValueError("External launch configuration is not supported")
 
 
@@ -149,9 +149,10 @@ def check_settings(name, data):
             raise ValueError("Unsupported application configuration syntax")
         key, value = entry.groups()
         normalized = re.sub("[^a-z0-9]", "", key.lower())
-        # SQL initialization can run independently with Flyway disabled. Auto-configuration
-        # exclusions can also silently remove Flyway while readiness stays green.
-        if normalized.startswith(("springconfig", "springprofiles", "springsqlinit", "springautoconfigureexclude")):
+        # Spring SQL initialization and Hikari connection initialization run independently
+        # of Flyway. Auto-configuration exclusions can silently remove Flyway.
+        if (normalized.startswith(("springconfig", "springprofiles", "springsqlinit", "springautoconfigureexclude"))
+                or normalized == "springdatasourcehikariconnectioninitsql"):
             raise ValueError("Unsupported configuration override")
         if not normalized.startswith("springflyway"):
             continue
@@ -292,7 +293,12 @@ def check_runtime(tmp, target, expected, java, *, packaged, guests=None):
         sources.append(reader.with_name("BootInventory.java"))
     env = {k: v for k, v in os.environ.items() if k.upper() in
            {"PATH", "SYSTEMROOT", "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL"}}
-    compiler = Path(java).with_name("javac.exe" if os.name == "nt" else "javac")
+    # Project launchers pass their selected JVM. Standalone checks share one fallback.
+    suffix = ".exe" if os.name == "nt" else ""
+    if java is None:
+        home = os.environ.get("JAVA_HOME")
+        java = Path(home) / "bin" / ("java" + suffix) if home else "java" + suffix
+    compiler = Path(java).with_name("javac" + suffix)
     compiled = subprocess.run([compiler, "-proc:none", "-cp", "*", "-d", ".", *sources],
                               cwd=tmp, env=env, capture_output=True, timeout=45)
     if compiled.returncode:
@@ -310,7 +316,7 @@ def check_runtime(tmp, target, expected, java, *, packaged, guests=None):
         raise ValueError("Flyway and resource inventories differ")
 
 
-def verify_compiled(resources, classes, classpath, before, java):
+def verify_compiled(resources, classes, classpath, before, java=None):
     """Verify exactly the directory and dependency paths passed to the incremental JVM."""
     paths = [Path(name) for name in classpath.split(os.pathsep)]
     if (paths[0] != classes or check_sources(resources) != before or check_sources(classes) != before
@@ -357,8 +363,6 @@ def verify_contents(archive, jar, expected, java, guests):
 
 
 def verify_build(resources, jar, expected, *, java=None, guests=None):
-    if java is None:
-        java = Path(os.environ["JAVA_HOME"]) / "bin/java" if os.environ.get("JAVA_HOME") else "java"
     if not stat.S_ISREG(jar.lstat().st_mode):
         raise ValueError("A regular packaged JAR is required")
     with ZipFile(jar) as archive:
@@ -366,7 +370,7 @@ def verify_build(resources, jar, expected, *, java=None, guests=None):
         verify_contents(archive, jar, expected, java, guests)
 
 
-def verify_display_baseline(jar, java):
+def verify_display_baseline(jar, java=None):
     if not stat.S_ISREG(jar.lstat().st_mode):
         raise ValueError("A regular packaged JAR is required")
     with ZipFile(jar) as archive:

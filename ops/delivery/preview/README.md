@@ -10,7 +10,7 @@
 - 回退清单相对于既有安装根目录，覆盖旧启动文件、代码及运行时。把每份子清单的摘要列入父清单。工具自动逐层检查以 `.sha256` 结尾的清单。其他名称的子清单须列在最外层并逐一传入 `--nested`。子项相对于清单所在目录，允许引用同一安装目录内的共享运行时。
 - 用实际启动用户在静止、可信的本地副本上检查。对直接执行的程序逐一传入 `--executable` 和相对安装根目录的路径。程序必须列在清单中且可执行。未列出的文件、动态依赖和实际数据库状态仍需单独核对。
 
-使用 Python 3.12、JDK 21。直接运行检查器时用 `JAVA_HOME` 或 `PATH` 指定 JDK。在仓库根目录按下列顺序检查，任一步失败就停止，保留旧服务。核对回退入口也须在换版之前完成。
+使用 Python 3.12、JDK 21。项目入口沿用[本机 JDK 设置](../../../README.md#run)。单独运行检查器和成品回归时，设置 `JAVA_HOME` 指向 JDK 根目录即可，`java` 和 `javac` 都从该目录的 `bin` 读取。未设置时从 `PATH` 查找两者。在仓库根目录按下列顺序检查，任一步失败就停止，保留旧服务。核对回退入口也须在换版之前完成。
 
 ```sh
 set -e
@@ -39,9 +39,9 @@ python3 -I -B ops/delivery/preview/check_release.py rollback \
 
 基础配置 `application.properties` 必须声明且仅声明一次 `spring.flyway.placeholders.runtimeRole=${spring.datasource.username}`。注释、空值、其他绑定及仅在演示配置声明均不满足要求。`application-demo.properties` 可另设 `spring.flyway.out-of-order=true`。检查器支持本项目的单行属性格式，键值以 `=` 或 `:` 分隔。转义、续行、多文档和无法确认的覆盖配置均停止。先核对源码，再核对包内配置和 Boot 实际加载的属性。
 
-项目由 Flyway 管理迁移。即使预览已关闭 Flyway，Spring 的独立 SQL 初始化仍可能执行脚本。排除自动配置也可能导致应用就绪却没有运行迁移。因此源码和成品均不支持 `spring.sql.init.*` 或 `spring.autoconfigure.exclude`。
+项目由 Flyway 管理迁移。Spring 的独立 SQL 初始化和 Hikari 连接池建连时执行的 SQL 都不受 Flyway 开关控制。排除自动配置也可能导致应用就绪却没有运行迁移。因此源码和成品均不支持 `spring.sql.init.*`、`spring.datasource.hikari.connection-init-sql` 或 `spring.autoconfigure.exclude`。原有连接超时设置可继续使用。
 
-每次启动 Java 应用前都检查实际工作目录。基础或分环境的 `application.properties`、对应的 YAML、`config/`、`loader.properties` 和 `flyway.conf` 可能覆盖包内设置。发现后应停止，核对来源并重新验证。正常成品可改名为 `application.jar`，同目录可以有 `application.log`。
+每次启动 Java 应用前都检查实际工作目录。`application` 和 `application-<环境>` 的 `.properties`、`.xml`、`.yml`、`.yaml` 文件（如 `application-demo.xml`），以及 `config/`、`loader.properties` 和 `flyway.conf` 可能覆盖包内设置。发现后应停止，核对来源并重新验证。正常成品可改名为 `application.jar`，同目录可以有 `application.log`。
 
 | 启动入口 | 检查的工作目录 |
 | --- | --- |

@@ -84,7 +84,7 @@ class PackageTest(unittest.TestCase):
 
         def verify():
             check_release.verify_compiled(self.resources, classes, os.pathsep.join(map(str, paths)),
-                                          check_release.check_sources(self.resources), "java")
+                                          check_release.check_sources(self.resources))
 
         # A configured JDK must suffice even when PATH provides no Java tools.
         with patch.dict(os.environ):
@@ -104,7 +104,7 @@ class PackageTest(unittest.TestCase):
 
     def test_display_reference_does_not_accept_an_arbitrary_jar(self):
         with self.assertRaisesRegex(ValueError, "PR #31"):
-            check_release.verify_display_baseline(JAR, "java")
+            check_release.verify_display_baseline(JAR)
 
     def test_configuration_cannot_start_a_second_initializer_or_disable_flyway(self):
         for name, override in [

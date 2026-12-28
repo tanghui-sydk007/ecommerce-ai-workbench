@@ -63,7 +63,8 @@ class MigrationInventory {
                         && key.equals("spring.flyway.out-of-order") && value.equals("true")));
             }
             require(!normalized.startsWith("springconfig") && !normalized.startsWith("springprofiles")
-                    && !normalized.startsWith("springsqlinit") && !normalized.startsWith("springautoconfigureexclude"));
+                    && !normalized.startsWith("springsqlinit") && !normalized.startsWith("springautoconfigureexclude")
+                    && !normalized.equals("springdatasourcehikariconnectioninitsql"));
         }
     }
 
