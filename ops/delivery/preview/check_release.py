@@ -12,6 +12,8 @@ from zipfile import BadZipFile, ZIP_STORED, ZipFile
 
 # Classpath locations used by the application and tools/demo.py, including subdirectories.
 SQL_LOCATIONS = ("db/migration/", "demo/")
+INITIAL_MIGRATION = "db/migration/V1__enable_btree_gist.sql"
+UNSUPPORTED_LAYOUT = ("META-INF/versions/", "META-INF/services/org.flywaydb.")
 CLASSES = "BOOT-INF/classes/"
 LIB = "BOOT-INF/lib/"
 CONFIG = ("application.properties", "application-demo.properties")
@@ -109,6 +111,8 @@ def regular_files(root):
 def source_inventory(resources):
     files = {}
     for name, path in regular_files(resources):
+        if name.startswith(UNSUPPORTED_LAYOUT):
+            raise ValueError("Unsupported resource layout")
         if name.startswith(CONFIG_PATHS) and name not in CONFIG:
             raise ValueError("Unsupported configuration source")
         if name.startswith(SQL_LOCATIONS):
@@ -123,8 +127,11 @@ def source_inventory(resources):
 
 def check_working_directory(root):
     # Boot also searches the launch directory and its config/ subtree.
-    if any(p.name.lower() == "config" or p.name.lower().startswith(CONFIG_PATHS) for p in root.iterdir()):
-        raise ValueError("External launch configuration is not supported")
+    for entry in root.iterdir():
+        name = entry.name.lower()
+        if (name in {"loader.properties", "flyway.conf", "config"}
+                or re.fullmatch(r"application(?:-.+)?\.(?:properties|ya?ml)", name)):
+            raise ValueError("External launch configuration is not supported")
 
 
 def check_settings(name, data):
@@ -142,7 +149,9 @@ def check_settings(name, data):
             raise ValueError("Unsupported application configuration syntax")
         key, value = entry.groups()
         normalized = re.sub("[^a-z0-9]", "", key.lower())
-        if normalized.startswith(("springconfig", "springprofiles")):
+        # SQL initialization can run independently with Flyway disabled. Auto-configuration
+        # exclusions can also silently remove Flyway while readiness stays green.
+        if normalized.startswith(("springconfig", "springprofiles", "springsqlinit", "springautoconfigureexclude")):
             raise ValueError("Unsupported configuration override")
         if not normalized.startswith("springflyway"):
             continue
@@ -157,6 +166,8 @@ def check_settings(name, data):
 
 def check_sources(resources):
     scripts = source_inventory(resources)
+    if INITIAL_MIGRATION not in scripts:
+        raise ValueError("Missing initial migration")
     for name in CONFIG:
         check_settings(name, (resources / name).read_bytes())
     return scripts
@@ -173,16 +184,20 @@ def check_packaged_settings(archive, resources=None):
             raise ValueError("Configuration changed")
 
 
-def check_dependency(archive, entry):
+def check_library(library, filename):
     # No SQL, script metadata or Java migrations from a second classpath root.
+    for item in library.infolist():
+        name = re.sub(r"^META-INF/versions/[0-9]+/", "", item.filename)
+        if not item.is_dir() and name.startswith(SQL_LOCATIONS + CONFIG_PATHS):
+            raise ValueError("Unexpected migration resource in dependency")
+        if name.startswith("META-INF/services/org.flywaydb.") and filename not in RESOLVER:
+            raise ValueError("Additional Flyway provider")
+
+
+def check_dependency(archive, entry):
     try:
         with archive.open(entry) as stream, ZipFile(stream) as library:
-            for item in library.infolist():
-                name = re.sub(r"^META-INF/versions/[0-9]+/", "", item.filename)
-                if not item.is_dir() and name.startswith(SQL_LOCATIONS + CONFIG_PATHS):
-                    raise ValueError("Unexpected migration resource in dependency")
-                if name.startswith("META-INF/services/org.flywaydb.") and entry.filename[len(LIB):] not in RESOLVER:
-                    raise ValueError("Additional Flyway provider")
+            check_library(library, entry.filename[len(LIB):])
     except BadZipFile as exc:
         raise ValueError("Unreadable dependency") from exc
 
@@ -231,16 +246,21 @@ def reader_libraries(archive, tmp):
                 out.writestr(name, data)
     if loader.hexdigest() != LOADER_HASH:
         raise ValueError("Unreviewed Spring Boot loader")
+    resolver_libraries(tmp, lambda name: archive.read(LIB + name))
+
+
+def resolver_libraries(tmp, read):
     for name, expected in RESOLVER.items():
-        data = archive.read(LIB + name)
+        data = read(name)
         if sha256(data).hexdigest() != expected:
             raise ValueError("Unreviewed Flyway library")
         (tmp / name).write_bytes(data)
 
 
-def check_layout(archive, resources):
+def check_layout(archive):
     names = set(archive.namelist())
     required = {CLASSES, CLASSES + "static/index.html", CLASSES + "io/github/aiops/workbench/WorkbenchApplication.class",
+                CLASSES + INITIAL_MIGRATION,
                 *(CLASSES + loc for loc in SQL_LOCATIONS),
                 *(LIB + name for name in RESOLVER), "META-INF/MANIFEST.MF", "BOOT-INF/classpath.idx"}
     if not required <= names or len(names) != len(archive.infolist()):
@@ -257,33 +277,83 @@ def check_layout(archive, resources):
         elif name.removeprefix(CLASSES).startswith(CONFIG_PATHS):
             if name not in {CLASSES + item for item in CONFIG}:
                 raise ValueError("Unsupported configuration source")
-        elif name.removeprefix(CLASSES).startswith(("META-INF/versions/", "META-INF/services/org.flywaydb.")):
+        elif name.removeprefix(CLASSES).startswith(UNSUPPORTED_LAYOUT):
             raise ValueError("Unsupported resource layout")
     index = archive.read("BOOT-INF/classpath.idx").decode().splitlines()
     if sorted(index) != sorted(libs):
         raise ValueError("Unconfirmed Boot classpath")
-    check_packaged_settings(archive, resources)
 
 
-def check_runtime(archive, jar, expected, java, guests):
-    # The source-file launcher compiles the reader in memory. Never launch the application.
+def check_runtime(tmp, target, expected, java, *, packaged, guests=None):
+    # Only the verified libraries in tmp enter the reader classpath, never application code.
     reader = Path(__file__).resolve().with_name("MigrationInventory.java")
+    sources = [reader]
+    if packaged:
+        sources.append(reader.with_name("BootInventory.java"))
     env = {k: v for k, v in os.environ.items() if k.upper() in
            {"PATH", "SYSTEMROOT", "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL"}}
-    with tempfile.TemporaryDirectory() as tmp:
-        reader_libraries(archive, Path(tmp))
-        args = [java, "-cp", "*", reader, jar.absolute(),
-                *("classpath:" + loc.rstrip("/") for loc in SQL_LOCATIONS)]
-        if guests is not None:
-            args.append(guests.absolute())
-        result = subprocess.run(args, cwd=tmp, env=env,
-                                capture_output=True, timeout=45)
+    compiler = Path(java).with_name("javac.exe" if os.name == "nt" else "javac")
+    compiled = subprocess.run([compiler, "-proc:none", "-cp", "*", "-d", ".", *sources],
+                              cwd=tmp, env=env, capture_output=True, timeout=45)
+    if compiled.returncode:
+        raise ValueError("Cannot compile offline inventory reader with JDK 21")
+    args = [java, "-cp", "." + os.pathsep + "*", sources[-1].stem, target.absolute(),
+            *("classpath:" + loc.rstrip("/") for loc in SQL_LOCATIONS)]
+    if guests is not None:
+        args.append(guests.absolute())
+    result = subprocess.run(args, cwd=tmp, env=env, capture_output=True, timeout=45)
     if result.returncode:
-        raise ValueError("Cannot resolve migrations with the packaged Flyway reader")
+        raise ValueError("Cannot resolve migrations with Flyway")
     core, demo, rest = result.stdout.decode().replace("\r\n", "\n").split("END\n")
     standard = {n: d for n, d in expected.items() if n.startswith(SQL_LOCATIONS[0])}
     if rest or inventory(core.splitlines()) != standard or inventory(demo.splitlines()) != expected:
-        raise ValueError("Flyway and packaged resource inventories differ")
+        raise ValueError("Flyway and resource inventories differ")
+
+
+def verify_compiled(resources, classes, classpath, before, java):
+    """Verify exactly the directory and dependency paths passed to the incremental JVM."""
+    paths = [Path(name) for name in classpath.split(os.pathsep)]
+    if (paths[0] != classes or check_sources(resources) != before or check_sources(classes) != before
+            or any((classes / name).read_bytes() != (resources / name).read_bytes() for name in CONFIG)):
+        raise ValueError("Incremental resources differ from source. Run tools/dev.py build before retrying.")
+    libraries = {}
+    for path in paths[1:]:
+        if not path.is_absolute() or not path.is_file() or path.suffix != ".jar" or path.name in libraries:
+            raise ValueError("Unsupported incremental classpath")
+        with ZipFile(path) as library:
+            check_library(library, path.name)
+        libraries[path.name] = path
+    if not RESOLVER.keys() <= libraries.keys():
+        raise ValueError("Missing Flyway libraries on incremental classpath")
+    with tempfile.TemporaryDirectory() as tmp:
+        resolver_libraries(Path(tmp), lambda name: libraries[name].read_bytes())
+        check_runtime(tmp, classes, before, java, packaged=False)
+
+
+# SHA-256 of the sorted "sha256  path\n" records for the two properties files and
+# both SQL locations at merged PR #31, 414731103ab3dc1fda469b84e92cb3edb2ff16a4.
+DISPLAY_31 = "c70e6e78e426b6162155ad9afb3bd24cc2bb2a6538c017581e87e932728b0c0f"
+
+
+def display_inventory(archive):
+    """Only validation/display.py --baseline can select this fixed historical reference."""
+    files = {}
+    for path in archive.namelist():
+        name = path.removeprefix(CLASSES)
+        if path.startswith(CLASSES) and (is_script(name) or name in CONFIG):
+            files[name] = sha256(archive.read(path)).hexdigest()
+    records = "".join(f"{files[name]}  {name}\n" for name in sorted(files))
+    if sha256(records.encode()).hexdigest() != DISPLAY_31:
+        raise ValueError("Expected the migration and configuration inventory of PR #31")
+    return {name: value for name, value in files.items() if is_script(name)}
+
+
+def verify_contents(archive, jar, expected, java, guests):
+    check_layout(archive)
+    check_files(archive, expected)
+    with tempfile.TemporaryDirectory() as tmp:
+        reader_libraries(archive, Path(tmp))
+        check_runtime(tmp, jar, expected, java, packaged=True, guests=guests)
 
 
 def verify_build(resources, jar, expected, *, java=None, guests=None):
@@ -292,9 +362,16 @@ def verify_build(resources, jar, expected, *, java=None, guests=None):
     if not stat.S_ISREG(jar.lstat().st_mode):
         raise ValueError("A regular packaged JAR is required")
     with ZipFile(jar) as archive:
-        check_layout(archive, resources)
-        check_files(archive, expected)
-        check_runtime(archive, jar, expected, java, guests)
+        check_packaged_settings(archive, resources)
+        verify_contents(archive, jar, expected, java, guests)
+
+
+def verify_display_baseline(jar, java):
+    if not stat.S_ISREG(jar.lstat().st_mode):
+        raise ValueError("A regular packaged JAR is required")
+    with ZipFile(jar) as archive:
+        check_packaged_settings(archive)
+        verify_contents(archive, jar, display_inventory(archive), java, None)
 
 
 def approved_sources(resources, approved, previous=None):

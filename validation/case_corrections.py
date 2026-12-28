@@ -22,7 +22,7 @@ def free_port() -> int:
 
 
 def start_app(jar, runtime, port):
-    return dev.child([toolchain.java(runtime), "-jar", str(jar)], runtime, ROOT)
+    return dev.start_jar(jar, runtime, ROOT)
 
 
 def run(jar: Path, chromium: str | None, env: dict) -> None:

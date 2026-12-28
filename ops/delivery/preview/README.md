@@ -39,7 +39,9 @@ python3 -I -B ops/delivery/preview/check_release.py rollback \
 
 基础配置 `application.properties` 必须声明且仅声明一次 `spring.flyway.placeholders.runtimeRole=${spring.datasource.username}`。注释、空值、其他绑定及仅在演示配置声明均不满足要求。`application-demo.properties` 可另设 `spring.flyway.out-of-order=true`。检查器支持本项目的单行属性格式，键值以 `=` 或 `:` 分隔。转义、续行、多文档和无法确认的覆盖配置均停止。先核对源码，再核对包内配置和 Boot 实际加载的属性。
 
-按 Java 进程的工作目录检查外部配置。该目录的 `application*.properties`、对应的 YAML 或 `config/` 等可能覆盖包内设置。发现后应停止，核对来源并重新验证，不能从另一个目录的检查结果推断安全。
+项目由 Flyway 管理迁移。即使预览已关闭 Flyway，Spring 的独立 SQL 初始化仍可能执行脚本。排除自动配置也可能导致应用就绪却没有运行迁移。因此源码和成品均不支持 `spring.sql.init.*` 或 `spring.autoconfigure.exclude`。
+
+每次启动 Java 应用前都检查实际工作目录。基础或分环境的 `application.properties`、对应的 YAML、`config/`、`loader.properties` 和 `flyway.conf` 可能覆盖包内设置。发现后应停止，核对来源并重新验证。正常成品可改名为 `application.jar`，同目录可以有 `application.log`。
 
 | 启动入口 | 检查的工作目录 |
 | --- | --- |
@@ -47,6 +49,14 @@ python3 -I -B ops/delivery/preview/check_release.py rollback \
 | `verify` 的 Maven 集成测试 | 隔离副本的 `backend/` |
 | `verify` 的成品验收和其他通过 `smoke.running` 启动的浏览器验收 | 实际 JAR 所在目录，每次启动前重查 |
 | 独立适配器的 `preview` 核对 | 预览组装目录 `$STAGE` |
+
+### 增量编译与成品复用
+
+`setup` 和 `dev` 核对编译前后的迁移清单、`backend/target/classes` 中的脚本及两份配置，并检查 Maven 提供的运行时依赖。增量目录与标准包使用同一套 Flyway 解析规则。`dev` 在准备服务前和启动应用前都要核对。切换分支后若编译目录残留旧脚本，先在该副本运行 `python3 -I -B -X utf8 tools/dev.py build` 干净重建，再重试。
+
+普通复用始终核对当前源码。只有浏览器历史对照使用 `python3 -I -B -X utf8 validation/display.py --baseline --jar 路径`。在独立副本检出 #31 合入提交 `414731103ab3dc1fda469b84e92cb3edb2ff16a4`，用该版 `tools/dev.py build` 生成成品，把路径传给当前版脚本。
+
+历史对照固定核对该版本的两份配置和 19 份 SQL。按资源相对路径排序，每行写文件的小写 SHA-256、两个空格、路径和 LF，再对全部行计算 SHA-256。这个摘要只确认配置与脚本，不能证明整包来源。仍须核对包结构、依赖、实际解析结果与工作目录。
 
 ## 适配器接入点
 

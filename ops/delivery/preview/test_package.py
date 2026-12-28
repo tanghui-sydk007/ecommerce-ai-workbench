@@ -1,6 +1,7 @@
 """Explicit offline checks against a real tools/dev.py build. No application or database."""
 from hashlib import sha256
 from io import BytesIO
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -10,6 +11,9 @@ import unittest
 from zipfile import ZipFile
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import check_release
+
 ROOT = Path.cwd()  # Also works in the isolated tree created by tools/dev.py verify.
 JAR = ROOT / "backend/target/workbench.jar"
 PREFIX = "BOOT-INF/classes/"
@@ -65,6 +69,37 @@ class PackageTest(unittest.TestCase):
 
     def test_standard(self):
         self.check(True, JAR)
+
+    def test_incremental_classpath_uses_the_same_resolver(self):
+        work = self.resources.parent
+        classes = work / "classes"
+        shutil.copytree(self.resources, classes)
+        paths = [classes]
+        with ZipFile(JAR) as jar:
+            for name in check_release.RESOLVER:
+                library = work / name
+                library.write_bytes(jar.read("BOOT-INF/lib/" + name))
+                paths.append(library)
+
+        def verify():
+            check_release.verify_compiled(self.resources, classes, os.pathsep.join(map(str, paths)),
+                                          check_release.check_sources(self.resources), "java")
+
+        verify()
+        extra = classes / "db/migration/V900__previous.sql"
+        extra.write_bytes(b"SELECT 1;")
+        with self.assertRaisesRegex(ValueError, "Incremental resources"):
+            verify()
+        extra.unlink()
+        # A pure byte comparison would let this pass in both trees.
+        for directory in (classes, self.resources):
+            (directory / "demo/V01__duplicate.sql").write_bytes(b"SELECT 1;")
+        with self.assertRaisesRegex(ValueError, "Cannot resolve migrations"):
+            verify()
+
+    def test_display_reference_does_not_accept_an_arbitrary_jar(self):
+        with self.assertRaisesRegex(ValueError, "PR #31"):
+            check_release.verify_display_baseline(JAR, "java")
 
     def test_configuration_cannot_start_a_second_initializer_or_disable_flyway(self):
         for name, override in [

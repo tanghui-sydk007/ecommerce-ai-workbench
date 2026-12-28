@@ -12,9 +12,10 @@ class JarSmokeTest(unittest.TestCase):
     def setUp(self):
         self.jar = Path(self.enterContext(tempfile.TemporaryDirectory())) / "app.jar"
         with ZipFile(self.jar, "w") as jar:
-            jar.writestr("BOOT-INF/classes/application.properties",
-                         "spring.flyway.placeholders.runtimeRole=${spring.datasource.username}\n")
-            jar.writestr("BOOT-INF/classes/application-demo.properties", "")
+            for name in smoke.check_release.CONFIG:
+                jar.write(smoke.ROOT / smoke.RESOURCES / name, "BOOT-INF/classes/" + name)
+        # This lightweight HTTP fixture has the real configuration but no Boot classes.
+        self.contents = self.enterContext(patch.object(smoke.check_release, "verify_contents"))
         self.enterContext(patch("builtins.print"))
         self.launch = self.enterContext(patch("smoke.subprocess.Popen"))
         self.process = self.launch.return_value
@@ -75,6 +76,14 @@ class JarSmokeTest(unittest.TestCase):
             smoke.verify(self.jar, "java", self.env)
         self.launch.assert_not_called()
         self.http.assert_not_called()
+
+    def test_replaced_package_stops_before_second_child(self):
+        smoke.verify(self.jar, "java", self.env)
+        self.contents.side_effect = ValueError("unexpected script")
+        with self.assertRaisesRegex(ValueError, "unexpected script"):
+            smoke.verify(self.jar, "java", self.env)
+        self.assertEqual(self.contents.call_count, 2)
+        self.launch.assert_called_once()
 
     def test_missing_role_stops_before_starting_the_java_process(self):
         with ZipFile(self.jar, "w") as jar:

@@ -1,9 +1,8 @@
-import java.io.File;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.file.Path;
 import java.security.MessageDigest;
-import java.util.ArrayList;
+import java.util.List;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.Optional;
@@ -21,53 +20,29 @@ import org.flywaydb.core.internal.resolver.sql.SqlMigrationResolver;
 import org.flywaydb.core.internal.resource.ResourceNameParser;
 import org.flywaydb.core.internal.scanner.Scanner;
 import org.flywaydb.database.postgresql.PostgreSQLDatabaseType;
-import org.springframework.boot.loader.launch.Archive;
-import org.springframework.boot.loader.launch.JarLauncher;
-import org.springframework.boot.loader.net.protocol.Handlers;
 
-/** Inspect only. No application launch, data source, SQL executor or callback invocation. */
-class MigrationInventory extends JarLauncher {
-    MigrationInventory(Archive archive) throws Exception {
-        super(archive);
-    }
-
+/** Inspect only. Both directory and nested JAR launches use the same Flyway resolver. */
+class MigrationInventory {
     private static void require(boolean ok) {
         if (!ok) throw new IllegalArgumentException("Unconfirmed migration inventory");
     }
 
     public static void main(String[] args) throws Exception {
+        require(args.length == 3);
+        verify(List.of(Path.of(args[0]).toUri().toURL()), args);
+    }
+
+    static void verify(List<URL> roots, String[] args) throws Exception {
         require(Runtime.version().feature() == 21);
-        require(args.length == 3 || args.length == 4);
-        Handlers.register();
-        try (var archive = Archive.create(new File(args[0]))) {
-            var manifest = archive.getManifest().getMainAttributes();
-            require(JarLauncher.class.getName().equals(manifest.getValue("Main-Class")));
-            require("io.github.aiops.workbench.WorkbenchApplication".equals(manifest.getValue("Start-Class")));
-            require("4.2.1".equals(manifest.getValue("Spring-Boot-Version")));
-            require("BOOT-INF/classes/".equals(manifest.getValue("Spring-Boot-Classes")));
-            require("BOOT-INF/lib/".equals(manifest.getValue("Spring-Boot-Lib")));
-            require("BOOT-INF/classpath.idx".equals(manifest.getValue("Spring-Boot-Classpath-Index")));
-            require(manifest.getValue("Class-Path") == null);
-            require(manifest.keySet().stream().noneMatch(k -> k.toString().regionMatches(true, 0, "Loader-", 0, 7)));
-            var boot = new MigrationInventory(archive);
-            // Dependencies and the outer root must contain no in-scope resources.
-            // Preserve Boot's nested resource URL and the preview's extra class directory.
-            var roots = new ArrayList<URL>();
-            for (var url : boot.getClassPathUrls()) {
-                if (url.toString().endsWith("!BOOT-INF/classes/!/")) roots.add(url);
+        try (var resources = new URLClassLoader(roots.toArray(URL[]::new), ClassLoader.getSystemClassLoader()) {
+            @Override protected Class<?> findClass(String name) throws ClassNotFoundException {
+                throw new ClassNotFoundException(name);
             }
-            require(roots.size() == 1);
-            if (args.length == 4) roots.addFirst(Path.of(args[3]).toUri().toURL());
-            try (var resources = new URLClassLoader(roots.toArray(URL[]::new), ClassLoader.getSystemClassLoader()) {
-                @Override protected Class<?> findClass(String name) throws ClassNotFoundException {
-                    throw new ClassNotFoundException(name);
-                }
-            }) {
-                checkSettings(resources, "application.properties");
-                checkSettings(resources, "application-demo.properties");
-                inspect(resources, args[1]);
-                inspect(resources, args[1], args[2]);
-            }
+        }) {
+            checkSettings(resources, "application.properties");
+            checkSettings(resources, "application-demo.properties");
+            inspect(resources, args[1]);
+            inspect(resources, args[1], args[2]);
         }
     }
 
@@ -87,7 +62,8 @@ class MigrationInventory extends JarLauncher {
                         || (file.equals("application-demo.properties")
                         && key.equals("spring.flyway.out-of-order") && value.equals("true")));
             }
-            require(!normalized.startsWith("springconfig") && !normalized.startsWith("springprofiles"));
+            require(!normalized.startsWith("springconfig") && !normalized.startsWith("springprofiles")
+                    && !normalized.startsWith("springsqlinit") && !normalized.startsWith("springautoconfigureexclude"));
         }
     }
 

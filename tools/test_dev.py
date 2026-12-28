@@ -24,13 +24,48 @@ class LauncherTest(unittest.TestCase):
                     patch.object(dev.toolchain, "check"), patch.object(dev, "require_free"), \
                     patch.object(dev, "compile_backend", return_value=str(compiled)), \
                     patch.object(dev.services, "connection", side_effect=AssertionError("services reached")) as db:
-                with self.assertRaises(ValueError):
+                with self.assertRaisesRegex(ValueError, "Incremental resources"):
                     dev.main(["dev"])
                 old.unlink()
                 (compiled / "application-demo.properties").write_text("spring.flyway.out-of-order=true\n")
-                with self.assertRaises(ValueError):
+                with self.assertRaisesRegex(ValueError, "Incremental resources"):
                     dev.main(["dev"])
                 db.assert_not_called()
+
+    def test_incremental_launch_rechecks_after_service_setup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shutil.copytree(dev.ROOT / dev.RESOURCES, root / dev.RESOURCES)
+
+            @contextmanager
+            def setup(*args, **kwargs):
+                (root / "application.properties").write_text("spring.flyway.enabled=false\n")
+                yield {}
+
+            with patch.object(dev, "ROOT", root), patch.object(dev.toolchain, "install"), \
+                    patch.object(dev.toolchain, "check"), patch.object(dev, "require_free"), \
+                    patch.object(dev, "compile_backend", return_value="fixture"), \
+                    patch.object(dev.check_release, "verify_compiled"), \
+                    patch.object(dev.services, "connection", setup), \
+                    patch.object(dev, "child", side_effect=AssertionError("Java started")) as spawn:
+                with self.assertRaisesRegex(ValueError, "External launch"):
+                    dev.main(["dev"])
+                spawn.assert_not_called()
+
+    def test_build_and_incremental_sources_match_packaged_requirements(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / dev.RESOURCES
+            shutil.copytree(dev.ROOT / dev.RESOURCES, source)
+            dev.check_release.check_sources(source)
+            provider = source / "META-INF/services/org.flywaydb.core.extensibility.Plugin"
+            provider.parent.mkdir(parents=True)
+            provider.touch()
+            with self.assertRaisesRegex(ValueError, "Unsupported resource layout"):
+                dev.check_release.check_sources(source)
+            provider.unlink()
+            (source / "db/migration/V1__enable_btree_gist.sql").unlink()
+            with self.assertRaisesRegex(ValueError, "Missing initial migration"):
+                dev.check_release.check_sources(source)
 
     def test_missing_runtime_role_stops_before_build_or_service_access(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -178,12 +213,25 @@ class LauncherTest(unittest.TestCase):
     def test_jar_interrupt_terminates_child(self):
         peer = Mock()
         peer.poll.return_value = None
-        with patch("builtins.print"), patch.object(dev.subprocess, "Popen", return_value=peer), \
+        with patch("builtins.print"), patch.object(dev, "check_jar") as check, \
+                patch.object(dev.subprocess, "Popen", return_value=peer), \
                 patch.object(dev.time, "sleep", side_effect=KeyboardInterrupt):
             with self.assertRaises(KeyboardInterrupt):
                 dev.launch(Path("sample.jar"), {"SERVER_PORT": "18080"})
+        check.assert_called_once_with(Path("sample.jar"), cwd=dev.ROOT, env={"SERVER_PORT": "18080"})
         peer.terminate.assert_called_once()
         peer.wait.assert_called_once()
+
+    def test_project_restart_rechecks_cwd_before_spawn(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(dev, "child") as spawn, \
+                patch.object(dev.check_release, "verify_build"):
+            root = Path(folder)
+            jar = root / "application.jar"
+            dev.start_jar(jar, {}, root)
+            (root / "application.properties").write_text("spring.flyway.enabled=false\n")
+            with self.assertRaisesRegex(ValueError, "External launch"):
+                dev.start_jar(jar, {}, root)
+            spawn.assert_called_once()
 
     def test_a_failed_frontend_stops_the_whole_development_session(self):
         frontend = Mock()
