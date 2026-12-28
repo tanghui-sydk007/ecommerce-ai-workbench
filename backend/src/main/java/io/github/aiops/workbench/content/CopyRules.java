@@ -143,7 +143,7 @@ public class CopyRules {
     }
 
     // The server resolves references afresh. Never accept a client-supplied citation or publish a partial lot set.
-    private static List<Reference> references(Catalog.Listing listing, String attribute, FactQuery.Result result) {
+    static List<Reference> references(Catalog.Listing listing, String attribute, FactQuery.Result result) {
         if (!listing.mapping().equals(result.mapping()) || !attribute.equals(result.attribute())
                 || result.purpose() != Purpose.CONTENT || result.use() != FactQuery.Use.CURRENT
                 || !result.pending().isEmpty() || result.lots().isEmpty()) return List.of();

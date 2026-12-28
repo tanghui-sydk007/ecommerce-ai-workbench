@@ -7,9 +7,12 @@ import java.util.UUID;
 
 import com.fasterxml.jackson.annotation.JsonUnwrapped;
 import io.github.aiops.workbench.advice.AnswerPreview;
+import io.github.aiops.workbench.assignment.Assignments;
 import io.github.aiops.workbench.content.CopyDesk;
+import io.github.aiops.workbench.content.CutoverChecklist;
 import io.github.aiops.workbench.facts.Catalog;
 import io.github.aiops.workbench.security.AccessControl.Identity;
+import io.github.aiops.workbench.security.AccessControl.ObjectKey;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.CacheControl;
 import org.springframework.http.ContentDisposition;
@@ -17,6 +20,7 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -33,7 +37,8 @@ import org.springframework.web.bind.annotation.RestController;
 @Transactional
 class ContentController {
     record Directory(List<Catalog.Listing> listings, List<Catalog.Proof> proofs) {}
-    record CopyPage(@JsonUnwrapped CopyDesk.State state, Map<UUID, String> staff) {}
+    record CopyPage(@JsonUnwrapped CopyDesk.State state, Map<UUID, String> staff, List<String> editableShops,
+                    long assignmentRevision) {}
 
     private final ProductTasks tasks;
     private final Catalog catalog;
@@ -47,10 +52,18 @@ class ContentController {
         this.answers = answers;
     }
 
+    @GetMapping("/cutover")
+    CutoverChecklist cutover(@AuthenticationPrincipal Identity user, @PathVariable String id) {
+        return copies.cutover(tasks.read(user, id));
+    }
+
+    // The assignment, grants and displayed text must describe one database snapshot.
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     @GetMapping("/copies")
     CopyPage read(@AuthenticationPrincipal Identity user, @PathVariable String id,
                   @RequestParam(required = false) String mapping) {
-        return new CopyPage(copies.read(tasks.read(user, id), mapping), DemoAccounts.STAFF);
+        var target = tasks.read(user, id);
+        return page(target, tasks.assignment(user, id), copies.read(target, mapping));
     }
 
     @PostMapping("/copies")
@@ -61,7 +74,19 @@ class ContentController {
             case CONFIRM -> tasks.read(user, id); // Independent shop reviewer. CopyDesk checks the exact grant.
             default -> tasks.write(user, id);
         };
-        return new CopyPage(copies.apply(target, change), DemoAccounts.STAFF);
+        // For SAVE, tasks.write holds the assignment lock through copies.apply. An owner can
+        // hand off and reclaim without changing either shop's content version.
+        var assignment = tasks.assignment(user, id);
+        if (change.operation() == CopyDesk.Operation.SAVE) {
+            if (change.assignmentRevision() == null) throw new IllegalArgumentException("缺少手稿的指派版本");
+            if (change.assignmentRevision() != assignment.revision()) throw new CopyDesk.Conflict();
+        }
+        return page(target, assignment, copies.apply(target, change));
+    }
+
+    private CopyPage page(ObjectKey target, Assignments.Task assignment, CopyDesk.State state) {
+        return new CopyPage(state, DemoAccounts.STAFF, assignment.mine() ? copies.editableShops(target) : List.of(),
+                assignment.revision());
     }
 
     @GetMapping("/copies/{mapping}/files/{fileId}")

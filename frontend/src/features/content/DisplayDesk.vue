@@ -7,6 +7,7 @@ import { deliveries, kinds, methods, place, purposes, ranges, statuses,
 
 const props = defineProps<{
   task: Task, editable: boolean, busy: boolean, initial: string, load: DisplayResource,
+  observationUrl?: string,
 }>()
 const emit = defineEmits<{ shop: [mapping: string], visible: [mappings: string[]] }>()
 const state = shallowRef<DisplayState>()
@@ -21,6 +22,25 @@ const shop = computed(() => state.value?.coverage.find(c => c.listing.mapping ==
 const result = computed(() => item.value?.finding)
 const target = computed(() => item.value?.target)
 const steps = computed(() => item.value?.history.slice().reverse() ?? [])
+const citation = computed(() => {
+  const reference = item.value?.observationRef
+  if (!reference || item.value?.until || !props.observationUrl) return
+  const link = new URL(location.pathname, location.origin)
+  link.search = '?demo=1'
+  link.hash = props.observationUrl + '&' + new URLSearchParams({ mapping: mapping.value, observation: reference })
+  return link.href
+})
+
+async function copyLink() {
+  const href = citation.value
+  if (!href) return
+  try {
+    await navigator.clipboard.writeText(href)
+    if (href === citation.value) notice.value = '已复制售后链接。接手人打开时需核对权限及最新实见。'
+  } catch {
+    if (href === citation.value) notice.value = '未能自动复制，请在「查看售后引用」上复制链接地址。'
+  }
+}
 let turn = 0
 
 async function refresh(next: string, input?: Input) {
@@ -124,6 +144,11 @@ onUnmounted(() => { ++turn })
             <p data-testid="current">时段内现状 · {{ statuses[result.current] }} {{ result.value }}
               <span v-if="result.asOf" class="muted">截至 {{ result.asOf }}</span>
             </p>
+            <div v-if="citation && !editing" class="group">
+              <button class="outline" :disabled="busy" @click="copyLink">复制售后链接</button>
+              <a :href="citation">查看售后引用</a>
+              <span class="muted">只读本次实见，打开时重新验权。</span>
+            </div>
             <div v-if="editable && !editing" class="group">
               <button class="primary" :disabled="busy" @click="editing = 'RECORD'; notice = ''">登记证据</button>
               <button v-if="!item.until && !result.closed" class="outline" :disabled="busy || !result.eligible"

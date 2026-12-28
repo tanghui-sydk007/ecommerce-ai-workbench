@@ -40,6 +40,12 @@ class DisplayController {
         return new Page(desk.read(tasks.read(user, id), mapping), DemoAccounts.STAFF);
     }
 
+    @GetMapping("/observations/{reference}")
+    DisplayDesk.Observation observation(@AuthenticationPrincipal Identity user, @PathVariable String id,
+                                        @PathVariable UUID reference, @RequestParam String mapping) {
+        return desk.observation(tasks.read(user, id), mapping, reference);
+    }
+
     @PostMapping
     Page update(@AuthenticationPrincipal Identity user, @PathVariable String id, @RequestBody DisplayDesk.Change change) {
         return new Page(desk.apply(tasks.materialEdit(user, id, false), change), DemoAccounts.STAFF);
