@@ -1,0 +1,4 @@
+interface:
+  display_name: "工作台 · 产品与需求分析"
+  short_description: "从业务场景和现有项目出发，查找用户痛点，推荐先验证的需求"
+  default_prompt: "请用 $product-discovery 分析这个需求，查找现成方案和用户反馈，推荐最值得先验证的一步。先只给建议。"

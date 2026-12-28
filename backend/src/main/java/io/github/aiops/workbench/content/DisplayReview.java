@@ -1,7 +1,10 @@
 package io.github.aiops.workbench.content;
 
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 import io.github.aiops.workbench.facts.Catalog.Listing;
@@ -20,7 +23,7 @@ public final class DisplayReview {
     private final Instant end;
     private Evidence receipt;
     private Evidence observation;
-    private final Set<EventKey> observations = new HashSet<>();
+    private final Map<EventKey, Evidence> observations = new HashMap<>();
     private final Set<EventKey> receipts = new HashSet<>();
     private final Set<String> revisions = new HashSet<>();
     private final Set<String> operations = new HashSet<>();
@@ -53,10 +56,33 @@ public final class DisplayReview {
                 && (!supplied(item.operation()) || target.operation().equals(item.operation()));
     }
 
+    // The same winning original as finding(), including its time-window and dispute checks.
+    Evidence currentObservation() {
+        return conflict ? null : observation;
+    }
+
+    // The same reading can establish the present value even when its revision is disputed.
+    private boolean revisionConflict() {
+        return target.goal() != Goal.CURRENT && (revisions.size() > 1 || operations.size() > 1);
+    }
+
+    // Only originals actually admitted to the latest time group can corroborate its result.
+    // A weaker clue cannot borrow a revision from a later proof at the same instant.
+    boolean supports(Evidence original) {
+        var current = currentObservation();
+        return current != null && original != null && observations.get(original.key()) == original
+                && original.value().equals(current.value())
+                && Objects.toString(original.observedRevision(), "").equals(Objects.toString(current.observedRevision(), ""))
+                && linked(original) == linked(current)
+                && (!supplied(original.operation()) || !supplied(current.operation())
+                    || original.operation().equals(current.operation()));
+    }
+
     Finding finding() {
         Kind delivery = receipt == null || receiptConflict ? Kind.UNKNOWN : receipt.kind();
         Status current = current();
-        Status display = observation == null || conflict || linked(observation) ? current : Status.UNVERIFIED;
+        Status display = revisionConflict() ? Status.CONFLICT
+                : observation == null || conflict || linked(observation) ? current : Status.UNVERIFIED;
         boolean eligible = display == Status.MATCH && (target.goal() != Goal.BOTH || delivery == Kind.ACCEPTED);
         return new Finding(delivery, receipt == null ? null : receipt.observedAt(), current, display,
                 observation == null || conflict ? null : observation.value(),
@@ -71,7 +97,7 @@ public final class DisplayReview {
     String record(Evidence item, boolean disputed) {
         // A conflicting revision of the proof in use invalidates it even when it claims an earlier time.
         if (disputed) {
-            if (observations.contains(item.key())) conflict = true;
+            if (observations.containsKey(item.key())) conflict = true;
             if (receipts.contains(item.key())) receiptConflict = true;
         }
         String note = consider(item, disputed);
@@ -123,13 +149,13 @@ public final class DisplayReview {
             revisions.clear();
             operations.clear();
         }
-        observations.add(item.key());
+        observations.put(item.key(), item);
         if (supplied(item.observedRevision())) revisions.add(item.observedRevision());
         if (supplied(item.operation())) operations.add(item.operation());
-        conflict |= disputed || order == 0 && !item.value().equals(observation.value())
-                || target.goal() != Goal.CURRENT && (revisions.size() > 1 || operations.size() > 1);
+        conflict |= disputed || order == 0 && !item.value().equals(observation.value());
         if (order > 0 || linked(item)) observation = item;
         if (conflict) return "证据矛盾，待复核";
+        if (revisionConflict()) return "现状读数一致，修订或操作有冲突，待复核";
         return linked(item) ? "已核对目标位置" : "仅能说明当时现状，不能指认本次修订";
     }
 }

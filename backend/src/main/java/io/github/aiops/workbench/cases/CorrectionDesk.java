@@ -15,10 +15,14 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
+import java.util.function.Function;
+import java.util.function.Supplier;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import io.github.aiops.workbench.assignment.Assignments;
 import io.github.aiops.workbench.cases.CorrectionRules.*;
 import io.github.aiops.workbench.security.AccessControl;
@@ -51,7 +55,11 @@ public class CorrectionDesk {
 
     private static final String CASE_CLOSURES_SQL = """
             select c.closure_id, c.cycle, c.result, c.actor_id, c.reason, c.residual_risk, c.review_condition,
-                   c.closed_at, r.reopened_by, r.reopened_at, r.reason as reopen_reason
+                   c.closed_at, r.reopened_by, r.reopened_at, r.reason as reopen_reason,
+                   exists (select 1 from case_closure_basis b
+                           where (b.merchant_id,b.store_id,b.closure_id) = (c.merchant_id,c.store_id,c.closure_id)
+                             and b.proof_kind in ('DISPLAY_CURRENT','DISPLAY_CHANGE')
+                             and b.requirement_status = 'VERIFIED') as used_display
             from case_closure c
             left join case_reopening r
               on (r.merchant_id, r.store_id, r.closure_id) = (c.merchant_id, c.store_id, c.closure_id)
@@ -61,7 +69,7 @@ public class CorrectionDesk {
 
     private static final String CORRECTION_CLOSURES_SQL = """
             select c.closure_id, c.cycle, c.result, c.actor_id, c.reason, c.residual_risk, c.review_condition,
-                   c.closed_at, r.reopened_by, r.reopened_at, r.reason as reopen_reason
+                   c.closed_at, r.reopened_by, r.reopened_at, r.reason as reopen_reason, false as used_display
             from case_closure c
             left join case_reopening r
               on (r.merchant_id, r.store_id, r.closure_id) = (c.merchant_id, c.store_id, c.closure_id)
@@ -157,7 +165,15 @@ public class CorrectionDesk {
 
     public record ClosureView(UUID closureId, int cycle, ClosureResult result, UUID actorId, String reason,
                               String residualRisk, String reviewCondition, Instant closedAt,
-                              UUID reopenedBy, Instant reopenedAt, String reopenReason) {}
+                              UUID reopenedBy, Instant reopenedAt, String reopenReason,
+                              @JsonIgnore boolean usedDisplay) {
+        /** A later split cannot change which evidence was disclosed by an earlier decision. */
+        public ClosureView forReader(boolean displayReadable) {
+            if (displayReadable || !usedDisplay) return this;
+            return new ClosureView(closureId, cycle, result, actorId, "商品结案依据当前不可见", null, null,
+                    closedAt, reopenedBy, reopenedAt, reopenedAt == null ? null : "商品复核依据当前不可见", true);
+        }
+    }
 
     public record CorrectionView(UUID id, String mapping, String slotKey, String goalKey, String expectedValue,
                                  String targetRev, String operationRef, Instant changedAt,
@@ -166,10 +182,12 @@ public class CorrectionDesk {
                                  CorrectionStatus status, List<EvidenceRecord> evidence,
                                  List<ClosureView> closures, boolean reused) {}
 
+    public record Verification(UUID actorId, Instant at) {}
+
     public record CaseClosureView(UUID caseId, String ticket, String edition, boolean communicationEnded,
                                   boolean closed, ClosureResult activeClosureResult, int reopenCount,
                                   ClosureEligibility eligibility, List<RequirementState> requirements,
-                                  List<ClosureView> closures) {}
+                                  List<ClosureView> closures, @JsonIgnore Map<UUID, Verification> verifications) {}
 
     public record Board(List<CorrectionView> corrections, List<CaseClosureView> cases,
                         List<CommonCauseCandidate> candidates, FeedbackRate feedbackRate) {}
@@ -178,12 +196,19 @@ public class CorrectionDesk {
     private final AccessControl access;
     private final Assignments assignments;
     private final Clock clock;
+    private final List<LinkedDisplay> displays;
 
-    CorrectionDesk(JdbcClient jdbc, AccessControl access, Assignments assignments, Clock clock) {
+    /** A linked target has one authoritative ledger. Empty means this adapter does not own the target. */
+    public interface LinkedDisplay {
+        Optional<CorrectionStatus> current(UUID merchant, UUID store, TargetSpec target);
+    }
+
+    CorrectionDesk(JdbcClient jdbc, AccessControl access, Assignments assignments, Clock clock, List<LinkedDisplay> displays) {
         this.jdbc = jdbc;
         this.access = access;
         this.assignments = assignments;
         this.clock = clock;
+        this.displays = displays;
     }
 
     private static boolean blank(String s) {
@@ -300,6 +325,23 @@ public class CorrectionDesk {
                 insert into case_correction_request (merchant_id, store_id, actor_id, operation, request_id, payload_digest, target_id)
                 values (?, ?, ?, ?, ?, ?, ?)
                 """).params(merchantId, storeId, actorId, op, requestId, digest, targetId).update();
+    }
+
+    /** A composite case operation has one result, even when several requirement commands implement it. */
+    public void handle(ObjectKey key, String action, Resolution command, Runnable operation) {
+        var actor = access.require(key, Field.ORIGINAL, Action.EDIT);
+        access.require(key, Field.ORIGINAL, Action.READ);
+        access.require(key, Field.SUMMARY, Action.READ);
+        access.require(key, Field.SUMMARY, Action.EDIT);
+        var scope = "CASE_INBOX";
+        var digest = sha256(key.objectId().toString(), action, Long.toString(command.caseVersion()),
+                Long.toString(command.assignment()), Integer.toString(command.cycle()), Long.toString(command.pageVersion()));
+        lockRequest(actor.merchantId(), key.storeId(), actor.subjectId(), scope, command.requestId());
+        if (findReplay(actor.merchantId(), key.storeId(), actor.subjectId(), scope, command.requestId(), digest) != null) {
+            return;
+        }
+        operation.run();
+        recordRequest(actor.merchantId(), key.storeId(), actor.subjectId(), scope, command.requestId(), digest, key.objectId());
     }
 
     private boolean isCaseClosed(UUID merchantId, UUID storeId, UUID caseObjectId) {
@@ -766,23 +808,37 @@ public class CorrectionDesk {
      * Locks all linked shared corrections before the case lock to eliminate write-skew races with recordEvidence.
      */
     public CaseClosureView closeCase(UUID storeId, UUID caseObjectId, CloseRequest req) {
-        Identity initial = requireCaseOwner(storeId, caseObjectId);
         byte[] digest = sha256(caseObjectId.toString(), req.result().name(), req.reason().trim(),
                 Objects.toString(req.residualRisk(), "").trim(), Objects.toString(req.reviewCondition(), "").trim());
+        return closeCase(storeId, caseObjectId, req.requestId(), digest, 0, () -> req);
+    }
 
+    public record Resolution(UUID requestId, long caseVersion, long assignment, int cycle, long pageVersion) {}
+
+    /** A retry identifies the original decision, not a new reason assembled from today's product data. */
+    public CaseClosureView resolveCase(UUID storeId, UUID caseObjectId, Resolution command, Supplier<String> reason) {
+        var digest = sha256(caseObjectId.toString(), "RESOLVED", Long.toString(command.caseVersion()),
+                Long.toString(command.assignment()), Integer.toString(command.cycle()), Long.toString(command.pageVersion()));
+        return closeCase(storeId, caseObjectId, command.requestId(), digest, command.pageVersion(), () ->
+                new CloseRequest(command.requestId(), ClosureResult.RESOLVED, reason.get(), null, null));
+    }
+
+    private CaseClosureView closeCase(UUID storeId, UUID caseObjectId, UUID requestId, byte[] digest,
+                                      long pageVersion, Supplier<CloseRequest> decision) {
+        Identity initial = requireCaseOwner(storeId, caseObjectId);
         var linkedCorrections = new TreeSet<UUID>(jdbc.sql("""
                 select distinct correction_id from case_requirement
                 where merchant_id = ? and store_id = ? and object_id = ? and correction_id is not null
                 """).params(initial.merchantId(), storeId, caseObjectId).query(UUID.class).list());
 
-        lockRequest(initial.merchantId(), storeId, initial.subjectId(), "CLOSE_CASE", req.requestId());
+        lockRequest(initial.merchantId(), storeId, initial.subjectId(), "CLOSE_CASE", requestId);
         for (UUID corrId : linkedCorrections) {
             lockCorrection(initial.merchantId(), storeId, corrId);
         }
         lockCase(initial.merchantId(), storeId, caseObjectId);
         Identity user = requireCaseOwner(storeId, caseObjectId);
 
-        UUID replayed = findReplay(user.merchantId(), storeId, user.subjectId(), "CLOSE_CASE", req.requestId(), digest);
+        UUID replayed = findReplay(user.merchantId(), storeId, user.subjectId(), "CLOSE_CASE", requestId, digest);
         if (replayed != null) {
             return loadCaseClosureView(user.merchantId(), storeId, caseObjectId);
         }
@@ -796,6 +852,7 @@ public class CorrectionDesk {
         if (current.closed()) {
             throw new Conflict("Case is already closed");
         }
+        var req = decision.get();
         boolean allowed = switch (req.result()) {
             case RESOLVED -> current.eligibility().canResolve();
             case EXCLUDED -> current.eligibility().canExclude();
@@ -831,10 +888,11 @@ public class CorrectionDesk {
             jdbc.sql("""
                     insert into case_closure_basis (
                         merchant_id, store_id, closure_id, object_id, requirement_id,
-                        correction_id, proof_kind, requirement_status
-                    ) values (?, ?, ?, ?, ?, ?, ?, ?)
+                        correction_id, proof_kind, requirement_status, display_version
+                    ) values (?, ?, ?, ?, ?, ?, ?, ?, nullif(?, 0))
                     """).params(user.merchantId(), storeId, closureId, caseObjectId, r.requirementId(),
-                    r.correctionId(), r.proofKind().name(), snapStatus).update();
+                    r.correctionId(), r.proofKind().name(), snapStatus,
+                    r.proofKind() == ProofKind.DISPLAY_CURRENT && snapStatus.equals("VERIFIED") ? pageVersion : 0L).update();
         }
 
         recordRequest(user.merchantId(), storeId, user.subjectId(), "CLOSE_CASE", req.requestId(), digest, closureId);
@@ -995,14 +1053,45 @@ public class CorrectionDesk {
                         instant(rs.getObject("closed_at", OffsetDateTime.class)),
                         rs.getObject("reopened_by", UUID.class),
                         instant(rs.getObject("reopened_at", OffsetDateTime.class)),
-                        rs.getString("reopen_reason")
+                        rs.getString("reopen_reason"),
+                        rs.getBoolean("used_display")
                 )).list();
+    }
+
+    private Optional<CorrectionStatus> linked(UUID merchant, UUID store, CorrectionRow row) {
+        return displays.stream().flatMap(source -> source.current(merchant, store, row.spec()).stream()).findFirst();
+    }
+
+    /** Called by the product ledger under its listing lock. Never returns dependent ticket identifiers. */
+    public void recheckDisplay(UUID store, ObjectKey material, String mapping, String slot, long version,
+                               Function<TargetSpec, List<Long>> invalidations) {
+        var merchant = requireStoreAccess(store, Action.EDIT).merchantId();
+        if (!store.equals(material.storeId()) || !merchant.equals(material.merchantId())
+                || material.workspace() != Workspace.PRODUCT) throw denied();
+        var ids = jdbc.sql("""
+                select correction_id from case_correction
+                where merchant_id = ? and store_id = ? and mapping = ? and slot_key = ?
+                order by correction_id
+                """).params(merchant, store, mapping, slot).query(UUID.class).list();
+        for (UUID id : ids) {
+            var invalidated = invalidations.apply(loadCorrectionRow(merchant, store, id).spec());
+            if (invalidated.isEmpty()) continue;
+            lockCorrection(merchant, store, id);
+            access.require(material, Field.ORIGINAL, Action.READ);
+            access.require(material, Field.ORIGINAL, Action.EDIT);
+            access.require(material, Field.SUMMARY, Action.READ);
+            jdbc.sql("""
+                    select reopen_display_dependents(:store, :id, :material, :event, cast(array[:versions] as bigint[]))
+                    """).param("store", store).param("id", id).param("material", material.objectId())
+                    .param("event", version).param("versions", invalidated).query((rs, n) -> true).single();
+        }
     }
 
     private CorrectionView loadCorrectionView(UUID merchantId, UUID storeId, UUID correctionId, boolean reused) {
         var row = loadCorrectionRow(merchantId, storeId, correctionId);
         var evidence = loadEvidence(merchantId, storeId, correctionId);
-        var status = CorrectionRules.evaluateCorrection(row.spec(), evidence);
+        var status = linked(merchantId, storeId, row)
+                .orElseGet(() -> CorrectionRules.evaluateCorrection(row.spec(), evidence));
         var closures = loadClosures(merchantId, storeId, SubjectKind.CORRECTION, correctionId);
         int reopenCount = (int) closures.stream().filter(c -> c.reopenedAt() != null).count();
         boolean closed = row.closedAt() != null;
@@ -1063,10 +1152,11 @@ public class CorrectionDesk {
                 """).params(merchantId, storeId, caseObjectId).query(Boolean.class).single();
 
         record RawReq(UUID id, String itemKey, ProofKind proofKind, boolean required,
-                      UUID correctionId, RequirementStatus status, String excludedReason) {}
+                      UUID correctionId, RequirementStatus status, String excludedReason, Verification verification) {}
 
         var rawReqs = jdbc.sql("""
-                select requirement_id, item_key, proof_kind, required, correction_id, status, excluded_reason
+                select requirement_id, item_key, proof_kind, required, correction_id, status, excluded_reason,
+                       verified_by, verified_at
                 from case_requirement
                 where merchant_id = ? and store_id = ? and object_id = ?
                 order by created_at, item_key
@@ -1078,16 +1168,21 @@ public class CorrectionDesk {
                         rs.getBoolean("required"),
                         rs.getObject("correction_id", UUID.class),
                         RequirementStatus.valueOf(rs.getString("status")),
-                        rs.getString("excluded_reason")
+                        rs.getString("excluded_reason"),
+                        rs.getObject("verified_by") == null ? null : new Verification(
+                                rs.getObject("verified_by", UUID.class), rs.getTimestamp("verified_at").toInstant())
                 )).list();
 
         var evaluated = new ArrayList<RequirementState>(rawReqs.size());
+        var verifications = new HashMap<UUID, Verification>();
         for (var r : rawReqs) {
+            if (r.verification() != null) verifications.put(r.id(), r.verification());
             CorrectionStatus corrStatus = null;
             if (r.correctionId() != null) {
                 corrStatus = statusCache.computeIfAbsent(r.correctionId(), cid -> {
                     var crow = loadCorrectionRow(merchantId, storeId, cid);
-                    return CorrectionRules.evaluateCorrection(crow.spec(), loadEvidence(merchantId, storeId, cid));
+                    return linked(merchantId, storeId, crow).orElseGet(() ->
+                            CorrectionRules.evaluateCorrection(crow.spec(), loadEvidence(merchantId, storeId, cid)));
                 });
             }
             evaluated.add(CorrectionRules.evaluateRequirement(
@@ -1101,6 +1196,7 @@ public class CorrectionDesk {
         ClosureView activeClosure = closures.isEmpty() ? null : closures.getLast();
         boolean closed = activeClosure != null && activeClosure.reopenedAt() == null;
         return new CaseClosureView(caseObjectId, ticket, edition, commEnded, closed,
-                closed ? activeClosure.result() : null, reopenCount, eligibility, List.copyOf(evaluated), closures);
+                closed ? activeClosure.result() : null, reopenCount, eligibility, List.copyOf(evaluated), closures,
+                Map.copyOf(verifications));
     }
 }

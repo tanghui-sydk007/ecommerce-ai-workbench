@@ -12,11 +12,13 @@
 
 ## 体验工作台
 
-**在[本机协作演示](#demo)中，从 US-103 走完[资料导入、审定、英日出稿、试问和本地交付](./docs/商品与内容.md)。** 美国站换批后，检查哪一句需要改，再给客服一份旧批实物证明，核对为什么答复不同。[共用骨架](./docs/共用骨架验收.md)的交接、草稿和固定响应仍可单独试用。
+**[日常预览](#run)用 `dev` 同时启动前后端。** 桌面首页「我的待办」展示只读样例，「服务状态」读取实际运行情况。切换右上角的身份只改变当前标签页可见的样例，不会登录或获得后端权限。
 
-[启动工程](#run)后试用「我的待办」「商品与内容」「问题处理」「管理设置」。从「我负责」打开 US-103，对照两版说明书。按 Ctrl K 搜索 CS-204，查看缺少的批次证明，再返回筛选列表。手机先选事项，再从详情返回。查看[布局比选和操作截图](./docs/工作台入口.md)。
+从「我负责」打开 US-103，对照两版说明书。按 Ctrl K 搜索 CS-204，查看缺少的批次证明，再返回筛选列表。手机先选事项，再从详情返回。查看[布局比选和操作截图](./docs/工作台入口.md)。
 
-默认启动保留只读预览。切换右上角的身份只改变当前标签页可见的样例，不能登录或获得后端权限。服务状态页读取 Java、PostgreSQL 和 Redis 的实际状态。查看早期设计时，打开[AI 能力中心](./prototype/capabilities/index.html)或[商品业务原型](./prototype/index.html)。两份原型都使用合成资料，操作只保存在当前浏览器，与正式工程不共享数据。
+在[本机协作演示](#demo)中，从 US-103 走完[资料导入、审定、英日出稿、试问和本地交付](./docs/商品与内容.md)。美国站换批后，检查哪一句需要改，再给客服一份旧批实物证明，核对为什么答复不同。[共用骨架](./docs/共用骨架验收.md)的交接、草稿和固定响应仍可单独试用。
+
+只看工作台布局时可用[纯静态演示](#static-preview)。查看早期设计时，打开[AI 能力中心](./prototype/capabilities/index.html)或[商品业务原型](./prototype/index.html)。两份原型都使用合成资料，操作只保存在当前浏览器，与正式工程不共享数据。
 
 ### 继续打磨 AI 能力中心
 
@@ -46,6 +48,8 @@ python3 -m http.server 3000 --bind 127.0.0.1 --directory prototype
 
 ### 多个对话如何一起做一件事
 
+想法还不完整时，在项目对话里说「客服总要反复问客户批次。看看别人怎么做，帮我找出遗漏，先给建议。」[Poteto 工作流](./.agents/skills/workbench-poteto/SKILL.md)会转到[产品与需求分析](./.agents/skills/product-discovery/SKILL.md)。也可以直接用 `$product-discovery`。只要分析时，建议留在原对话。
+
 按[分工规则](./AGENTS.md#对话与子智能体)选接手人。以美国站换批为例，按需要选择一种说法。
 
 | 交办方式 | 可以这样说 |
@@ -73,11 +77,58 @@ python3 -m http.server 3000 --bind 127.0.0.1 --directory prototype
 
 另开一次空白演示，按[换批操作步骤](./docs/商品与内容.md#review)从 US-103 进入「商品资料核对」。先登记旧批供货并交付两份稿，再切换美店供货。按[专项脚本](./validation/products.py)复跑时，用最新合包执行 `python3 -I -B -X utf8 validation/products.py --bulk`。浏览器准备方法同下方共用骨架验收。
 
+换批后从「多语言稿件」打开[换批清单](./docs/商品与内容.md#cutover)，核对两站稿件中要改、保留和缺证的位置。在「页面与素材核验」登记一次实见，复制售后链接，由有权同事打开同一记录。用最新合包执行 `python3 -I -B -X utf8 validation/cutover.py`，复查旧单、日文手稿、页面回退和撤权。
+
 复跑 [R1A 逐项验收](./docs/商品路径验收.md)时，运行 `python3 -I -B -X utf8 validation/r1a.py`。它会在临时目录独立构建和验证，使用同一成品重启、换人和撤权，在 `.local/validation/r1a-*/results.json` 留下逐项结果。已有系统 Chromium 可加 `--chromium /usr/bin/chromium`。下方离线检查只核对样例与检查入口，不计入实测通过数。
 
 [待办](./backend/src/main/java/io/github/aiops/workbench/assignment/Assignments.java)按原对象保留唯一位置和交接历史。认领与变更按当前授权、预期修订和请求号核对。失去办理权后，同事可重新认领。[共用执行器](./backend/src/main/java/io/github/aiops/workbench/generation/Generations.java)只在当前处理人发起时运行两种[固定响应](./backend/src/main/java/io/github/aiops/workbench/generation/FixedCapability.java)。Redis 负责限流，PostgreSQL 保存任务、尝试、预算和人工版本。每个商家每天按 UTC 分配 100 个模拟单位。结果未知先保留额度，核对回执前不能重发。候选和手工稿分开保存，迟到结果仅供对比。
 
 执行 `python -I -B -X utf8 tools/dev.py verify` 检查成品默认拒绝访问和隔离演示下的两条交接路径。外部测试库跳过演示专用迁移和演示 HTTP 场景。对照 `57fb098` 尚无可比的交接或生成耗时。查找 `Assignment list + detail P95`、`Generation P95` 查看服务实测，固定响应无法评估真实模型质量、耗时或费用。
+
+<a id="us-cases"></a>
+
+### 美店换批后的两单投诉
+
+进入[本机协作演示](#demo)，在「我的待办」从已授权店铺选择美国站。首页样例身份不授予协作权限。运营从 US-103 导入换批样例，按[供货切换步骤](./docs/商品与内容.md#review)审定厚度、登记美店供货。换批清单可直达图二核验。客服从「我的待办」或「问题处理」进入「美店投诉工单」，同步两次应只有两单。全程使用合成资料，不发送消息。
+
+美店现售上限取本站当前有效的单批供货和获准用于文案的完整厚度区间。供货缺失、混供、审批不完整或实物标签与现售不符时，暂缓关联错图。实物以本单证据判断。未知实物仅作疑似共因，不能据此结案。供货变更后需复核原关联，原结案历史保留。
+
+1. 打开 US-U1、US-U2，分别关联图二核验。两单指向同一目标，只有 U1 的实物标签已核。各自核对沟通结束凭据，两单都应保持未结案。
+2. 在 U2 查看本单发货补证。拣货复核单对应 U2-1，订购 B 而实发 A。解除这一单的错图关联，单独核实错发，再确认本单结案。也可先办 U2，直接在「查看本单发货补证」中转查本单错发，无需先关联改图。核实错发和核对沟通缺一不可，不承诺补发。
+3. 运营从 US-103 选择「核对美店图二」，或从「多语言稿件 → 换批清单 → 核对图二」进入[页面与素材核验](#display)。沿用 L-US、CABLE-01、B、en-US 的图二原图区域 `image-2`、`40,80,310,90`。位置尚未登记时选「按供货登记图二」，核对目标、上限和依据后明确保存。本例切为 LOT-2 后上限为 32 mm。按观察时间先后登记清晰实见 `35 mm`、`32 mm`，采用不同事件号，时间取 2026-12-24 且带时区。
+4. 客服刷新 U1，分别从「查看图二核验位置」「查看本次实见」进入商品侧，再返回原工单，核对实见时间、实际登记人、原件位置及记录版本。只有 32 mm 相符后才可人工结案。回到首页刷新，沟通结束、已结案均为 2/2。购买时页面仍待查。运营再登记较新的 35 mm，重复投递并补一条同值反证，U1 只重开一次，沟通保持结束，U2 保持结案。全部实见只在商品侧登记。
+
+从仓库根运行 `python3 -I -B -X utf8 tools/dev.py build` 后，用 `python3 -I -B -X utf8 validation/journey_bridge.py --chromium /usr/bin/chromium` [实走完整链路](./validation/journey_bridge.py)。使用本机临时库，包含空供货、切换边界、日店、旧单、错发、刷新、重开、混供和再次切批。可用 `--out .local/validation/journey` 留合成截图，或用 `--before 仅消解冲突的合包路径` 复现原问题。
+
+在最新合包上运行 [美店专项](./validation/us_cases.py) `python3 -I -B -X utf8 validation/us_cases.py --chromium /usr/bin/chromium`，覆盖并发关联、错单拒绝、回执与实见、迟到、重放、重启和单票撤权。可加 `--out .local/validation/us-cases` 留本机截图，加 `--before 原版成品路径` 只看旧版入口。
+
+在空白演示复查权限和结案，用 [美店复核脚本](./validation/us_cases_review.py) 运行 `python3 -I -B -X utf8 validation/us_cases_review.py --chromium /usr/bin/chromium --out .local/validation/us-cases-review`。只在临时库调整合成授权和证明项。另加 `--old 返修前成品路径` 时按旧版反例断言，截图另选输出目录。用 [锁等待复核](./validation/us_cases_wait.py) 运行 `python3 -I -B -X utf8 validation/us_cases_wait.py`，在请求确实等待时撤回编辑权，认领和结案都应回滚，恢复后原请求可重试。加 `--old 返修前成品路径` 可复现旧版等待结案时撤权仍落库。
+
+- 失去商品任务或资料读权，工单仍保留结案时点，隐藏依赖商品实见的理由。错发单的本单证明仍可读。失去工单编辑权只读，恢复原文读权后须在空缺的工单上「认领本单」才能继续。
+- 原经办人失去原文编辑权时，同事有该工单的摘要和原文读写权即可认领。接手后原经办人恢复权限不会取回工单。切换工单时先清空旧内容。
+- 同刻同值可以说明页面现状，不能消除修订冲突。核实错发和排除错发分开判断。重试前先回读，沿用原请求和参数。原请求按当前权限回读处理结果，新请求须用当前版本，已重开的单不会被旧请求再次关闭。
+- 每轮结案固定当时采信的商品实见版本。补到同刻相反的清晰实见时，即使已登记下一修订，也只重开被推翻的那轮。单纯换版、较早观察或局部图不触发重开。登记时失去办理资格，登记和依赖复核一起回滚。
+
+[反证复查](./validation/us_cases_basis.py)调换新修订与反证的登记顺序，另测等锁撤权、重试和重启。[工单复查](./validation/us_cases_routes.py)用两个视口核对切单、换人、登记人及请求重放，附加 `--direct` 单测先办错发。以下命令均从仓库根目录运行，先用 `tools/dev.py build` 准备成品。
+
+```sh
+python3 -I -B -X utf8 validation/us_cases_basis.py
+python3 -I -B -X utf8 validation/us_cases_routes.py --chromium /usr/bin/chromium --out .local/validation/us-routes
+python3 -I -B -X utf8 validation/us_cases_routes.py --chromium /usr/bin/chromium --out .local/validation/us-routes --direct
+```
+
+这两个脚本加 `--old 旧版成品路径` 按修复前已有认领功能的版本断言反例，另选截图目录。反证复查也可用 `--only revision --upgrade-from 旧版成品路径` 在空白临时库先建 V23 默认结构，迁移到当前版再运行演示。
+
+[带单升级](./validation/us_cases_upgrade.py)用 V23 成品在空白临时库办结两单，再用待验成品接手同一库。仅此脚本在隔离环境保留跨版合成数据，勿复用日常演示卷。它检查新修订和反证的两种登记顺序、原经办人失去原文编辑权后的接手，以及新建库同刻两来源交换登记顺序后的更正。甲单只重开一次，乙单仍单独结案，两单沟通已结束。
+
+[双窗口复查](./validation/us_cases_windows.py)先保留乙单未关联时的发货补证，再从另一窗口关联图二。旧窗口转查错发应返回 409 并回读当前关联。确认最新记录后可主动拆分、核实，重复请求不增加办理次数。脚本还核对两单来源冲突隔离、同版竞写、接手与错发核实人、图二与其他位置的提示及重启结果。
+
+```sh
+python3 -I -B -X utf8 validation/us_cases_upgrade.py --legacy /path/to/v23.jar
+python3 -I -B -X utf8 validation/us_cases_windows.py --chromium /usr/bin/chromium --out .local/validation/us-windows
+```
+
+这两条命令可追加 `--old /path/to/v24.jar` 复现旧行为，截图另选目录。另用 `--legacy /path/to/v24.jar --only revision` 对照已保存实见版本的旧单。带单升级脚本用 `--legacy /path/to/v23.jar --via /path/to/v24.jar` 可单测连续升级。V24 关联图二前保留的转查请求在升级后仍须拒绝，已提交的关联用原键重放应成功。V23、V24 分别指已具备美店逐单结案、已增加原文编辑资格和实见版本字段的历史成品。升级对照显式让 V24 补跑低于演示迁移编号的脚本，当前版由演示配置处理。V25 仅为能与原结案快照唯一核对的已审实见补版本，不从当前页面倒推。
 
 ### 日店客服问题与交接（#15）
 
@@ -193,7 +244,7 @@ python3 -I -B -X utf8 tools/dev.py build
 python3 -I -B -X utf8 validation/display.py --load
 ```
 
-[浏览器专项](./validation/display.py)可加 `--chromium` 指向已安装的浏览器。用 `--baseline --jar 路径` 对照 #31 的成品。截图仅存于 `.local/validation/display-*`。可选[读取负载](./validation/display_load.py)使用另一个临时商家，1,000 个位置各一份观察，预热 3 轮，连续 30 轮取第 29 个有序值，分别测浏览器定位和重新读取整页。200 个问题的联合负载与问题重开交由阶段验收。
+[浏览器专项](./validation/display.py)可加 `--chromium` 指向已安装的浏览器。普通 `--jar 路径` 核对当前源码。用 `--baseline --jar 路径` 对照 [#31 指定版本的成品](./ops/delivery/preview/README.md#增量编译与成品复用)。截图仅存于 `.local/validation/display-*`。可选[读取负载](./validation/display_load.py)使用另一个临时商家，1,000 个位置各一份观察，预热 3 轮，连续 30 轮取第 29 个有序值，分别测浏览器定位和重新读取整页。200 个问题的联合负载与问题重开交由阶段验收。
 
 [服务规则](./backend/src/main/java/io/github/aiops/workbench/content/DisplayReview.java)按观察时刻选择同一位置的可信证据，收件时间用于解释迟到。[集成测试](./backend/src/test/java/io/github/aiops/workbench/DisplayDeskIT.java)将原题与补充对照分开。F12 未明示此前结案，F34 缺可识别修订的证据，见[原题前提](./docs/核心业务模型.md#review)。本地通过不能证明真实页面已改。
 
@@ -232,13 +283,21 @@ python3 -I -B -X utf8 validation/display.py --load
 
 ## 启动工程
 
-日常开发在仓库根目录运行下方命令。需要 Python 3.12、JDK 21、Node.js 24.15 及以上的 24.x、npm、已启动的 Docker 和 Compose 2.17 以上。Linux 还需 `unzip`，可将 `python` 换为 `python3`。
+### 日常预览
+
+准备 Python 3.12、JDK 21、Node.js 24.15 及以上的 24.x、npm、Docker 和 Compose 2.17 以上。Linux 还需 `unzip`。启动 Docker 后，在仓库根目录运行下方命令（Windows 可将 `python3` 换成 `python`）。
 
 ```sh
-python -I -B -X utf8 tools/dev.py dev
+python3 -I -B -X utf8 tools/dev.py dev
 ```
 
-打开[开发页面](http://127.0.0.1:5173)。从「管理设置」进入[服务状态](http://127.0.0.1:5173/#/health)，点击「重新检查」读取 Java、PostgreSQL 和 Redis 状态。首次会下载依赖和镜像。再次开发会复用清单未变的前端依赖，增量编译 Java。改 Vue 可热更新，改 Java 后重启 `dev`。按 Ctrl+C 退出前后端，数据库和缓存可继续使用。
+`dev` 启动 PostgreSQL、Redis、Java 和 Vite。等 Vite 就绪，在同一台电脑打开终端显示的「开发页面」。[工作台首页](http://127.0.0.1:5173/)默认使用端口 5173，改过端口时以终端地址为准。
+
+在「我的待办」点击侧栏的[服务状态](http://127.0.0.1:5173/#/health)，也可从「管理设置 → 检查服务状态」进入。点击「重新检查」，看到「服务已就绪」就表示 Java 存活、应用就绪（含 PostgreSQL）和 Redis 缓存三项检查都通过。Vite 会把页面的 `/actuator` 和 `/api` 请求转发到 Java。
+
+首次启动会下载依赖和镜像。再次启动会复用清单未变的前端依赖，增量编译 Java。改 Vue 可热更新，改 Java 后重启 `dev`。按 Ctrl+C 退出前后端，数据库和缓存可继续使用。
+
+### 其他工程命令
 
 | 在根目录运行 | 用途 |
 | --- | --- |
@@ -270,6 +329,18 @@ python -I -B -X utf8 tools/dev.py dev
 - `verify --external` 会迁移测试库，必须提供两组不同的账号和口令。两个服务都须位于 `127.0.0.1` 并指定端口。示例 JDBC 地址为 `jdbc:postgresql://127.0.0.1:25432/workbench_test`，不接受附加参数、默认开发库名或系统库名。请确保服务只供测试使用。
 
 </details>
+
+<a id="static-preview"></a>
+
+### 纯静态演示
+
+只看布局和合成样例时，可以直接使用已构建的 `frontend/dist`。若尚未构建，先在 `frontend` 目录依次运行 `npm ci` 和 `npm run build`。在仓库根目录运行以下命令，再打开[静态首页](http://127.0.0.1:4173/)。
+
+```sh
+python3 -m http.server 4173 --bind 127.0.0.1 --directory frontend/dist
+```
+
+页面向当前地址请求 `/actuator/health/` 下的 `liveness`、`readiness` 和 `cache`。这个文件服务器不转发请求，即使 Java 在另一端口运行，三项也会返回 HTTP 404，页面显示「无法确认服务状态」。要检查服务，请切换到[日常预览](#run)的开发页面。
 
 ## 按问题查资料
 

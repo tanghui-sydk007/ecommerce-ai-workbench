@@ -7,6 +7,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 SKILLS = ROOT / ".agents" / "skills"
+ENTRIES = sorted(folder / "SKILL.md" for folder in SKILLS.iterdir() if folder.is_dir())
 
 
 def text_value(raw: str) -> str:
@@ -60,11 +61,9 @@ def skill_fields(header: str) -> dict[str, str]:
 
 class WorkbenchSkillsTest(unittest.TestCase):
     def test_skill_entries(self):
-        folders = sorted(SKILLS.glob("workbench-*"))
-        self.assertTrue(folders, "No workbench skills found")
-        for folder in folders:
-            with self.subTest(skill=folder.name):
-                entry = folder / "SKILL.md"
+        self.assertTrue(ENTRIES, "No workbench skills found")
+        for entry in ENTRIES:
+            with self.subTest(skill=entry.parent.name):
                 text = entry.read_text(encoding="utf-8")
                 header = re.match(r"\A---\n(.*?)\n---\n", text, re.DOTALL)
                 self.assertIsNotNone(header, f"Missing front matter in {entry}")
@@ -72,7 +71,7 @@ class WorkbenchSkillsTest(unittest.TestCase):
                     fields = skill_fields(header[1])
                 except ValueError as exc:
                     self.fail(f"{entry}: {exc}")
-                self.assertEqual(fields["name"], folder.name)
+                self.assertEqual(fields["name"], entry.parent.name)
 
     def test_invalid_fields(self):
         for line in (
@@ -115,8 +114,9 @@ class WorkbenchSkillsTest(unittest.TestCase):
         # Check relative file targets in inline Markdown links without fetching URLs.
         entries = [
             ROOT / "AGENTS.md", ROOT / "README.md", ROOT / "docs" / "团队协作与Git工作流.md",
-            *SKILLS.glob("workbench-*/SKILL.md"),
+            *ENTRIES,
         ]
+        poteto_targets = set()
         for source in entries:
             text = source.read_text(encoding="utf-8")
             for link in re.findall(r"\]\(([^:\s)]+)\)", text):
@@ -126,6 +126,8 @@ class WorkbenchSkillsTest(unittest.TestCase):
                 with self.subTest(source=source.relative_to(ROOT), link=link):
                     target = (source.parent / path).resolve() if path else source
                     self.assertTrue(target.is_relative_to(ROOT) and target.is_file(), path)
+                    if source == SKILLS / "workbench-poteto" / "SKILL.md":
+                        poteto_targets.add(target)
                     if anchor:
                         # Project links use explicit IDs or simple, unique Markdown headings.
                         body = target.read_text(encoding="utf-8")
@@ -133,3 +135,4 @@ class WorkbenchSkillsTest(unittest.TestCase):
                         titles = re.findall(r"^#{1,6} +(.+)$", body, re.MULTILINE)
                         ids.update(title.strip().lower().replace(" ", "-") for title in titles)
                         self.assertIn(anchor, ids, link)
+        self.assertIn(SKILLS / "product-discovery" / "SKILL.md", poteto_targets)
