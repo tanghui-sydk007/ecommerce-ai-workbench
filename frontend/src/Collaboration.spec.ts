@@ -248,19 +248,25 @@ it.each(['审定与供货', '查旧单', '核对本站稿'])('日店文案跨店
   expect(JSON.stringify([sessionStorage, localStorage])).not.toContain('手改')
 })
 
-it('日店文案跨店返回复核指派，只保留本次可编辑的手改', async () => {
+it.each(['重新指派', '只收回美店编辑权'])('日店文案跨店后%s，返回仅保留仍有效的手改', async mode => {
   await openJapanCopy()
   await edit('日店手改')
   await chooseShop('L-US')
   await edit('美店手改')
   await navigate(find<HTMLAnchorElement>('.content-desk header a[href*="history=1"]').hash)
   expect(find<HTMLSelectElement>('[aria-label=店铺映射]')?.value).toBe('L-US')
-  task.revision++
+  if (mode === '重新指派') task.revision++
+  else {
+    task.editableShops = ['L-JP']
+    click('刷新')
+    await settle()
+    task.editableShops = ['L-JP', 'L-US']
+  }
   await navigate(find<HTMLAnchorElement>('.fact-review header a').hash)
   expect(editorShop().value).toBe('L-US')
   expect(copyTitle()).toBe('L-US 已保存')
   await chooseShop('L-JP')
-  expect(copyTitle()).toBe('L-JP 已保存')
+  expect(copyTitle()).toBe(mode === '重新指派' ? 'L-JP 已保存' : '日店手改')
 })
 
 it('日店文案跨店入口只适用于同时可见的两店，普通美店事项和审定链接仍按首页筛选', async () => {

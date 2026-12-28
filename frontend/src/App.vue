@@ -66,10 +66,19 @@ const queue = computed(() => {
 const casePanel = computed(() => shared && route.value.target?.workspace === 'cases' && route.value.panel === 'contacts')
 const jpProduct = computed(() => market.value === 'jp' && desk.value?.productMappings?.includes('L-JP')
   ? desk.value.tasks.find(t => t.workspace === 'goods' && t.canReadMaterials) : undefined)
+const jpCopyLink = computed(() => jpProduct.value && recordLink(jpProduct.value, route.value) + '&panel=content&mapping=L-JP')
+// Keep the home filter separate from the listing being checked. The link records
+// the return path; both mappings must still be visible on the current desk.
+const usReviewFromJp = computed(() => {
+  const { viaJpCopy, panel, mapping, history, owned } = route.value
+  return jpProduct.value && viaJpCopy && panel === 'review' && mapping === 'L-US' &&
+    (history || owned) && desk.value?.productMappings?.includes('L-US')
+})
 const current = computed(() => {
-  const target = route.value.target
-  if (target?.workspace === 'goods' && target.id === jpProduct.value?.id && route.value.mapping === 'L-JP' &&
-      (route.value.panel === 'content' || route.value.panel === 'review')) return jpProduct.value
+  const { target, mapping, panel } = route.value
+  if (target?.workspace === 'goods' && target.id === jpProduct.value?.id) {
+    if (usReviewFromJp.value || (mapping === 'L-JP' && (panel === 'content' || panel === 'review'))) return jpProduct.value
+  }
   if (target) return visible.value.find(t => t.workspace === target.workspace && t.id === target.id)
   return queue.value[0]
 })
@@ -109,7 +118,12 @@ watch(product, task => {
 watch(() => desk.value?.productMappings, mappings => {
   if (mappings) shopsInTask.value.limitTo(mappings)
 }, { flush: 'sync' })
-const reviewLink = computed(() => materials.value && recordLink(materials.value, route.value) + '&panel=review')
+const reviewLink = computed(() => {
+  const task = materials.value
+  if (!task) return
+  const source = task === jpProduct.value && route.value.panel === 'content' ? '&via=jp-copy' : ''
+  return recordLink(task, route.value) + '&panel=review' + source
+})
 const productReturn = computed(() => product.value && product.value !== jpProduct.value
   ? recordLink(product.value, route.value) : listLink(page.value, route.value.mine))
 const importsLink = computed(() => materials.value && recordLink(materials.value, route.value) + '&panel=imports')
@@ -432,7 +446,7 @@ onUnmounted(() => {
                 :checking="checking" :excluded="shopsInTask.excluded"
                 :task="product" :editable="product.owner === desk.actor" :busy="busy" :load="review" :lookup="resolve"
                 :initial-mapping="route.mapping" :show-history="route.history" :owned="route.owned"
-                :return-url="productReturn" :imports-url="importsLink">
+                :return-url="usReviewFromJp && jpCopyLink ? jpCopyLink : productReturn" :imports-url="importsLink">
       <template #trace="{ decision }">
         <CopyTrace :decision="decision" :load="loadCopies" :busy="busy" />
       </template>
@@ -455,8 +469,8 @@ onUnmounted(() => {
         <a v-if="page === 'goods' && importsLink" class="imports-link" :href="importsLink">
           <Document />导入与核对<ArrowRight />
         </a>
-        <a v-if="jpProduct && (page === 'inbox' || page === 'goods')" class="imports-link"
-           :href="recordLink(jpProduct, route) + '&panel=content&mapping=L-JP'">日店商品文案<ArrowRight /></a>
+        <a v-if="jpCopyLink && (page === 'inbox' || page === 'goods')" class="imports-link"
+           :href="jpCopyLink">日店商品文案<ArrowRight /></a>
         <a v-if="showUs && (page === 'inbox' || page === 'cases')" class="imports-link"
            :href="'#/cases/us?panel=contacts&from=' + page">
           <Tickets />美店投诉工单<ArrowRight />

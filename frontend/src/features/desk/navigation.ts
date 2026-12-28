@@ -8,6 +8,7 @@ export interface Route {
   observation?: string
   place?: string
   ticket?: string
+  viaJpCopy?: boolean
   owned?: boolean
   history?: boolean
   target?: { workspace: string, id: string }
@@ -30,6 +31,7 @@ export function readRoute(hash: string): Route {
     place: params.get('place') || undefined,
     ticket: params.get('ticket') || undefined,
     observation: params.get('observation') || undefined,
+    viaJpCopy: params.get('via') === 'jp-copy',
     owned: params.get('use') === 'OWNED',
     history: params.get('history') === '1',
     target: { workspace: page, id: rest.join('/') },
