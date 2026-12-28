@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, inject, onUnmounted, reactive, ref, shallowRef, watch } from 'vue'
 import { ArrowLeft, ArrowRight, Download } from '@element-plus/icons-vue'
-import { displayKey, type Task } from '../desk/model'
+import type { Task } from '../desk/model'
+import { displayKey } from './display'
 import CopyEditor from './CopyEditor.vue'
 import CheckReport from './CheckReport.vue'
 import CutoverPanel from './CutoverPanel.vue'
@@ -26,7 +27,8 @@ const display = inject(displayKey, null)
 const inspecting = ref(false)
 const comparing = ref(false)
 const inspectedShop = ref('')
-const edit = computed(() => state.value && edits.get(state.value.mapping))
+// Reviewers share the shop preference, never the editor's in-memory draft.
+const edit = computed(() => state.value && (props.editable ? edits.get(state.value.mapping) : savedEdit(state.value)))
 const dirty = computed(() => !!edit.value && !same(edit.value.base, edit.value.draft))
 const stale = computed(() => !!edit.value && edit.value.version !== state.value?.draftVersion)
 const pending = ref(false)
@@ -43,6 +45,7 @@ const historyLink = computed(() => {
     : props.reviewUrl
 })
 const confirmation = ref<HTMLDialogElement>()
+let reviewing: Pick<State, 'mapping' | 'version' | 'draftVersion'> | undefined
 const eligible = computed(() => !!state.value?.draft && !!state.value.report && !state.value.report.blocked
   && !state.value.report.lines.some(line => line.status === 'BLOCK'))
 const current = computed(() => eligible.value && !dirty.value && !stale.value)
@@ -52,19 +55,23 @@ const released = computed(() => state.value?.exportReady && !pendingReview.value
 let turn = 0
 let loaded: Task | undefined
 
+function savedEdit(next: State): Edit {
+  return { version: next.draftVersion, draft: copy(next.draft), base: copy(next.draft) }
+}
+
 function reset(next: State) {
-  edits.set(next.mapping, { version: next.draftVersion, draft: copy(next.draft), base: copy(next.draft) })
+  if (props.editable) edits.set(next.mapping, savedEdit(next))
 }
 
 function accept(next: State, saved = false) {
-  session.limitTo(next.listings.map(l => l.mapping))
+  if (!props.session) session.observe(next)
   if (!next.listings.some(listing => listing.mapping === next.mapping)) {
     state.value = undefined
     error.value = '当前店铺不可见，请联系管理员核对授权。'
     return
   }
   const local = edits.get(next.mapping)
-  if (saved || !props.editable || !local || same(local.base, local.draft) || same(local.draft, copy(next.draft))) reset(next)
+  if (saved || !local || same(local.base, local.draft) || same(local.draft, copy(next.draft))) reset(next)
   session.mapping = next.mapping
   state.value = next
 }
@@ -77,7 +84,7 @@ function rebase() {
 }
 
 function replace(draft: Draft) {
-  if (edit.value) {
+  if (props.editable && edit.value) {
     edit.value.draft = draft
     edit.value.selection = undefined
   }
@@ -142,7 +149,7 @@ function toggleInspection() {
 }
 
 function limitShops(visible: string[]) {
-  session.limitTo(visible)
+  if (!props.session) session.limitTo(visible)
   if (comparing.value && !session.mapping) {
     state.value = undefined
     session.mapping = visible[0]
@@ -164,13 +171,19 @@ watch([() => props.task, () => props.busy, () => props.editable], ([task, isBusy
   loaded = task
   void read(session.mapping)
 }, { immediate: true })
-onUnmounted(() => { ++turn })
+onUnmounted(() => {
+  ++turn
+  reviewing = undefined
+})
 
 function switchStore(event: Event) {
   if (!busy.value) void read((event.target as HTMLSelectElement).value, 'exact')
 }
 function review() {
-  if (canReview.value && current.value && !busy.value) confirmation.value?.showModal()
+  if (!state.value || !canReview.value || !current.value || busy.value) return
+  const { mapping, version, draftVersion } = state.value
+  reviewing = { mapping, version, draftVersion }
+  confirmation.value?.showModal()
 }
 async function submit(operation: Change['operation'], runId?: string) {
   const snapshot = state.value
@@ -179,7 +192,9 @@ async function submit(operation: Change['operation'], runId?: string) {
   if ((operation === 'GENERATE' || operation === 'TIMEOUT') && snapshot.generationBlock) return
   if (operation === 'SAVE' && (!dirty.value || stale.value || !local.draft.title.trim() ||
     !positions.every(key => validLine(local.draft[key])))) return
-  if (operation === 'CONFIRM' && (!confirmation.value?.open || !current.value || !canReview.value)) return
+  if (operation === 'CONFIRM' && (reviewing?.mapping !== snapshot.mapping || session.mapping !== snapshot.mapping ||
+    reviewing.version !== snapshot.version || reviewing.draftVersion !== snapshot.draftVersion ||
+    !confirmation.value?.open || !current.value || !canReview.value)) return
   if (operation === 'EXPORT' && (!current.value || !released.value)) return
   if (operation === 'LATE' && !snapshot.runs.some(r => r.id === runId && r.status === 'TIMEOUT')) return
   const request = ++turn

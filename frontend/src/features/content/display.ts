@@ -1,3 +1,4 @@
+import type { InjectionKey } from 'vue'
 import type { Task } from '../desk/model'
 
 export const media = { FIELD: '页面字段', IMAGE: '图片区域', SUBTITLE: '字幕时段', QA: '问答条目' }
@@ -44,6 +45,7 @@ export type Input = { action: 'CREATE', target: Target } | { action: 'CLOSE', ta
   | { action: 'RECORD', targetId: string, evidence: Evidence }
 export type DisplayChange = Input & { version: number, requestId: string, mapping: string }
 export type DisplayResource = (task: Task, mapping: string, body?: DisplayChange) => Promise<DisplayState | undefined>
+export const displayKey: InjectionKey<DisplayResource> = Symbol('task.display')
 
 export function place(p: Position) {
   return [media[p.kind], p.slot, p.region && (p.region + (p.kind === 'IMAGE' ? ' px' : ' ms'))].filter(Boolean).join(' · ')

@@ -8,11 +8,20 @@ export interface Edit {
   selection?: { id: string, keys: Field[] }
 }
 
-// In memory for one editor and one assignment. Only the saved copy is authoritative.
+type Shop = { mapping: string }
+export type ShopDirectory = { listings: Shop[] } | { shops: { listing: Shop }[] } | { coverage: { listing: Shop }[] }
+
+// One assignment, including read-only reviewers. Only the editor populates edits.
 export class CopySession {
   readonly edits = new Map<string, Edit>()
   readonly excluded = new Set<string>()
   mapping?: string
+
+  observe(page: ShopDirectory) {
+    const listings = 'listings' in page ? page.listings
+      : ('shops' in page ? page.shops : page.coverage).map(row => row.listing)
+    this.limitTo(listings.map(l => l.mapping))
+  }
 
   discard(mapping?: string) {
     if (!mapping) return this.limitTo([])

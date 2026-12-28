@@ -1,6 +1,7 @@
 import { createApp, h, nextTick, shallowRef } from 'vue'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { displayKey, type Task } from '../desk/model'
+import type { Task } from '../desk/model'
+import { displayKey } from './display'
 import ContentDesk from './ContentDesk.vue'
 import { parseDraft, type Change, type Checklist, type Draft, type Run, type State } from './content'
 
@@ -160,10 +161,10 @@ it('清单撤销原店后顶部返回只读仍获权的店铺，保留本站编�
 it('返回文案前按当前授权读取，不显示已撤权店铺的旧文案或交付详情', async () => {
   const original = snapshot({ mapping: 'L-JP', draft: japanese, deliveries: [delivery] })
   const directory = original.listings.map(listing => ({ listing, missing: 0, match: 0, mismatch: 0, pending: 0 }))
-  app.provide(displayKey, async <T>(_: Task, mapping: string) => ({
+  app.provide(displayKey, async (_: Task, mapping: string) => ({
     mapping, version: 0, coverage: mapping === 'L-JP' ? directory : directory.slice(0, 1),
     items: [], duplicate: false, staff: {},
-  }) as T)
+  }))
   await mount(original)
   click('页面与素材核验')
   await settle()

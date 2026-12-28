@@ -1,5 +1,5 @@
-import { onMounted, onUnmounted, provide, ref, shallowRef } from 'vue'
-import { displayKey, type Task } from '../desk/model'
+import { onMounted, onUnmounted, ref, shallowRef } from 'vue'
+import type { Task } from '../desk/model'
 
 type Operator = 'op' | 'cs'
 type Reason = 'HANDOFF' | 'CORRECTION' | 'ABSENCE' | 'REASSIGNED'
@@ -71,7 +71,7 @@ function payload(task: Ticket, command: Command) {
 
 const sessionKey = 'workbench.collaboration'
 
-export function useDesk(onShopDenied?: (task: Ticket, mapping?: string) => void) {
+export function useDesk() {
   const enabled = new URLSearchParams(location.search).get('demo') === '1'
   const desk = shallowRef<Desk>()
   const busy = ref(false)
@@ -200,24 +200,19 @@ export function useDesk(onShopDenied?: (task: Ticket, mapping?: string) => void)
   // Task-specific responses share the session, cancellation and write lock, but never replace the desk.
   async function resource<T>(task: Ticket,
                              name: 'imports' | 'review' | 'decisions' | 'supply' | 'resolve' | 'copies' | 'questions' | 'display' | 'cutover',
-                             body?: object, mapping?: string, denied?: () => void) {
+                             body?: object, mapping?: string,
+                             scope?: { accept: (page: T) => void, denied: () => void }) {
     if (!desk.value?.tasks.includes(task)) return
     if (body) notice.value = ''
     let result: T | undefined
     const path = '/api/demo/tasks/' + encodeURIComponent(task.id) + '/' + name
-    const scoped = !body && ['copies', 'review', 'display', 'cutover', 'questions'].includes(name)
-    await request<T>(mapping ? path + '?mapping=' + encodeURIComponent(mapping) : path,
-      data => { result = data }, body, undefined, 'main', scoped ? () => {
-        onShopDenied?.(task, mapping)
-        denied?.()
-      } : undefined)
+    await request<T>(mapping ? path + '?mapping=' + encodeURIComponent(mapping) : path, data => {
+      // Reconcile an accepted response before releasing the write lock or rechecking on focus.
+      scope?.accept(data)
+      result = data
+    }, body, undefined, 'main', body ? undefined : scope?.denied)
     return result
   }
-
-  provide(displayKey, async <T>(task: Task, mapping: string, body?: object) => {
-    const current = desk.value?.tasks.find(t => t === task && t.canReadMaterials)
-    if (current) return resource<T>(current, 'display', body, body ? undefined : mapping)
-  })
 
   async function observation<T>(task: Ticket, mapping: string, reference: string) {
     if (!desk.value?.tasks.includes(task) || !task.canReadMaterials || !mapping ||

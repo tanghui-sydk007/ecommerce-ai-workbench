@@ -1,14 +1,14 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, provide, ref, watch } from 'vue'
 import { ArrowDown, ArrowRight, Box, ChatLineRound, Close, Files, House, Lock,
   Monitor, Picture, Search, Setting, Shop as ShopIcon, Sort, Switch, Tickets, Document, EditPen } from '@element-plus/icons-vue'
 import AnswerDesk from './features/advice/AnswerDesk.vue'
 import type { Directory, Question, Result as Answer } from './features/advice/advice'
 import ContentDesk from './features/content/ContentDesk.vue'
 import ObservationPage from './features/content/ObservationPage.vue'
-import type { Observation } from './features/content/display'
+import { displayKey, type DisplayState, type Observation } from './features/content/display'
 import CopyTrace from './features/content/CopyTrace.vue'
-import { CopySession, openShop, type Change as CopyChange, type State as CopyState, type Checklist } from './features/content/content'
+import { CopySession, openShop, type Change as CopyChange, type State as CopyState, type Checklist, type ShopDirectory } from './features/content/content'
 import CaseDesk from './features/cases/CaseDesk.vue'
 import DemoLogin from './features/collaboration/DemoLogin.vue'
 import TaskCollaboration from './features/collaboration/TaskCollaboration.vue'
@@ -31,9 +31,7 @@ const icons = { inbox: Files, goods: Box, cases: ChatLineRound, settings: Settin
 const kinds = { 规格差异: Switch, 客户来信: ChatLineRound, 图片纠正: Picture, 多语文案: Tickets }
 
 const { enabled: shared, desk, busy, checking, notice, signIn, signOut, reload, submit, resource, observation, downloadFile, caseResource, caseFile } =
-  useDesk((task, mapping) => {
-    if (task === product.value) shopsInTask.value.discard(mapping)
-  })
+  useDesk()
 const previewScope = createPreviewScope()
 if (!shared) previewScope.read('open', history.state?.previewChoice)
 const { actor, market, reselect } = previewScope
@@ -88,33 +86,39 @@ const materials = computed(() => product.value?.canReadMaterials ? product.value
 // Listing visibility belongs to the assignment. Only its editor carries drafts between panels.
 const shopsInTask = ref(new CopySession())
 watch([assignmentKey, () => !!route.value.target], () => { shopsInTask.value = new CopySession() })
-const copySession = computed(() => route.value.target && materials.value && materials.value.owner === desk.value?.actor
-  ? shopsInTask.value : undefined)
 const reviewLink = computed(() => materials.value && recordLink(materials.value, route.value) + '&panel=review')
 const importsLink = computed(() => materials.value && recordLink(materials.value, route.value) + '&panel=imports')
 
-// Process the directory when a response is accepted, including exact reads from a
-// review trace. Rendering a page or choosing a replacement shop is a separate decision.
-async function readShop<T extends CopyState | ReviewState>(task: Ticket, name: 'copies' | 'review', mapping?: string) {
+// Capture the assignment at dispatch. A panel can disappear while its write settles.
+// Never use that response to modify a new assignment, even if the same task is reopened.
+async function shopPage<T extends ShopDirectory>(task: Ticket,
+    name: 'copies' | 'review' | 'decisions' | 'supply' | 'display' | 'cutover' | 'questions',
+    mapping?: string, change?: object) {
   const shops = shopsInTask.value
   let denied = false
-  const page = await resource<T>(task, name, undefined, mapping, () => { denied = true })
+  const page = await resource<T>(task, name, change, change ? undefined : mapping, {
+    accept: result => shops.observe(result),
+    denied: () => {
+      shops.discard(mapping)
+      denied = true
+    },
+  })
   if (shops !== shopsInTask.value || task !== product.value) return
-  if (denied) return null
-  if (page) shops.limitTo(page.listings.map(l => l.mapping))
-  return page
+  return denied ? null : page
 }
+
+provide(displayKey, async (task, mapping, change) => {
+  const current = materials.value
+  if (current && current === task) return await shopPage<DisplayState>(current, 'display', mapping, change) ?? undefined
+})
 
 async function review(mapping?: string, change?: Change) {
   const task = materials.value
   if (!task) return
   const view = route.value
-  const session = shopsInTask.value
-  if (!change) return openShop(shop => readShop<ReviewState>(task, 'review', shop),
+  if (!change) return openShop(shop => shopPage<ReviewState>(task, 'review', shop),
     mapping, () => task === materials.value && view === route.value)
-  const result = await resource<ReviewState>(task, 'action' in change ? 'decisions' : 'supply', change)
-  if (result) session.limitTo(result.listings.map(l => l.mapping))
-  return result
+  return await shopPage<ReviewState>(task, 'action' in change ? 'decisions' : 'supply', mapping, change) ?? undefined
 }
 
 async function resolve(input: Lookup) {
@@ -127,25 +131,25 @@ async function loadImports(body?: Submission) {
 
 async function loadCopies(mapping?: string, change?: CopyChange) {
   if (!product.value) return
-  return change ? resource<CopyState>(product.value, 'copies', change) : readShop<CopyState>(product.value, 'copies', mapping)
+  return shopPage<CopyState>(product.value, 'copies', mapping, change)
 }
 
 async function loadChecklist() {
-  if (materials.value) return resource<Checklist>(materials.value, 'cutover')
+  if (materials.value) return await shopPage<Checklist>(materials.value, 'cutover') ?? undefined
 }
 
 async function loadObservation(mapping: string, reference: string) {
   const task = materials.value
   if (!task) return
-  const session = copySession.value
+  const session = shopsInTask.value
   const view = route.value
   // A single observation says nothing about other shops. Reconcile the live directory
   // only for an editor carrying drafts. A reader follows just the original citation.
-  if (session?.edits.size && !await directory()) return
+  if (session.edits.size && !await directory()) return
   if (task !== materials.value || view !== route.value) return
   const record = await observation<Observation>(task, mapping, reference)
   // The grant may have changed between reads. A rejected reference alone cannot revoke it.
-  if (record === null && session?.edits.has(mapping) && task === materials.value && view === route.value) {
+  if (record === null && session.edits.has(mapping) && task === materials.value && view === route.value) {
     await directory()
   }
   return record ?? undefined
@@ -158,10 +162,7 @@ async function download(mapping: string, id: string, name: string) {
 
 async function directory() {
   if (!product.value) return
-  const session = copySession.value
-  const result = await resource<Directory>(product.value, 'questions')
-  if (result) session?.limitTo(result.listings.map(l => l.mapping))
-  return result
+  return await shopPage<Directory>(product.value, 'questions') ?? undefined
 }
 
 async function ask(question: Question) {
@@ -369,7 +370,7 @@ onUnmounted(() => {
     <ContentDesk v-else-if="desk && product && route.panel === 'content'"
                  :key="productKey" :task="product" :editable="product.canReadMaterials && product.owner === desk.actor" :busy="busy"
                  :return-url="recordLink(product, route)" :review-url="reviewLink"
-                 :load="loadCopies" :download="download" :checklist="loadChecklist" :session="copySession"
+                 :load="loadCopies" :download="download" :checklist="loadChecklist" :session="shopsInTask"
                  :observation-url="recordLink(product) + '?panel=observation'" />
 
     <AnswerDesk v-else-if="desk && product && reviewLink && route.panel === 'advice'"
