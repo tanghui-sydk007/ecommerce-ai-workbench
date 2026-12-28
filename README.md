@@ -75,6 +75,8 @@ python3 -m http.server 3000 --bind 127.0.0.1 --directory prototype
 
 另开一次空白演示，按[换批操作步骤](./docs/商品与内容.md#review)从 US-103 进入「商品资料核对」。先登记旧批供货并交付两份稿，再切换美店供货。按[专项脚本](./validation/products.py)复跑时，用最新合包执行 `python3 -I -B -X utf8 validation/products.py --bulk`。浏览器准备方法同下方共用骨架验收。
 
+换批后从「多语言稿件」打开[换批清单](./docs/商品与内容.md#cutover)，核对两站稿件中要改、保留和缺证的位置。在「页面与素材核验」登记一次实见，复制售后链接，由有权同事打开同一记录。用最新合包执行 `python3 -I -B -X utf8 validation/cutover.py`，复查旧单、日文手稿、页面回退和撤权。
+
 复跑 [R1A 逐项验收](./docs/商品路径验收.md)时，运行 `python3 -I -B -X utf8 validation/r1a.py`。它会在临时目录独立构建和验证，使用同一成品重启、换人和撤权，在 `.local/validation/r1a-*/results.json` 留下逐项结果。已有系统 Chromium 可加 `--chromium /usr/bin/chromium`。下方离线检查只核对样例与检查入口，不计入实测通过数。
 
 [待办](./backend/src/main/java/io/github/aiops/workbench/assignment/Assignments.java)按原对象保留唯一位置和交接历史。认领与变更按当前授权、预期修订和请求号核对。失去办理权后，同事可重新认领。[共用执行器](./backend/src/main/java/io/github/aiops/workbench/generation/Generations.java)只在当前处理人发起时运行两种[固定响应](./backend/src/main/java/io/github/aiops/workbench/generation/FixedCapability.java)。Redis 负责限流，PostgreSQL 保存任务、尝试、预算和人工版本。每个商家每天按 UTC 分配 100 个模拟单位。结果未知先保留额度，核对回执前不能重发。候选和手工稿分开保存，迟到结果仅供对比。
@@ -236,7 +238,7 @@ python3 -I -B -X utf8 tools/dev.py build
 python3 -I -B -X utf8 validation/display.py --load
 ```
 
-[浏览器专项](./validation/display.py)可加 `--chromium` 指向已安装的浏览器。用 `--baseline --jar 路径` 对照 #31 的成品。截图仅存于 `.local/validation/display-*`。可选[读取负载](./validation/display_load.py)使用另一个临时商家，1,000 个位置各一份观察，预热 3 轮，连续 30 轮取第 29 个有序值，分别测浏览器定位和重新读取整页。200 个问题的联合负载与问题重开交由阶段验收。
+[浏览器专项](./validation/display.py)可加 `--chromium` 指向已安装的浏览器。普通 `--jar 路径` 核对当前源码。用 `--baseline --jar 路径` 对照 [#31 指定版本的成品](./ops/delivery/preview/README.md#增量编译与成品复用)。截图仅存于 `.local/validation/display-*`。可选[读取负载](./validation/display_load.py)使用另一个临时商家，1,000 个位置各一份观察，预热 3 轮，连续 30 轮取第 29 个有序值，分别测浏览器定位和重新读取整页。200 个问题的联合负载与问题重开交由阶段验收。
 
 [服务规则](./backend/src/main/java/io/github/aiops/workbench/content/DisplayReview.java)按观察时刻选择同一位置的可信证据，收件时间用于解释迟到。[集成测试](./backend/src/test/java/io/github/aiops/workbench/DisplayDeskIT.java)将原题与补充对照分开。F12 未明示此前结案，F34 缺可识别修订的证据，见[原题前提](./docs/核心业务模型.md#review)。本地通过不能证明真实页面已改。
 
