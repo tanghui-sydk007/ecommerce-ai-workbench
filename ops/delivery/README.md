@@ -21,6 +21,13 @@
     --build-arg BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
     -t ecommerce-ai-workbench:local .
   ```
+- 日常 `docker build .` 仍从源码打包。[发布工作流](../../.github/workflows/release.yml) 只构建一次。如需在本机导出同一份验收成品，在仓库根目录使用新目录执行以下命令。
+  ```sh
+  mkdir dist-release
+  python3 -I -B -X utf8 tools/dev.py verify --export-jar dist-release/workbench-local.jar
+  ```
+  单测覆盖率在集成测试写入覆盖率数据前检查。完整集成、成品检查和临时服务清理通过后才导出，已有目标文件或 `--external` 模式会被拒绝。
+  发布时 Buildx 将 `frontend-build` 和 `backend-build` 两个命名上下文都指向仅含这份 JAR 的目录，复用同一 Dockerfile 的运行阶段。核对附件清单和镜像内 `/app/workbench.jar` 的 SHA-256，任一不符即停止。需要重试时使用全新的空目录，勿沿用失败产物。
 - 在受控发布窗口执行一次性数据库迁移（仅此任务持有 `WORKBENCH_MIGRATION_PASSWORD`）：
   ```sh
   docker compose -f compose.prod.yaml --profile migrate run --rm migrate

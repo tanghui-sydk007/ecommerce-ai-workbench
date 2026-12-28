@@ -81,8 +81,11 @@ jobs:
           if [[ -d ops/delivery ]]; then
             python -I -B -X utf8 -m unittest discover -s ops/delivery
           fi
-          python -I -B -X utf8 tools/dev.py verify
-          python -I -B -X utf8 tools/dev.py build
+          mkdir dist-release
+          jar="dist-release/workbench-${RELEASE_VERSION}.jar"
+          python -I -B -X utf8 tools/dev.py verify --export-jar "$jar"
+          digest="$(sha256sum "$jar")"
+          echo "VERIFIED_SHA256=${digest%% *}" >> "$GITHUB_ENV"
 
       - name: Package release artifacts and SHA-256 manifest
         env:
@@ -90,11 +93,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p dist-release
-          cp backend/target/workbench.jar "dist-release/workbench-${RELEASE_VERSION}.jar"
           (
             cd dist-release
-            sha256sum "workbench-${RELEASE_VERSION}.jar" > SHA256SUMS.txt
+            printf '%s  %s\n' "$VERIFIED_SHA256" "workbench-${RELEASE_VERSION}.jar" > SHA256SUMS.txt
+            sha256sum --check SHA256SUMS.txt
           )
           cat > dist-release/release-manifest.json <<EOF
           {
@@ -115,13 +117,23 @@ jobs:
           IMAGE_REPO="ghcr.io/${REPO_OWNER_AND_NAME,,}"
           BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           echo "IMAGE_REPO=$IMAGE_REPO" >> "$GITHUB_ENV"
-          docker build \
+          # Override both source stages so BuildKit only needs the runtime image and checked JAR.
+          context="$(mktemp -d)"
+          mkdir -p "$context/src/backend/target"
+          cp "dist-release/workbench-${RELEASE_VERSION}.jar" "$context/src/backend/target/workbench.jar"
+          docker buildx build --load --file Dockerfile \
+            --build-context "frontend-build=$context" \
+            --build-context "backend-build=$context" \
+            --iidfile "$RUNNER_TEMP/workbench.id" \
             --build-arg "APP_VERSION=${RELEASE_VERSION}" \
             --build-arg "VCS_REF=${COMMIT_SHA}" \
             --build-arg "BUILD_DATE=${BUILD_DATE}" \
-            -t "${IMAGE_REPO}:${RELEASE_VERSION}" \
-            -t "${IMAGE_REPO}:sha-${COMMIT_SHA:0:12}" \
-            .
+            "$context"
+          IMAGE_ID="$(cat "$RUNNER_TEMP/workbench.id")"
+          printf '%s  /app/workbench.jar\n' "$VERIFIED_SHA256" | \
+            docker run --rm --pull=never -i --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+              --entrypoint sha256sum "$IMAGE_ID" -c -
+          echo "IMAGE_ID=$IMAGE_ID" >> "$GITHUB_ENV"
 
       - name: Publish OCI image to GHCR and create GitHub Release
         if: env.SHOULD_PUBLISH == 'true'
@@ -142,6 +154,10 @@ jobs:
             echo "Release ${RELEASE_VERSION} already exists; refusing to overwrite immutable tag" >&2
             exit 1
           fi
+          printf '%s  %s\n' "$VERIFIED_SHA256" "dist-release/workbench-${RELEASE_VERSION}.jar" | sha256sum --check -
+          (cd dist-release && sha256sum --check SHA256SUMS.txt)
+          docker tag "$IMAGE_ID" "${IMAGE_REPO}:${RELEASE_VERSION}"
+          docker tag "$IMAGE_ID" "${IMAGE_REPO}:sha-${COMMIT_SHA:0:12}"
           printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$REGISTRY_ACTOR" --password-stdin
           docker push "${IMAGE_REPO}:${RELEASE_VERSION}"
           docker push "${IMAGE_REPO}:sha-${COMMIT_SHA:0:12}"

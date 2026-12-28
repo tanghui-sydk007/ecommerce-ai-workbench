@@ -52,7 +52,7 @@ flowchart LR
 3. **防脚本注入**：严禁在 `run:` Shell 正文中直接拼接 `${{ github.event.* }}` 或 `${{ inputs.* }}`，所有动态值统一先通过 `env:` 传入。
 4. **严格结果真值表**：`Workbench CI result` 核对选择器输出、离线样例、文档、原型、成本页步骤和三个上游作业的实际结果。选中的检查必须成功，未选中的检查必须跳过。缺失、失败、取消或矛盾组合均拒绝通过。
 5. **覆盖率与标题规范门禁**：
-   - 后端 `backend/pom.xml` 接入 JaCoCo（`0.8.16`），单测与集成测试均写入同一 `jacoco.exec`，在 `verify` 阶段执行双层防退化门禁（`-Pweb` 单测 `LINE/INSTRUCTION >= 25%`，`-Pweb,integration` 集成构建 `>= 60%`）；
+   - [后端 JaCoCo 配置](../backend/pom.xml)在 `prepare-package` 阶段检查单测覆盖率，行和指令各不低于 25%。启用 `-Pweb,integration` 时，集成测试随后向同一 `jacoco.exec` 追加数据。`verify` 阶段检查单测与集成测试的合并覆盖率，行和指令各不低于 60%。
    - 前端 `frontend/vite.config.ts` 接入 `@vitest/coverage-v8`（`lines/statements/branches/functions >= 75%`），由 `npm run check` 自动校验；
    - `verify-linux` 通过 `tools/dev.py verify --report-dir .local/ci-coverage` 与 `tools/coverage_summary.py` 输出 Markdown 摘要至 `GITHUB_STEP_SUMMARY` 并上传 `coverage-reports` 产物；
    - `.github/workflows/pr-lint.yml` 以零 `checkout`、零写权限自动校验 PR 标题符合 Conventional Commits 规范。
@@ -68,6 +68,8 @@ flowchart LR
   2. 手动 `workflow_dispatch` 的 `publish` 默认为 `false`，仅演练时必须保持该值。`publish=true` 只允许从 `main` 发起，必须完成阶段验收并明确获准发布 GitHub Release 和 GHCR 镜像。`gh release create --target` 在缺少远端标签时会自动创建标签，因此没有建标签授权时必须停止。
 
 正式操作前核对获准的版本、提交完整 SHA、当前远端引用和发布记录。已有标签须解析到目标提交，指向不符或无法确认就停止。核实没有同版本的 Release、镜像或正在运行的发布，不能把查询失败视为不存在。标签推送与手动发布二选一。流程先推镜像，再创建 Release。若只完成部分步骤，先核对镜像摘要、标签与 Release，再决定如何恢复，不盲目重跑。以上是人工前置检查，工作流没有自动核实所有条件。发布成功后回读标签、实际产物及摘要，部署另行授权。
+
+每次发布或演练只构建一次应用。`tools/dev.py verify --export-jar` 在完整验收通过后导出同一份 JAR，供 Release 附件和 OCI 镜像复用。工作流核对附件与镜像内 `/app/workbench.jar` 的 SHA-256，任一与验收成品不符就停止发布。日常 `docker build .` 仍从源码构建。详见[本地导出与镜像构建说明](../ops/delivery/README.md)。
 
 - **交付产物**：
   1. 同源可执行包 `workbench-vX.Y.Z.jar`；
@@ -85,7 +87,7 @@ flowchart LR
 
 | 加固维度 | 本仓库落地方式 | 解决的真实风险 |
 | --- | --- | --- |
-| **多阶段构建** | `frontend-build`（Node 24.15）→ `backend-build`（JDK 21）→ `runtime`（JRE 21 Alpine） | 生产镜像不含源码、npm/Maven 缓存与编译器，缩小体积与攻击面 |
+| **多阶段构建** | 日常构建依次执行 `frontend-build`（Node 24.15）、`backend-build`（JDK 21）和 `runtime`（JRE 21 Alpine）。发布时 Buildx 用仅含已验收 JAR 的命名上下文替换前两个阶段，复用同一 `runtime` 阶段。 | 生产镜像不含源码、npm/Maven 缓存与编译器，缩小体积与攻击面 |
 | **严格排除构建上下文** | `.dockerignore` 排除 `.git`、`.local`、`local-only`、`review/`、`dist-release/`、嵌套 `**/*.env*`、私钥文件、`validation/` 与 `AI运营工作台-验收样例.zip` | 绝不把本地密钥或评分答案包误打进镜像 |
 | **非 root + 只读根文件系统** | `app` 以 `USER 10001:10001` 运行、`/app/workbench.jar` 为 `root:root` `0444`；`redis` 以 `USER 999:1000` 匹配 `/data` `tmpfs`；均启用 `read_only: true`、`cap_drop: [ALL]`、`no-new-privileges:true` | 即使应用出现漏洞也无法提权或篡改容器内 JAR/系统文件，且 `redis` 在 `cap_drop: [ALL]` 下稳定运行 |
 | **网络零直曝** | `compose.prod.yaml` 将 `postgres` 与 `redis` 隔离在 `internal: true` 内部网络，宿主机仅绑定 `127.0.0.1:18080` | 数据库与缓存不暴露公网端口；由前置 Nginx/Caddy/云 LB 统一做 TLS |

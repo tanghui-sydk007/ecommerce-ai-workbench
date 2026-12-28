@@ -33,13 +33,16 @@ LABEL org.opencontainers.image.title="ecommerce-ai-workbench" \
       org.opencontainers.image.revision="${VCS_REF}" \
       org.opencontainers.image.created="${BUILD_DATE}"
 
+# Let WORKDIR create /app as root. Alpine adduser would make it a user-owned home.
 RUN addgroup -g 10001 -S workbench \
-    && adduser -u 10001 -S -G workbench -h /app -s /sbin/nologin workbench
+    && adduser -u 10001 -S -G workbench -H -h /app -s /sbin/nologin workbench
 
 WORKDIR /app
 # Root-owned read-only directory and JAR so UID 10001 cannot chmod or modify code even without read_only rootfs.
 COPY --from=backend-build --chown=0:0 /src/backend/target/workbench.jar /app/workbench.jar
-RUN chmod 0555 /app && chmod 0444 /app/workbench.jar
+RUN chmod 0555 /app && chmod 0444 /app/workbench.jar \
+    && test "$(stat -c '%u:%g:%a' /app)" = 0:0:555 \
+    && test "$(stat -c '%u:%g:%a' /app/workbench.jar)" = 0:0:444
 
 # Default runtime remains strictly fail-closed (workbench.auth.mode is intentionally unset).
 # Container listens on 0.0.0.0 inside its isolated network namespace; host binding is controlled by compose/orchestrator.

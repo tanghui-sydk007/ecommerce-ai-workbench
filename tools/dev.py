@@ -2,6 +2,7 @@
 
 import argparse
 from contextlib import contextmanager
+import hashlib
 import os
 from pathlib import Path
 import shutil
@@ -42,6 +43,7 @@ def parse_args(argv):
     base.set_defaults(external=False)
     verify = commands.add_parser("verify", help="独立构建、集成测试并启动成品 JAR 验收")
     verify.add_argument("--report-dir", type=Path, help="导出覆盖率报告的目标目录")
+    verify.add_argument("--export-jar", type=Path, help="完整验收后导出同一个 JAR，目标文件必须不存在")
     commands.add_parser("stop", help="停止本工作区的开发数据库和缓存，保留数据")
     for cmd in (run, dev, verify):
         cmd.add_argument("--external", action="store_true", help="使用已备好的独立服务，跳过 Docker")
@@ -204,8 +206,18 @@ def export_coverage_reports(root, report_dir):
             shutil.copytree(src, target)
 
 
-def verify(root, env, *, external=False, report_dir=None):
+def jar_digest(path):
+    with path.open("rb") as source:
+        return hashlib.file_digest(source, "sha256").hexdigest()
+
+
+def verify(root, env, *, external=False, report_dir=None, export_jar=None):
     """Build into a fresh directory, leaving this exact JAR and its test reports for the caller."""
+    if export_jar is not None:
+        if external:
+            raise ValueError("--external 会跳过部分验收，不能与 --export-jar 同用")
+        if export_jar.exists():
+            raise FileExistsError(f"拒绝覆盖已有成品 {export_jar}")
     # copytree dereferences links, so check before copying or starting temporary services.
     check_release.check_sources(ROOT / RESOURCES)
     for cwd in (root / "backend", smoke.working_directory(root / JAR)):
@@ -214,12 +226,23 @@ def verify(root, env, *, external=False, report_dir=None):
     with services.connection(env, verify=True, external=external) as db:
         copy_sources(ROOT, root)
         jar = build(root, env, db)
+        if export_jar is not None:
+            digest = jar_digest(jar)
         if report_dir is not None:
             export_coverage_reports(root, report_dir)
         smoke.verify(jar, toolchain.java(env), env | db)
         if not external:
             foundation.verify(jar, toolchain.java(env), env | db)
             demo.verify(jar, toolchain.java(env), env | db)
+    if export_jar is not None:
+        # Stage on the destination filesystem so the final link cannot overwrite a prior release.
+        with tempfile.TemporaryDirectory(dir=export_jar.parent) as staging:
+            copy = Path(staging) / jar.name
+            shutil.copyfile(jar, copy)
+            if jar_digest(copy) != digest:
+                raise RuntimeError("导出文件与验收的 JAR 摘要不一致")
+            os.link(copy, export_jar)
+        print(f"已验收 JAR SHA-256 {digest}", flush=True)
     return jar
 
 
@@ -242,7 +265,7 @@ def main(argv=None):
     toolchain.check(env, docker=not args.external, runtime_only=skip)
     if args.command == "verify":
         with tempfile.TemporaryDirectory(prefix="workbench-verify-") as tmp:
-            verify(Path(tmp), env, external=args.external, report_dir=args.report_dir)
+            verify(Path(tmp), env, external=args.external, report_dir=args.report_dir, export_jar=args.export_jar)
         print("独立构建、集成测试和成品验收通过，验证目录已清理")
         return
 
