@@ -142,6 +142,7 @@ public class DisplayDesk {
     static List<Long> invalidated(Listing listing, Target target, Instant since, Instant until, List<Proof> proofs) {
         var newest = proofs.getLast();
         var observedAt = instant(newest.evidence().observedAt());
+        var correctedKey = newest.disputed() ? newest.evidence().key() : null;
         // A matching reading can have several witnesses. A correction to any one of
         // them disputes the entire finding at that instant, whichever version was pinned.
         var witnesses = new LinkedHashMap<Long, Instant>();
@@ -149,13 +150,15 @@ public class DisplayDesk {
         for (var prior : proofs) {
             if (prior.version() >= newest.version() || prior.disputed()) continue;
             var at = instant(prior.evidence().observedAt());
-            // A retroactive split can shorten the period before an already pinned reading.
-            // The same instant still tests that reading itself. Keep the cutoff for other times.
+            // A later supply split must not hide the original or its corroborating witnesses.
+            // The cutoff still separates independent observations at different times.
             boolean sameInstant = at != null && at.equals(observedAt);
-            var review = new DisplayReview(listing, target, since, sameInstant ? null : until);
+            var review = new DisplayReview(listing, target, since, correctedKey != null || sameInstant ? null : until);
             review.record(prior.evidence(), false);
             if (review.finding().current() != DisplayReview.Status.MATCH) continue;
             witnesses.put(prior.version(), at);
+            // A correction challenges its source event. Use that event's original time for the group.
+            if (correctedKey != null && !correctedKey.equals(prior.evidence().key())) continue;
             review.record(newest.evidence(), newest.disputed());
             var status = review.finding().current();
             if (status == DisplayReview.Status.CONFLICT || status == DisplayReview.Status.MISMATCH) {
