@@ -128,7 +128,7 @@ def exercise(browser, port, settings, project):
             if mode == "during":
                 path = "**/api/demo/" + COPIES
                 pending = []
-                page.route(path, pending.append, times=1)
+                page.route(path, lambda route: pending.append(route), times=1)
                 with page.expect_request(path):
                     button(page, "保存并校验").click()
                 cycle()
