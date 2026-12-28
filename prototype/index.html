@@ -1675,7 +1675,8 @@ dialog.copilot[open]{display:flex;flex-direction:column;animation:slide .2s ease
 
 'use strict';
 const $=id=>document.getElementById(id), app=$('app'), side=$('side'), pop=$('popup');
-const esc=x=>String(x??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&#39;');
+const htmlEntities={'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'};
+const esc=x=>String(x??'').replace(/[&<>"']/g,c=>htmlEntities[c]);
 const ic=(id,size=17)=>`<svg class="ico" aria-hidden="true" style="--s:${size}px"><use href="#i-${id}"></use></svg>`;
 const btn=(act,label,ico='',cls='btn',extra='')=>`<button type="button" class="${cls}" data-act="${act}" ${extra}>${ico?ic(ico,cls.includes('smallbtn')?15:17):''}${label}</button>`;
 const tool=(act,label,ico,more='')=>btn(act,'',ico,'icoBtn '+more,`title="${label}" aria-label="${label}"`);
@@ -1865,7 +1866,7 @@ function qlist(){
  const tasks=all.filter(k=>filter==='all'||(stage(k)===3)===(filter==='done')).sort((a,b)=>Number(stage(a)===3)-Number(stage(b)===3));
  if(!tasks.includes(id)&&tasks.length&&!mobile){id=tasks[0];sub='main'}
  return `
- <section class="queue"><div class="qhead"><div class="between"><h2>${nav==="voice"?"客户反馈":who==="0"?"我的待办":"团队待办"}</h2><div class="row g4">${tool("views","保存与查看我的筛选","layers")}${btn("filter","筛选","list-filter","quiet")}</div></div>${search()}<div class="queueFilter">${sel("qaType","任务类别",which,nav)}${(who!=="all"||shop!=="all"||only!=="all")?btn("nofilter",[shop==="all"?"":shop,who==="all"?"":names[+who],only==="all"?"":lanes[only]].filter(Boolean).join(" · ")+ic("x",13),"","soft smallbtn"):btn("queue:mine","我负责","user-round-check","quiet")}</div>
+ <section class="queue"><div class="qhead"><div class="between"><h2>${nav==="voice"?"客户反馈":who==="0"?"我的待办":"团队待办"}</h2><div class="row g4">${tool("views","保存与查看我的筛选","layers")}${btn("filter","筛选","list-filter","quiet")}</div></div>${search()}<div class="queueFilter">${sel("qaType","任务类别",which,nav)}${(who!=="all"||shop!=="all"||only!=="all")?btn("nofilter",esc([shop==="all"?"":shop,who==="all"?"":names[+who],only==="all"?"":lanes[only]].filter(Boolean).join(" · "))+ic("x",13),"","soft smallbtn"):btn("queue:mine","我负责","user-round-check","quiet")}</div>
  ${group('filtertab',[['todo','待处理 '+tag(all.filter(k=>stage(k)!==3).length,'','count')],['done','已完成'],['all','全部']],filter,'bar')}</div>
  <div class="queueList">${nav==="voice"?btn("voice","查看 4 条来信与共同问题"+nextArrow,"layers","soft full vbtn"):""}${tasks.map(k=>{const x=candidates[k];return btn('open:'+k,`${tile(x[4],x[5])}<div class="grow"><h4 class="cut">${title(k)}</h4><p class="cut">${esc(desc(k))}</p><div class="between qbottom"><div class="row g6">${badge(k)}<span>${sku(k)}</span></div><div class="row g6">${stage(k)===3?ic('check',14):x[7]}${owner(person(k),false)}</div></div></div>`,'','item '+(id===k?'on':''))}).join('')||none()}</div></section>
  <section class="reader">${tasks.length||mobile?detail():'<div class="empty">换个条件试试</div>'}</section>`
@@ -2104,12 +2105,12 @@ function answer(){
  else if(mm===null)txt='请提供一个带单位的桌板厚度值。';
  else{
  const ok=thickness.fits(mm,15,limit);
- info=`<div class="wrap"><b>${v} ${u} ${u==='cm'?'= '+mm+' mm':''}</b>${tag(edit+' 款 · 15–'+limit+' mm','gray')}</div>`;
+ info=`<div class="wrap"><b>${esc(v)} ${esc(u)} ${u==='cm'?'= '+mm+' mm':''}</b>${tag(esc(edit)+' 款 · 15–'+limit+' mm','gray')}</div>`;
  type=ok?'teal':'coral';
  txt=lang==='ja'?`${edit}モデルの対応範囲は15〜${limit} mmです。${ok?'厚さは範囲内です。天板の端と取り付けスペースもご確認ください。':mm+' mmは範囲外です。'}`:lang==='en'?`Model ${edit} supports 15–${limit} mm. ${ok?'The thickness fits. Please also check the desk edge and clearance.':mm+' mm is outside this range.'}`:`${edit} 款支持 15–${limit} mm。${ok?'仅厚度符合，还需核对桌沿和安装空间。':mm+' mm '+(mm>limit?'超过上限':'低于下限')+'，厚度不符合。'}`;
  }
  if(lang!=='zh'&&!info)txt=lang==='ja'?(edit==='?'?'製品ラベルのモデルをご確認ください。':edit==='B'&&s.fact!=='ok'?'Bモデルの仕様は確認中です。':'天板の厚さと単位を教えてください。'):(edit==='?'?'Please check the model on the product label.':edit==='B'&&s.fact!=='ok'?'The specifications for model B are pending review.':'Please provide one desktop thickness and its unit.');
- $('answer').innerHTML=info+note(esc(txt),type,info&&type==='teal'?'check':'info')+`<small>${info?edit+'1 说明书 · 第 2 行 · 仅判断厚度':'未作适配承诺'}　/　条件与单位由本地规则计算。</small>`
+ $('answer').innerHTML=info+note(esc(txt),type,info&&type==='teal'?'check':'info')+`<small>${info?esc(edit)+'1 说明书 · 第 2 行 · 仅判断厚度':'未作适配承诺'}　/　条件与单位由本地规则计算。</small>`
 }
 function ask(preset=''){
  show('客服试问 · 桌下理线架',`<div class="wrap">${btn('preset:B','在售款 4 cm','','soft smallbtn')}${btn('preset:A','旧款 4 cm','','btn smallbtn')}${btn('preset:?','款式不明','','btn smallbtn')}${btn('preset:edge','35.1 mm','','btn smallbtn')}</div>
