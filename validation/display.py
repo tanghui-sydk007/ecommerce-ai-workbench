@@ -135,6 +135,17 @@ def record(page, row, rejected=False):
     return saved
 
 
+def complete_position(page):
+    # The explanatory copy also mentions completion. Wait for this action and its actual verdict.
+    state = page.locator(".reading .pill:not(.pending)")
+    expect(state).to_have_text("可完成核验")
+    with page.expect_response("**/api/demo/" + PATH) as saved:
+        button(page, "完成位置核验").click()
+    assert saved.value.ok and saved.value.request.post_data_json["action"] == "CLOSE"
+    expect(state).to_have_text("已完成")
+    ui.ready(page)
+
+
 def time_and_replay(page, port, peer, goal, current):
     future = goal["location"] | dict(slot="image-future")
     add_goal(page, goal | dict(location=future))
@@ -157,14 +168,13 @@ def time_and_replay(page, port, peer, goal, current):
     add_goal(page, goal | dict(location=location))
     proof = sample | dict(event="replay", location=location)
     record(page, proof)
-    button(page, "完成位置核验").click()
-    expect(page.locator(".reading")).to_contain_text("已完成")
+    complete_position(page)
     closed = demo.request(port, peer, READ)
     empty = proof | dict(observedRevision="", operation="")
     retry = record(page, empty)
     assert retry == closed | {"duplicate": True}
     expect(page.locator(".display")).to_contain_text("相同证据已登记")
-    expect(page.locator(".reading")).to_contain_text("已完成")
+    expect(page.locator(".reading .pill:not(.pending)")).to_have_text("已完成")
     assert demo.request(port, peer, READ) == closed
     ui.capture(page, "empty-retry")
     conflict = record(page, empty | dict(value="45 mm"))
@@ -248,8 +258,7 @@ def exercise(browser, port, users):
             page.locator(".content-desk").evaluate("node => node.scrollTop = 0")
             ui.capture(page, "step-" + str(checked))
         if row is good:
-            button(page, "完成位置核验").click()
-            expect(page.locator(".reading")).to_contain_text("已完成")
+            complete_position(page)
             assert demo.request(port, peer, READ)["items"][0]["finding"]["closed"]
         elif row is again:
             assert state["version"] == 7
@@ -265,8 +274,7 @@ def exercise(browser, port, users):
     assert result["items"][-1]["finding"]["eligible"]
     expect(page.get_by_test_id("receipt")).to_have_text("结果未知")
     expect(page.get_by_test_id("display")).to_have_text("相符")
-    button(page, "完成位置核验").click()
-    expect(page.locator(".reading")).to_contain_text("已完成")
+    complete_position(page)
     page.set_viewport_size({"width": 390, "height": 844})
     page.locator(".reading").scroll_into_view_if_needed()
     assert page.locator(".content-desk").evaluate("e => e.scrollWidth <= e.clientWidth")
@@ -283,6 +291,19 @@ def exercise(browser, port, users):
     assert not demo.request(port, owner, PATH + "?mapping=H-A")["items"]
     print("漏检 0/1，错站、错款、缺时间误用 0/3，旧证据误用 0/1，重复重开 0/1，现状独立完成。", flush=True)
     return result
+
+
+def revoke_japan(project, tenant):
+    assert project.temporary
+    sql = f"""BEGIN;
+        SET LOCAL workbench.merchant = '{UUID(tenant)}';
+        SET LOCAL workbench.subject = '{UUID(int=1)}';
+        DELETE FROM object_access WHERE merchant_id = '{UUID(tenant)}' AND subject_id = '{UUID(int=1)}'
+          AND workspace = 'PRODUCT' AND store_id = '{UUID(int=9)}' AND object_id = '{UUID(int=7)}';
+        COMMIT;"""
+    result = project.compose("exec", "-T", "postgres", "psql", "-X", "-v", "ON_ERROR_STOP=1",
+                             "-U", "workbench_migrator", "-d", "workbench", "-c", sql, capture=True)
+    assert "DELETE 5" in result.stdout
 
 
 def restart(browser, project, port, users, tenant, saved):
@@ -310,16 +331,7 @@ def restart(browser, project, port, users, tenant, saved):
     enter(second)
     second.locator(".shops button").filter(has_text="L-US").click()
     expect(second.locator('.shops [aria-pressed=true]')).to_contain_text("L-US")
-    assert project.temporary
-    sql = f"""BEGIN;
-        SET LOCAL workbench.merchant = '{UUID(tenant)}';
-        SET LOCAL workbench.subject = '{UUID(int=1)}';
-        DELETE FROM object_access WHERE merchant_id = '{UUID(tenant)}' AND subject_id = '{UUID(int=1)}'
-          AND workspace = 'PRODUCT' AND store_id = '{UUID(int=9)}' AND object_id = '{UUID(int=7)}';
-        COMMIT;"""
-    result = project.compose("exec", "-T", "postgres", "psql", "-X", "-v", "ON_ERROR_STOP=1",
-                             "-U", "workbench_migrator", "-d", "workbench", "-c", sql, capture=True)
-    assert "DELETE 5" in result.stdout
+    revoke_japan(project, tenant)
     demo.request(port, owner, READ, expected=403)
     demo.request(port, owner, PATH, command(0, "CREATE", target=samples()[0]), 403)
     button(second, "重新读取").click()
@@ -334,8 +346,11 @@ def restart(browser, project, port, users, tenant, saved):
     with page.expect_response("**/api/demo/" + READ) as denied:
         button(page, "重新读取").click()
     assert denied.value.status == 403
-    expect(page.locator("input[type=password]")).to_be_visible()
+    expect(page.locator(".display [role=alert]")).to_be_visible()
     expect(page.locator(".timeline")).to_have_count(0)
+    button(page, "返回文案与交付").click()
+    expect(page.get_by_label("文案店铺")).to_have_value("L-US")
+    expect(page.locator("option[value='L-JP']")).to_have_count(0)
     page.close()
     assert demo.request(port, peer, READ) == saved
     print("撤权后读写均拒绝，页面清空，另一位授权同事可回读。", flush=True)
@@ -345,7 +360,7 @@ def run(args):
     env = toolchain.environment()
     toolchain.check(env, docker=True, runtime_only=True)
     jar = args.jar.resolve()
-    dev.check_jar(jar)
+    dev.check_jar(jar, display_baseline=args.baseline)
     expect.set_options(timeout=20000)
     settings = demo.settings()
     users = {key: settings["WORKBENCH_DEMO_" + key] for key in demo.USERS}
@@ -357,7 +372,7 @@ def run(args):
         runtime = env | db | settings
         browser = pw.chromium.launch(executable_path=args.chromium, headless=True)
         try:
-            with smoke.running(jar, toolchain.java(env), runtime) as port:
+            with smoke.running(jar, toolchain.java(env), runtime, display_baseline=args.baseline) as port:
                 if args.baseline:
                     return baseline(browser, port, users["EASTOP"])
                 saved = exercise(browser, port, users)

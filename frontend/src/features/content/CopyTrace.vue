@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { computed, ref, shallowRef, watch } from 'vue'
 import type { Decision } from '../facts/review'
-import { fields, positions, targets, type Line, type State } from './content'
+import { fields, positions, targets, type Line, type ShopRead, type State } from './content'
 
 const props = defineProps<{
-  decision: Decision, busy: boolean, load: (mapping?: string) => Promise<State | undefined>,
+  decision: Decision, busy: boolean, load: (mapping?: string) => Promise<ShopRead<State>>,
 }>()
 const supported = computed(() => Object.hasOwn(targets, props.decision.mapping) && props.decision.purposes.includes('CONTENT'))
 const impact = { BLOCK: '明确受影响', REVIEW: '需核实', PASS: '仍符合' }

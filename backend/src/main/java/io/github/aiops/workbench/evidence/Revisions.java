@@ -19,8 +19,10 @@ import org.springframework.context.annotation.Lazy;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 /** Shared provenance only. Business modules own their decisions and call these operations in their transaction. */
 @Lazy
@@ -104,7 +106,12 @@ public class Revisions {
     @Transactional(propagation = Propagation.MANDATORY)
     public long lockForRead(ObjectKey target) {
         access.require(target, Field.SUMMARY, Action.READ);
-        return jdbc.sql("select revision from object_revision where " + TARGET + " for share")
+        // A read-only repeatable snapshot already pins every material read. FOR SHARE
+        // would follow a concurrent import to a newer row that this snapshot cannot see.
+        boolean snapshot = TransactionSynchronizationManager.isCurrentTransactionReadOnly()
+                && Objects.equals(TransactionSynchronizationManager.getCurrentTransactionIsolationLevel(),
+                        TransactionDefinition.ISOLATION_REPEATABLE_READ);
+        return jdbc.sql("select revision from object_revision where " + TARGET + (snapshot ? "" : " for share"))
                 .params(key(target)).query(Long.class).optional().orElse(0L);
     }
 
