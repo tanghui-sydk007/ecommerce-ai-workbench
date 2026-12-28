@@ -1,12 +1,13 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, shallowRef } from 'vue'
+import { computed, watch, onUnmounted, ref, shallowRef } from 'vue'
 import type { Task } from '../desk/model'
 import DisplayForm from './DisplayForm.vue'
 import { deliveries, kinds, methods, place, purposes, ranges, statuses,
-  type DisplayResource, type DisplayState, type Input } from './display'
+  type DisplayResource, type DisplayState, type Input, type Target } from './display'
 
 const props = defineProps<{
   task: Task, editable: boolean, busy: boolean, initial: string, load: DisplayResource,
+  observationUrl?: string, focused?: boolean, focusId?: string, suggestion?: Target | null,
 }>()
 const emit = defineEmits<{ shop: [mapping: string], visible: [mappings: string[]] }>()
 const state = shallowRef<DisplayState>()
@@ -16,11 +17,42 @@ const editing = ref<'CREATE' | 'RECORD'>()
 const notice = ref('')
 const pending = ref(false)
 const busy = computed(() => pending.value || props.busy)
-const item = computed(() => state.value?.items.find(i => i.id === selected.value))
+// A ticket points to one exact location. Never substitute another item if it disappeared.
+const locations = computed(() => (state.value?.items ?? []).filter(i => {
+  if (!props.focused) return true
+  if (props.focusId) return i.id === props.focusId
+  const t = props.suggestion
+  const p = i.target.location
+  return t && !i.until && i.target.locale === t.locale && p.kind === t.location.kind &&
+    p.slot === t.location.slot && p.region === t.location.region
+}))
+const item = computed(() => locations.value.find(i => i.id === selected.value))
+const canRegister = computed(() => props.focused && props.suggestion && !props.focusId &&
+  !locations.value.some(i => i.target.expected === props.suggestion?.expected ||
+    (i.target.goal === 'CURRENT' && i.target.revision === props.suggestion?.revision)))
 const shop = computed(() => state.value?.coverage.find(c => c.listing.mapping === mapping.value)?.listing)
 const result = computed(() => item.value?.finding)
 const target = computed(() => item.value?.target)
 const steps = computed(() => item.value?.history.slice().reverse() ?? [])
+const citation = computed(() => {
+  const reference = item.value?.observationRef
+  if (!reference || item.value?.until || !props.observationUrl) return
+  const link = new URL(location.pathname, location.origin)
+  link.search = '?demo=1'
+  link.hash = props.observationUrl + '&' + new URLSearchParams({ mapping: mapping.value, observation: reference })
+  return link.href
+})
+
+async function copyLink() {
+  const href = citation.value
+  if (!href) return
+  try {
+    await navigator.clipboard.writeText(href)
+    if (href === citation.value) notice.value = '已复制售后链接。接手人打开时需核对权限及最新实见。'
+  } catch {
+    if (href === citation.value) notice.value = '未能自动复制，请在「查看售后引用」上复制链接地址。'
+  }
+}
 let turn = 0
 
 async function refresh(next: string, input?: Input) {
@@ -48,7 +80,7 @@ async function refresh(next: string, input?: Input) {
     state.value = data
     emit('visible', data.coverage.map(row => row.listing.mapping))
     if (change?.action === 'CREATE') selected.value = change.requestId
-    if (!item.value) selected.value = data.items.at(-1)?.id ?? ''
+    if (!item.value) selected.value = locations.value.at(-1)?.id ?? ''
     editing.value = undefined
     if (change) notice.value = response?.duplicate ? '相同证据已登记，保留首次收件时间。' : steps.value[0]?.note ?? '已保存'
   } finally {
@@ -56,7 +88,20 @@ async function refresh(next: string, input?: Input) {
   }
 }
 
-onMounted(() => refresh(mapping.value))
+let loaded: Task | undefined
+watch([() => props.task, () => props.busy], ([task, waiting]) => {
+  if (loaded === task) return
+  if (loaded) {
+    ++turn
+    state.value = undefined
+    pending.value = false
+    loaded = undefined
+  }
+  if (!waiting) {
+    loaded = task
+    void refresh(mapping.value)
+  }
+}, { immediate: true })
 onUnmounted(() => { ++turn })
 </script>
 
@@ -70,7 +115,7 @@ onUnmounted(() => { ++turn })
     <p v-if="!state && !pending" role="alert">未读到最新记录，请核对授权并重新读取。写入结果未知时先查历史。</p>
     <p v-if="pending" role="status">正在核对授权与记录…</p>
     <template v-if="state && shop">
-      <div class="shops" aria-label="获权店铺核验范围">
+      <div v-if="!focused" class="shops" aria-label="获权店铺核验范围">
         <button v-for="row in state.coverage" :key="row.listing.mapping" type="button"
                 :aria-pressed="row.listing.mapping === mapping" :disabled="busy || !!editing"
                 @click="refresh(row.listing.mapping)">
@@ -82,18 +127,26 @@ onUnmounted(() => { ++turn })
           <span v-else>未登记核验范围</span>
         </button>
       </div>
+      <p v-else-if="focusId && !item" role="alert">原核验位置不可用，请回原工单核对。</p>
+      <p v-else-if="suggestion">{{ shop.mapping }} · {{ shop.variant }} · {{ suggestion.basis }} {{ suggestion.expected }}</p>
+      <p v-else role="alert">尚无可采用的本站供货依据，请先核对审定与供货。</p>
+      <p v-if="focused && suggestion && target && target.expected !== suggestion.expected" role="alert" class="caution">
+        当前记录的原目标与现售上限不同。工单按核实的供货依据比较实见，请核对修订和观察时间。
+      </p>
       <div class="group picker">
-        <label v-if="state.items.length">核验位置
+        <label v-if="locations.length">核验位置
           <select v-model="selected" aria-label="核验位置" :disabled="busy || !!editing" @change="notice = ''">
-            <option v-for="i in state.items" :key="i.id" :value="i.id">
+            <option v-for="i in locations" :key="i.id" :value="i.id">
               {{ place(i.target.location) }} · {{ i.target.locale }} · {{ i.target.revision }} ·
               {{ purposes[i.target.goal] }}{{ i.until ? '（历史）' : '' }}
             </option>
           </select>
         </label>
-        <button v-if="editable" class="outline" :disabled="busy || !!editing" @click="editing = 'CREATE'; notice = ''">新增核验位置</button>
+        <button v-if="editable && canRegister" class="outline"
+                :disabled="busy || !!editing" @click="editing = 'CREATE'">按供货登记图二</button>
+        <button v-if="editable && !focused" class="outline" :disabled="busy || !!editing" @click="editing = 'CREATE'; notice = ''">新增核验位置</button>
       </div>
-      <p v-if="!item && !editing" class="paste">本站未登记核验位置。先按获准依据列出应查范围，缺少原件的位置会单独标出。</p>
+      <p v-if="!item && !editing && !focused" class="paste">本站未登记核验位置。先按获准依据列出应查范围，缺少原件的位置会单独标出。</p>
       <p v-if="notice" role="status" class="paste">{{ notice }}</p>
       <div class="columns" :class="{ starting: !item || editing === 'CREATE' }">
         <div v-if="item && target && result && editing !== 'CREATE'" class="right">
@@ -124,15 +177,23 @@ onUnmounted(() => { ++turn })
             <p data-testid="current">时段内现状 · {{ statuses[result.current] }} {{ result.value }}
               <span v-if="result.asOf" class="muted">截至 {{ result.asOf }}</span>
             </p>
+            <div v-if="citation && !editing" class="group">
+              <button class="outline" :disabled="busy" @click="copyLink">复制售后链接</button>
+              <a :href="citation">查看售后引用</a>
+              <span class="muted">只读本次实见，打开时重新验权。</span>
+            </div>
             <div v-if="editable && !editing" class="group">
               <button class="primary" :disabled="busy" @click="editing = 'RECORD'; notice = ''">登记证据</button>
               <button v-if="!item.until && !result.closed" class="outline" :disabled="busy || !result.eligible"
                       @click="refresh(mapping, { action: 'CLOSE', targetId: item.id })">完成位置核验</button>
             </div>
-            <p class="muted">位置核验不改变客户沟通、稿件或问题结案状态。</p>
+            <p v-if="state.caseReviewTargets?.includes(item.id)" class="muted">
+              如有工单依赖此位置，仅重开结案依据被推翻的工单。沟通记录和稿件不变。
+            </p>
+            <p v-else class="muted">登记后复核本位置。若新证据推翻已完成的核验，该位置会重开。</p>
           </section>
         </div>
-        <DisplayForm v-if="editing && editable" :shop="shop" :item="editing === 'RECORD' ? item : undefined"
+        <DisplayForm v-if="editing && editable" :suggestion="editing === 'CREATE' ? suggestion : null" :shop="shop" :item="editing === 'RECORD' ? item : undefined"
                      :busy="busy" @save="refresh(mapping, $event)" @cancel="editing = undefined" />
         <section v-else-if="item" class="timeline">
           <h2>核验历史 · {{ steps.length }}</h2>

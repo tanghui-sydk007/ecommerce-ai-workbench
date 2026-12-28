@@ -1,9 +1,11 @@
 package io.github.aiops.workbench.content;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -16,8 +18,10 @@ import io.github.aiops.workbench.security.AccessControl;
 import io.github.aiops.workbench.security.AccessControl.Action;
 import io.github.aiops.workbench.security.AccessControl.Field;
 import io.github.aiops.workbench.security.AccessControl.ObjectKey;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.ObjectMapper;
@@ -47,7 +51,27 @@ public class DisplayDesk {
 
     public record Step(long version, UUID actor, Instant recordedAt, Command action, Evidence evidence,
                        String note, Finding after, boolean disputed, boolean historyOnly) {}
-    public record Item(UUID id, Target target, Finding finding, Instant until, List<Step> history) {}
+    public record Item(UUID id, Target target, Finding finding, Instant until, List<Step> history,
+                       UUID observationRef) {
+        /** Select the same original as the review, including ties, without attributing it to the goal owner. */
+        public Step observation(Listing listing) {
+            if (until != null || finding.value() == null) return null;
+            var review = new DisplayReview(listing, target, null);
+            for (var step : history) {
+                if (!step.historyOnly() && step.evidence() != null) review.record(step.evidence(), step.disputed());
+            }
+            var actual = review.currentObservation();
+            if (actual == null || !finding.asOf().equals(actual.observedAt())
+                    || !finding.value().equals(actual.value())) return null;
+            return history.stream().filter(step -> step.evidence() == actual).findFirst().orElseThrow();
+        }
+    }
+    /** A citation of a specific observation, not a receipt or a copy of the source file. */
+    public record Observation(UUID reference, long version, Listing listing, Position location, String locale,
+                              Goal goal, String targetRevision, String expected, String observedRevision,
+                              Method method, String sourceRevision,
+                              String observedAt, String receivedAt, String value, Coverage coverage,
+                              DisplayReview.Status current, DisplayReview.Status display) {}
     public record CoverageRow(Listing listing, int missing, int match, int mismatch, int pending) {}
     public record State(String mapping, long version, List<CoverageRow> coverage, List<Item> items, boolean duplicate) {}
 
@@ -59,12 +83,17 @@ public class DisplayDesk {
     private final Catalog catalog;
     private final JdbcClient jdbc;
     private final ObjectMapper json;
+    private final ApplicationEventPublisher events;
 
-    DisplayDesk(AccessControl access, Catalog catalog, JdbcClient jdbc, ObjectMapper json) {
+    /** Published inside the listing transaction. Consumers re-read by scope, never copy the original. */
+    public record Recorded(ObjectKey material, String mapping, long version) {}
+
+    DisplayDesk(AccessControl access, Catalog catalog, JdbcClient jdbc, ObjectMapper json, ApplicationEventPublisher events) {
         this.access = access;
         this.catalog = catalog;
         this.jdbc = jdbc;
         this.json = json;
+        this.events = events;
     }
 
     private Map<String, Object> scope(ObjectKey material, String mapping) {
@@ -77,10 +106,73 @@ public class DisplayDesk {
         return state(load(material, mapping, Long.MAX_VALUE), mapping, false);
     }
 
+    /** Recheck live grants and the exact original. A citation must never redirect to a different step. */
+    public Observation observation(ObjectKey material, String mapping, UUID reference) {
+        if (reference == null) throw new AccessDeniedException("Unavailable");
+        catalog.require(material, mapping, Action.READ);
+        var board = load(material, mapping, Long.MAX_VALUE).get(mapping);
+        if (board == null) throw new AccessDeniedException("Unavailable");
+        for (var goal : board.records.values()) {
+            var observed = goal.observation(material, board.listing, reference);
+            if (observed != null) return observed;
+        }
+        throw new AccessDeniedException("Unavailable");
+    }
+
+    /**
+     * Compare the new proof with each original that could have justified a decision at this place.
+     * The original's interval may now be archived. A new goal alone cannot disprove the reading.
+     * Return ledger versions only, never dependent cases or copies of the evidence.
+     */
+    public List<Long> invalidated(Recorded event, Target target, Instant since) {
+        return invalidated(event, target, since, null);
+    }
+
+    public List<Long> invalidated(Recorded event, Target target, Instant since, Instant until) {
+        catalog.require(event.material(), event.mapping(), Action.READ);
+        var board = load(event.material(), event.mapping(), event.version()).get(event.mapping());
+        if (board == null || board.version != event.version()) throw new Conflict();
+        var timeline = board.positions.get(new Place(target.location(), target.locale()));
+        if (timeline == null || timeline.proofs.isEmpty()) return List.of();
+        var newest = timeline.proofs.getLast();
+        if (newest.version() != event.version()) return List.of();
+        return invalidated(board.listing, target, since, until, timeline.proofs);
+    }
+
+    static List<Long> invalidated(Listing listing, Target target, Instant since, Instant until, List<Proof> proofs) {
+        var newest = proofs.getLast();
+        var observedAt = instant(newest.evidence().observedAt());
+        var correctedKey = newest.disputed() ? newest.evidence().key() : null;
+        // A matching reading can have several witnesses. A correction to any one of
+        // them disputes the entire finding at that instant, whichever version was pinned.
+        var witnesses = new LinkedHashMap<Long, Instant>();
+        var invalid = new HashSet<Instant>();
+        for (var prior : proofs) {
+            if (prior.version() >= newest.version() || prior.disputed()) continue;
+            var at = instant(prior.evidence().observedAt());
+            // A later supply split must not hide the original or its corroborating witnesses.
+            // The cutoff still separates independent observations at different times.
+            boolean sameInstant = at != null && at.equals(observedAt);
+            var review = new DisplayReview(listing, target, since, correctedKey != null || sameInstant ? null : until);
+            review.record(prior.evidence(), false);
+            if (review.finding().current() != DisplayReview.Status.MATCH) continue;
+            witnesses.put(prior.version(), at);
+            // A correction challenges its source event. Use that event's original time for the group.
+            if (correctedKey != null && !correctedKey.equals(prior.evidence().key())) continue;
+            review.record(newest.evidence(), newest.disputed());
+            var status = review.finding().current();
+            if (status == DisplayReview.Status.CONFLICT || status == DisplayReview.Status.MISMATCH) {
+                invalid.add(at);
+            }
+        }
+        return witnesses.entrySet().stream().filter(e -> invalid.contains(e.getValue()))
+                .map(Map.Entry::getKey).toList();
+    }
+
     // Freeze the authorized directory first. Missing inputs must not disappear in an inner join.
     private Map<String, Board> load(ObjectKey material, String mapping, long through) {
         var boards = new LinkedHashMap<String, Board>();
-        for (var listing : catalog.visible(material)) boards.put(listing.mapping(), new Board(listing));
+        for (var listing : catalog.visible(material)) boards.put(listing.mapping(), new Board(material, listing));
         jdbc.sql("""
                 select mapping,actor_id,recorded_at,body from display_record
                 where merchant_id = ? and store_id = ? and workspace = 'PRODUCT' and object_id = ?
@@ -99,7 +191,7 @@ public class DisplayDesk {
     private State state(Map<String, Board> boards, String mapping, boolean duplicate) {
         var board = boards.get(mapping);
         return new State(mapping, board.version, boards.values().stream().map(Board::coverage).toList(),
-                board.records.values().stream().map(GoalRecord::item).toList(), duplicate);
+                board.records.values().stream().map(g -> g.item(board.material, board.listing)).toList(), duplicate);
     }
 
     private UUID authorize(ObjectKey material, Change command) {
@@ -108,10 +200,20 @@ public class DisplayDesk {
         return access.require(material, Field.ORIGINAL, Action.EDIT).subjectId();
     }
 
+    private void lock(ObjectKey material, String mapping) {
+        jdbc.sql("select pg_advisory_xact_lock(hashtextextended(?, 0))")
+                .param("display/" + material + "/" + mapping).query((rs, n) -> true).single();
+    }
+
+    /** A dependent decision must hold the same lock as observations until commit. */
+    public void lockForDecision(ObjectKey material, String mapping) {
+        catalog.require(material, mapping, Action.READ);
+        lock(material, mapping);
+    }
+
     public State apply(ObjectKey material, Change input) {
         authorize(material, input);
-        jdbc.sql("select pg_advisory_xact_lock(hashtextextended(?, 0))")
-                .param("display/" + material + "/" + input.mapping()).query((rs, n) -> true).single();
+        lock(material, input.mapping());
         var actor = authorize(material, input);
         var params = scope(material, input.mapping());
         var body = json.writeValueAsString(input);
@@ -134,6 +236,10 @@ public class DisplayDesk {
                 values (:tenant,:store,'PRODUCT',:object,:mapping,:request,:actor,sha256(convert_to(:body, 'UTF8')),:version)
                 """).params(params).param("version", board.version).param("request", input.requestId())
                 .param("actor", actor).param("body", body).update();
+        if (!duplicate && input.action() == Command.RECORD) {
+            events.publishEvent(new Recorded(material, input.mapping(), board.version));
+        }
+        authorize(material, input);
         return state(boards, input.mapping(), duplicate);
     }
 
@@ -150,7 +256,7 @@ public class DisplayDesk {
     }
 
     private record Place(Position position, String locale) {}
-    private record Proof(long version, UUID actor, Instant at, Evidence evidence, boolean disputed) {}
+    record Proof(long version, UUID actor, Instant at, Evidence evidence, boolean disputed) {}
     private static class Timeline {
         final List<GoalRecord> goals = new ArrayList<>();
         final List<Proof> proofs = new ArrayList<>();
@@ -170,8 +276,34 @@ public class DisplayDesk {
             review = new DisplayReview(listing, target, null);
         }
 
-        Item item() {
-            return new Item(id, target, review.finding(), until, history);
+        Item item(ObjectKey material, Listing listing) {
+            var observed = observation(material, listing, null);
+            return new Item(id, target, review.finding(), until, history,
+                    observed == null ? null : observed.reference());
+        }
+
+        private UUID reference(ObjectKey material, Listing listing, Step step) {
+            // Stable locator only, never an access token. Scope even identical client IDs to their ledger.
+            String scope = material.merchantId() + "/" + material.storeId() + "/" + material.objectId()
+                    + "/" + listing.mapping() + "/" + id + "/" + step.version();
+            return UUID.nameUUIDFromBytes(scope.getBytes(StandardCharsets.UTF_8));
+        }
+
+        Observation observation(ObjectKey material, Listing listing, UUID requested) {
+            var current = review.currentObservation();
+            if (until != null || current == null) return null;
+            // The board shows the current selection. A shared link reads its own original and receipt time.
+            var step = history.stream().filter(s -> requested == null ? s.evidence() == current
+                    : review.supports(s.evidence()) && reference(material, listing, s).equals(requested))
+                    .findFirst().orElse(null);
+            if (step == null) return null;
+            var evidence = step.evidence();
+            var reference = reference(material, listing, step);
+            var found = review.finding();
+            return new Observation(reference, step.version(), listing, target.location(), target.locale(),
+                    target.goal(), target.revision(), target.expected(), evidence.observedRevision(), evidence.method(),
+                    evidence.sourceRevision(), evidence.observedAt(), evidence.receivedAt(), evidence.value(),
+                    evidence.coverage(), found.current(), found.display());
         }
 
         void log(long version, UUID actor, Instant at, Change command, String note, boolean historyOnly) {
@@ -203,6 +335,7 @@ public class DisplayDesk {
     }
 
     private static class Board {
+        final ObjectKey material;
         final Listing listing;
         final Map<UUID, GoalRecord> records = new LinkedHashMap<>();
         final Map<Place, Timeline> positions = new HashMap<>();
@@ -210,7 +343,8 @@ public class DisplayDesk {
         final Map<EventKey, List<Evidence>> invalidTimes = new HashMap<>();
         long version;
 
-        Board(Listing listing) {
+        Board(ObjectKey material, Listing listing) {
+            this.material = material;
             this.listing = listing;
         }
 

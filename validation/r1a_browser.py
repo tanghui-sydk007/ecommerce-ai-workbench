@@ -51,7 +51,7 @@ def prepare(port, users, region, code):
         body = dict(requestId=str(uuid4()), version=state["version"], mapping="L-US", operation=operation)
         if operation == "SAVE":
             candidate = state["runs"][0]
-            body.update(draft=candidate["draft"], runId=candidate["id"])
+            body.update(draft=candidate["draft"], runId=candidate["id"], assignmentRevision=state["assignmentRevision"])
         state = demo.request(port, auditor, copies, body)
     assert not state["confirmed"] and not state["exportReady"]
     assert "15–35 mm" in state["draft"]["spec"]
@@ -65,7 +65,10 @@ def review_after_restart(browser, port, users, saved):
     review = demo.request(port, peer, demo.PRODUCT + "review?mapping=L-US")
     history = demo.request(port, peer, demo.PRODUCT + "review?mapping=H-A")
     elapsed = round((perf_counter() - start) * 1000)
-    assert state == saved
+    # The handoff leaves the author and the independent reviewer different edit grants.
+    assert set(saved["editableShops"]) == {"L-US", "L-JP"}
+    assert demo.request(port, users["EASTCS"], demo.PRODUCT + "copies?mapping=L-US") == saved
+    assert state == saved | {"editableShops": []}
     assert review["reviews"]["version"] == 2
     approved = [d for d in review["reviews"]["decisions"] if d["action"] == "APPROVE"]
     assert len(approved) == 1 and approved[0]["value"] == "[15,35]"
@@ -137,13 +140,17 @@ def revoked_shop(browser, project, port, users, merchant, saved):
         client.request("GET", url, headers=headers | {"If-None-Match": "*"})
         cached = client.getresponse()
         assert cached.status == 403 and cached.read() == b""
-    with page.expect_response("**/api/demo/" + path) as denied:
+    with page.expect_response("**" + url) as rechecked, page.expect_response("**/api/demo/" + path) as denied:
         button(page, "下载文件").first.click()
-    # The page navigates away on 403. Chromium may already have dropped its response body.
-    assert denied.value.status == 403
+    assert denied.value.status == 403 and rechecked.value.status == 403
     demo.request(port, owner, path, expected=403)
-    expect(page.locator("input[type=password]")).to_be_visible()
     expect(target).to_have_count(0)
+    expect(button(page, "下载文件")).to_have_count(0)
+    expect(page.locator("input[type=password]")).to_have_count(0)
+    # The US denial clears the old view. The same session can still open Japan.
+    button(page, "刷新").click()
+    expect(page.get_by_label("文案店铺")).to_have_value("L-JP")
+    expect(page.locator('option[value="L-US"]')).to_have_count(0)
     page.close()
     assert demo.request(port, peer, path, attachment=True) == local.read_text(encoding="utf-8")
     page = login(browser, port, owner, "goods/US-203?panel=content")
