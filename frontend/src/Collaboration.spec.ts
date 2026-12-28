@@ -494,8 +494,8 @@ it.each(['focus', 'manual', 'between', 'stale'])('引用核对返回 403，先�
   expect(api.mock.calls.every(([, init]) => init?.method === 'GET')).toBe(true)
 })
 
-it('引用页整份目录被拒后清掉原手稿，保留登录，无手稿时只重新读取原引用', async () => {
-  await withEdits()
+it.each([true, false])('引用页资料目录被拒后清除原手稿，按文案目录恢复选店（日店仍可见 %s）', async visible => {
+  const scope = await withEdits()
   await navigate(citationLink)
   api.mockClear().mockResolvedValueOnce(new Response(null, { status: 403 }))
   click('重新核对')
@@ -508,7 +508,20 @@ it('引用页整份目录被拒后清掉原手稿，保留登录，无手稿时�
   await settle()
   expect(api).toHaveBeenCalledTimes(1)
   expect(find('[data-testid=observed-value]').textContent).toBe('35 mm')
+  task = { ...task, canReadMaterials: false, editableShops: [] }
+  scope.japan = visible
+  api.mockClear()
   await navigate(goodsContent)
+  expect(editorShop().value).toBe(visible ? 'L-JP' : 'L-US')
+  expect(copyTitle()).toBe(visible ? 'L-JP 已保存' : 'L-US 已保存')
+  expect(api.mock.calls.map(([path]) => String(path).split('/').pop())).toEqual(
+    visible ? ['desk', 'copies', 'copies?mapping=L-JP'] : ['desk', 'copies'])
+  expect(api.mock.calls.every(([, init]) => init?.method === 'GET')).toBe(true)
+  scope.japan = true
+  task = { ...task, canReadMaterials: true, editableShops: scope.editableShops }
+  click('刷新')
+  await settle()
+  await chooseShop('L-US')
   expect(copyTitle()).toBe('L-US 已保存')
   await chooseShop('L-JP')
   expect(copyTitle()).toBe('L-JP 已保存')

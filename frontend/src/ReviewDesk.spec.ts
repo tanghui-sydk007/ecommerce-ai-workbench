@@ -234,6 +234,47 @@ it('试查保留旧批与新批对比，实物查询不自报批次，切店后�
   expect(find<HTMLSelectElement>('[aria-label=实物证明]').value).toBe('')
 })
 
+it('同网址跨历史只收到 popstate 时按原条目重新核权，证明被替换后须先确认', async () => {
+  await mount()
+  click('依据试查')
+  await nextTick()
+  await fill('[aria-label=查询情形]', 'OWNED')
+  await fill('[aria-label=实物证明]', 'label1')
+  click('09:06:00')
+  await nextTick()
+  const first = history.state
+  const url = location.href
+  history.pushState(null, '', '#/goods/US-103')
+  api.mockResolvedValueOnce(desk())
+  window.dispatchEvent(new HashChangeEvent('hashchange'))
+  await settle()
+  history.pushState(null, '', url)
+  api.mockResolvedValueOnce(desk()).mockResolvedValueOnce(Response.json(state()))
+  window.dispatchEvent(new HashChangeEvent('hashchange'))
+  await settle()
+  expect(history.state).not.toEqual(first)
+  click('依据试查')
+  await nextTick()
+  expect(find<HTMLSelectElement>('[aria-label=查询情形]').value).toBe('CURRENT')
+
+  const updated = state()
+  updated.proofs[0]!.id = 'replacement'
+  api.mockClear().mockResolvedValueOnce(desk()).mockResolvedValueOnce(Response.json(updated))
+  history.replaceState(first, '', url)
+  window.dispatchEvent(new PopStateEvent('popstate', { state: first }))
+  await settle()
+  expect(api.mock.calls.map(([path]) => path)).toEqual(['/api/demo/desk', '/api/demo/tasks/US-103/review'])
+  expect(find<HTMLSelectElement>('[aria-label=查询情形]').value).toBe('OWNED')
+  expect(find<HTMLInputElement>('[aria-label=查询时间]').value).toBe('2026-12-20T09:06')
+  expect(find<HTMLSelectElement>('[aria-label=实物证明]').value).toBe('')
+  await fill('[aria-label=实物证明]', 'replacement')
+  expect(button('查询依据').disabled).toBe(true)
+  click('确认查询条件')
+  await nextTick()
+  expect(button('查询依据').disabled).toBe(false)
+  expect(api).toHaveBeenCalledTimes(2)
+})
+
 it('整页重载后不从历史记录取回证明或时刻，先确认再使用新条件', async () => {
   await mount()
   click('依据试查')
