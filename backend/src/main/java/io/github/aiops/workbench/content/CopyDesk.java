@@ -106,11 +106,25 @@ public class CopyDesk {
                 "object", target.objectId(), "mapping", mapping);
     }
 
+    private static boolean supported(Listing l) {
+        return l.sku().equals("CABLE-01") && l.variant().equals("B")
+                && (l.mapping().equals("L-US") && l.market().equals("US")
+                || l.mapping().equals("L-JP") && l.market().equals("JP"));
+    }
+
+    /** A read-only projection of the SAVE requirements. The caller checks current assignment ownership. */
+    public List<String> editableShops(ObjectKey target) {
+        var editable = access.visible(target.workspace(), Field.SUMMARY, Action.EDIT);
+        if (!editable.contains(target)
+                || !access.visible(target.workspace(), Field.SUMMARY, Action.READ).contains(target)
+                || !access.visible(target.workspace(), Field.ORIGINAL, Action.READ).contains(target)) return List.of();
+        return catalog.visible(target).stream().filter(CopyDesk::supported).map(Listing::mapping)
+                .filter(mapping -> editable.contains(catalog.scope(target, mapping, Action.READ))).toList();
+    }
+
     private List<Listing> listings(ObjectKey target, boolean limited) {
         var visible = (limited ? evidence.listings(target) : catalog.visible(target)).stream()
-                .filter(l -> l.sku().equals("CABLE-01") && l.variant().equals("B")
-                        && (l.mapping().equals("L-US") && l.market().equals("US")
-                        || l.mapping().equals("L-JP") && l.market().equals("JP"))).toList();
+                .filter(CopyDesk::supported).toList();
         if (visible.isEmpty()) throw new AccessDeniedException("Unavailable");
         return visible;
     }

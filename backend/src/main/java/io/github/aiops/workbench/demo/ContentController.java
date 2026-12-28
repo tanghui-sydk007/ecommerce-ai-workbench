@@ -34,7 +34,7 @@ import org.springframework.web.bind.annotation.RestController;
 @Transactional
 class ContentController {
     record Directory(List<Catalog.Listing> listings, List<Catalog.Proof> proofs) {}
-    record CopyPage(@JsonUnwrapped CopyDesk.State state, Map<UUID, String> staff) {}
+    record CopyPage(@JsonUnwrapped CopyDesk.State state, Map<UUID, String> staff, List<String> editableShops) {}
 
     private final ProductTasks tasks;
     private final Catalog catalog;
@@ -56,7 +56,9 @@ class ContentController {
     @GetMapping("/copies")
     CopyPage read(@AuthenticationPrincipal Identity user, @PathVariable String id,
                   @RequestParam(required = false) String mapping) {
-        return new CopyPage(copies.read(tasks.read(user, id), mapping), DemoAccounts.STAFF);
+        var target = tasks.read(user, id);
+        return new CopyPage(copies.read(target, mapping), DemoAccounts.STAFF,
+                tasks.mine(user, id) ? copies.editableShops(target) : List.of());
     }
 
     @PostMapping("/copies")
@@ -67,7 +69,8 @@ class ContentController {
             case CONFIRM -> tasks.read(user, id); // Independent shop reviewer. CopyDesk checks the exact grant.
             default -> tasks.write(user, id);
         };
-        return new CopyPage(copies.apply(target, change), DemoAccounts.STAFF);
+        return new CopyPage(copies.apply(target, change), DemoAccounts.STAFF,
+                tasks.mine(user, id) ? copies.editableShops(target) : List.of());
     }
 
     @GetMapping("/copies/{mapping}/files/{fileId}")

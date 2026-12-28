@@ -32,6 +32,15 @@ public record CutoverChecklist(OffsetDateTime checkedAt, List<Shop> shops) {
             return new Shop(basis.listing(), supply, version, rows);
         }
         return new Shop(basis.listing(), supply, version, current.lines().stream().map(line -> {
+            // A blank claim has no saved references. The checklist can still show the approved
+            // replacement, without attributing it to that draft or changing its review report.
+            if (line.field().equals("spec") && draft.spec().isEmpty() && draft.feature().isEmpty()) {
+                var approved = CopyRules.references(basis.listing(), "thickness", result);
+                if (CopyTemplate.Range.common(approved) != null) {
+                    return new Row("spec", "", Action.CHANGE, "参数和卖点均为空，请补上已核准的厚度范围。",
+                            List.of(), approved);
+                }
+            }
             String text = switch (line.field()) {
                 case "title" -> draft.title();
                 case "feature" -> draft.feature();

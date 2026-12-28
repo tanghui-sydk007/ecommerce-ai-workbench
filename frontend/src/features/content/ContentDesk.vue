@@ -7,7 +7,7 @@ import CopyEditor from './CopyEditor.vue'
 import CheckReport from './CheckReport.vue'
 import CutoverPanel from './CutoverPanel.vue'
 import DisplayDesk from './DisplayDesk.vue'
-import { actorName, copy, CopySession, fields, openShop, positions, same, targets, validLine, when, type Edit, type Change, type Delivery,
+import { actorName, copy, CopySession, fields, openShop, positions, same, savedEdit, targets, validLine, when, type Edit, type Change, type Delivery,
   type Checklist, type Draft, type Field, type Run, type ShopRead, type State } from './content'
 import './content.css'
 
@@ -28,7 +28,8 @@ const inspecting = ref(false)
 const comparing = ref(false)
 const inspectedShop = ref('')
 // Reviewers share the shop preference, never the editor's in-memory draft.
-const edit = computed(() => state.value && (props.editable ? edits.get(state.value.mapping) : savedEdit(state.value)))
+const canEdit = computed(() => !!state.value && writable(state.value))
+const edit = computed(() => state.value && (canEdit.value ? edits.get(state.value.mapping) : savedEdit(state.value)))
 const dirty = computed(() => !!edit.value && !same(edit.value.base, edit.value.draft))
 const stale = computed(() => !!edit.value && edit.value.version !== state.value?.draftVersion)
 const pending = ref(false)
@@ -55,15 +56,15 @@ const released = computed(() => state.value?.exportReady && !pendingReview.value
 let turn = 0
 let loaded: Task | undefined
 
-function savedEdit(next: State): Edit {
-  return { version: next.draftVersion, draft: copy(next.draft), base: copy(next.draft) }
+function writable(next: State) {
+  return props.editable && next.editableShops.includes(next.mapping)
 }
 
 function reset(next: State) {
-  if (props.editable) edits.set(next.mapping, savedEdit(next))
+  if (writable(next)) edits.set(next.mapping, savedEdit(next))
 }
 
-function accept(next: State, saved = false) {
+function accept(next: State) {
   if (!props.session) session.observe(next)
   if (!next.listings.some(listing => listing.mapping === next.mapping)) {
     state.value = undefined
@@ -71,20 +72,20 @@ function accept(next: State, saved = false) {
     return
   }
   const local = edits.get(next.mapping)
-  if (saved || !local || same(local.base, local.draft) || same(local.draft, copy(next.draft))) reset(next)
+  if (!local || same(local.base, local.draft) || same(local.draft, copy(next.draft))) reset(next)
   session.mapping = next.mapping
   state.value = next
 }
 
 function rebase() {
-  if (!state.value || !edit.value) return
+  if (!canEdit.value || !state.value || !edit.value) return
   const local = edit.value.draft
   reset(state.value)
   edit.value.draft = local
 }
 
 function replace(draft: Draft) {
-  if (props.editable && edit.value) {
+  if (canEdit.value && edit.value) {
     edit.value.draft = draft
     edit.value.selection = undefined
   }
@@ -92,7 +93,7 @@ function replace(draft: Draft) {
 
 function adopt(run: Run, keys: Field[]) {
   const local = edit.value
-  if (!local || !run.draft || run.status !== 'READY' || busy.value || stale.value || !props.editable) return
+  if (!local || !run.draft || run.status !== 'READY' || busy.value || stale.value || !canEdit.value) return
   if (local.selection?.id !== run.id) local.selection = { id: run.id, keys: [] }
   for (const key of keys) {
     local.draft[key] = run.draft[key]
@@ -159,7 +160,8 @@ function limitShops(visible: string[]) {
 watch([() => props.task, () => props.busy, () => props.editable], ([task, isBusy, editable], [, , wasEditable]) => {
   if (loaded && (loaded.id !== task.id || loaded.owner !== task.owner || editable !== wasEditable)) {
     ++turn
-    session.limitTo([])
+    if (loaded.id !== task.id || loaded.owner !== task.owner) session.limitTo([])
+    else session.limitEdits([])
     confirmation.value?.close()
     state.value = undefined
     loaded = undefined
@@ -188,7 +190,8 @@ function review() {
 async function submit(operation: Change['operation'], runId?: string) {
   const snapshot = state.value
   const local = edit.value
-  if (busy.value || !snapshot || !local || (operation !== 'CONFIRM' && !props.editable)) return
+  if (busy.value || !snapshot || !local) return
+  if (operation !== 'CONFIRM' && (operation === 'EXPORT' ? !props.editable : !canEdit.value)) return
   if ((operation === 'GENERATE' || operation === 'TIMEOUT') && snapshot.generationBlock) return
   if (operation === 'SAVE' && (!dirty.value || stale.value || !local.draft.title.trim() ||
     !positions.every(key => validLine(local.draft[key])))) return
@@ -208,14 +211,16 @@ async function submit(operation: Change['operation'], runId?: string) {
   error.value = ''
   confirmation.value?.close()
   try {
+    const localSave = props.session ? undefined : session.saving(input)
     const result = await props.load(snapshot.mapping, input)
+    if (result) localSave?.(result)
     if (request !== turn) return
     if (!result || result.mapping !== snapshot.mapping) {
       error.value = operation === 'GENERATE' ? '生成未完成。请先审定现售批次的完整厚度范围与供货依据。'
         : '操作未完成。请先核对最新稿件与权限。'
       return
     }
-    accept(result, saving)
+    accept(result)
     notice.value = {
       GENERATE: '候选已生成，请逐段核对。',
       SAVE: '已保存并校验 v' + result.draftVersion,
@@ -286,12 +291,12 @@ async function downloadFile(item: Delivery) {
       <p v-else-if="notice" role="status" class="success">{{ notice }}</p>
       <p v-if="!state && !error" role="status">正在核对稿件与授权…</p>
       <template v-if="state && edit">
-        <p v-if="!editable" class="muted">稿件由事项处理人编辑和生成文件。获授权的同事可以单独复核本站文案。</p>
+        <p v-if="!canEdit" class="muted">本站稿件只读。有复核权的同事可以确认已保存的版本。</p>
         <p v-if="state.generationBlock" class="caution">{{ state.generationBlock }}
           <a v-if="historyLink" :href="historyLink">查看本站审定与供货</a>
         </p>
         <div class="columns">
-          <CopyEditor :key="state.mapping" :model-value="edit.draft" :state="state" :busy="busy" :editable="editable"
+          <CopyEditor :key="state.mapping" :model-value="edit.draft" :state="state" :busy="busy" :editable="canEdit"
                       :dirty="dirty" :stale="stale" @submit="submit" @reset="reset(state)" @rebase="rebase"
                       @update:model-value="replace" @adopt="adopt" />
           <div class="right">

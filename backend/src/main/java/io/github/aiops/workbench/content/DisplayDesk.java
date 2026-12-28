@@ -86,14 +86,15 @@ public class DisplayDesk {
         return state(load(material, mapping, Long.MAX_VALUE), mapping, false);
     }
 
-    /** Recheck live grants and recompute the winner. Never silently redirect a stale citation to a new value. */
+    /** Recheck live grants and the exact original. A citation must never redirect to a different step. */
     public Observation observation(ObjectKey material, String mapping, UUID reference) {
+        if (reference == null) throw new AccessDeniedException("Unavailable");
         catalog.require(material, mapping, Action.READ);
         var board = load(material, mapping, Long.MAX_VALUE).get(mapping);
         if (board == null) throw new AccessDeniedException("Unavailable");
         for (var goal : board.records.values()) {
-            var observed = goal.observation(material, board.listing);
-            if (observed != null && observed.reference().equals(reference)) return observed;
+            var observed = goal.observation(material, board.listing, reference);
+            if (observed != null) return observed;
         }
         throw new AccessDeniedException("Unavailable");
     }
@@ -192,20 +193,28 @@ public class DisplayDesk {
         }
 
         Item item(ObjectKey material, Listing listing) {
-            var observed = observation(material, listing);
+            var observed = observation(material, listing, null);
             return new Item(id, target, review.finding(), until, history,
                     observed == null ? null : observed.reference());
         }
 
-        Observation observation(ObjectKey material, Listing listing) {
-            var evidence = review.currentObservation();
-            if (until != null || evidence == null) return null;
-            // Replays use the original step, including when a goal inherits an earlier observation.
-            var step = history.stream().filter(s -> s.evidence() == evidence).findFirst().orElseThrow();
+        private UUID reference(ObjectKey material, Listing listing, Step step) {
             // Stable locator only, never an access token. Scope even identical client IDs to their ledger.
             String scope = material.merchantId() + "/" + material.storeId() + "/" + material.objectId()
                     + "/" + listing.mapping() + "/" + id + "/" + step.version();
-            UUID reference = UUID.nameUUIDFromBytes(scope.getBytes(StandardCharsets.UTF_8));
+            return UUID.nameUUIDFromBytes(scope.getBytes(StandardCharsets.UTF_8));
+        }
+
+        Observation observation(ObjectKey material, Listing listing, UUID requested) {
+            var current = review.currentObservation();
+            if (until != null || current == null) return null;
+            // The board shows the current selection. A shared link reads its own original and receipt time.
+            var step = history.stream().filter(s -> requested == null ? s.evidence() == current
+                    : review.supports(s.evidence()) && reference(material, listing, s).equals(requested))
+                    .findFirst().orElse(null);
+            if (step == null) return null;
+            var evidence = step.evidence();
+            var reference = reference(material, listing, step);
             var found = review.finding();
             return new Observation(reference, step.version(), listing, target.location(), target.locale(),
                     target.goal(), target.revision(), target.expected(), evidence.observedRevision(), evidence.method(),

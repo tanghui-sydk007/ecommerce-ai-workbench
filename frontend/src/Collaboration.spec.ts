@@ -55,7 +55,7 @@ beforeEach(() => {
   })
   task = {
     ...visibleTasks('op', 'us')[0]!, owner: 'op', revision: 2, evidenceRevision: 3,
-    canClaim: false, canReadMaterials: true, recipient: 'cs', due: '01月02日 08:00',
+    canClaim: false, canReadMaterials: true, editableShops: ['L-US', 'L-JP'], recipient: 'cs', due: '01月02日 08:00',
     history: [{ revision: 2, actor: 'op', owner: 'op', operation: 'CLAIM', reason: 'HANDOFF', at }],
     generation: { version: 0, draft: '', adoptedRunId: null, runs: [] },
   }
@@ -125,7 +125,7 @@ it('文案复核人只看到获权入口，从审定旧链接返回事项后仍�
   const toContent = links[0]!.hash
   expect(toContent).toContain('panel=content')
   api.mockResolvedValueOnce(response()).mockResolvedValueOnce(Response.json({
-    mapping: 'L-JP', version: 1, draftVersion: 1, runs: [], deliveries: [], confirmed: false,
+    mapping: 'L-JP', editableShops: [], version: 1, draftVersion: 1, runs: [], deliveries: [], confirmed: false,
     requiresReview: true, canConfirm: true, generationBlock: '当前身份仅可复核本站稿件。',
     draft: { title: '日本語', feature: '', spec: '', condition: '' },
     listings: [{ mapping: 'L-JP', sku: 'CABLE-01', variant: 'B' }],
@@ -287,6 +287,20 @@ it('仅撤编辑时仍选原店并显示只读保存稿，重新获权不恢复�
   await settle()
   expect(copyTitle()).toBe('L-JP 已保存')
   expect(button('保存并校验')).toBeDefined()
+  await chooseShop('L-US')
+  expect(copyTitle()).toBe('美店手改')
+})
+
+it('在商品资料页核实日店只读，返回文案前已恢复编辑权，仍只保留美店手改', async () => {
+  await withEdits()
+  await navigate('#/goods/US-103')
+  task = { ...task, editableShops: ['L-US'] }
+  click('刷新')
+  await settle()
+  task = { ...task, editableShops: ['L-US', 'L-JP'] }
+  await navigate(goodsContent)
+  expect(editorShop().value).toBe('L-JP')
+  expect(copyTitle()).toBe('L-JP 已保存')
   await chooseShop('L-US')
   expect(copyTitle()).toBe('美店手改')
 })

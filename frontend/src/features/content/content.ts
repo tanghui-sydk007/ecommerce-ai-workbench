@@ -9,7 +9,7 @@ export interface Edit {
 }
 
 type Shop = { mapping: string }
-export type ShopDirectory = { listings: Shop[] } | { shops: { listing: Shop }[] } | { coverage: { listing: Shop }[] }
+export type ShopDirectory = { listings: Shop[], editableShops?: string[] } | { shops: { listing: Shop }[] } | { coverage: { listing: Shop }[] }
 
 // One assignment, including read-only reviewers. Only the editor populates edits.
 export class CopySession {
@@ -21,6 +21,33 @@ export class CopySession {
     const listings = 'listings' in page ? page.listings
       : ('shops' in page ? page.shops : page.coverage).map(row => row.listing)
     this.limitTo(listings.map(l => l.mapping))
+    if ('editableShops' in page && page.editableShops) this.limitEdits(page.editableShops)
+  }
+
+  limitEdits(allowed: string[]) {
+    for (const key of this.edits.keys()) if (!allowed.includes(key)) this.edits.delete(key)
+  }
+
+  // This callback belongs to one SAVE, independent of the life of its editor.
+  // null means this write was forbidden, not that reading the shop was forbidden.
+  saving(change?: Change) {
+    if (change?.operation !== 'SAVE' || !change.draft) return
+    const { mapping, draft, version } = change
+    const edit = this.edits.get(mapping)
+    if (!edit) return
+    return (page: State | null) => {
+      if (this.edits.get(mapping) !== edit) return
+      if (!page) {
+        this.edits.delete(mapping)
+        return
+      }
+      if (page.mapping !== mapping || !page.draft || page.version !== version + 1 ||
+          page.draftVersion !== edit.version + 1 || !page.editableShops.includes(mapping)) return
+      const saved = savedEdit(page)
+      // Use the canonical server text. Retain any edits made after dispatch.
+      if (!same(edit.draft, draft)) saved.draft = edit.draft
+      this.edits.set(mapping, saved)
+    }
   }
 
   discard(mapping?: string) {
@@ -35,7 +62,7 @@ export class CopySession {
     // historical or packaging listing in the review directory.
     for (const mapping of visible) this.excluded.delete(mapping)
     for (const mapping of Object.keys(targets)) if (!visible.includes(mapping)) this.excluded.add(mapping)
-    for (const key of this.edits.keys()) if (!visible.includes(key)) this.edits.delete(key)
+    this.limitEdits(visible)
     if (this.mapping && !visible.includes(this.mapping)) this.mapping = undefined
   }
 }
@@ -130,6 +157,7 @@ export interface Delivery {
 }
 export interface State {
   mapping: string
+  editableShops: string[]
   version: number
   draftVersion: number
   draft: Draft | null
@@ -156,6 +184,9 @@ export interface Change {
 
 export function copy(draft: Draft | null): Draft {
   return draft ? { ...draft } : { title: '', feature: '', spec: '', condition: '' }
+}
+export function savedEdit(next: State): Edit {
+  return { version: next.draftVersion, draft: copy(next.draft), base: copy(next.draft) }
 }
 export function same(left: Draft, right: Draft) {
   return positions.every(field => left[field] === right[field])

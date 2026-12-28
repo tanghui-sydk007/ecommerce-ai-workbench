@@ -80,12 +80,18 @@ const tabModule = computed(() => {
 const ticket = computed(() => desk.value?.tasks.find(t => t === current.value))
 const product = computed(() => ticket.value?.workspace === 'goods' ? ticket.value : undefined)
 const assignmentKey = computed(() => JSON.stringify([desk.value?.merchant, member.value, product.value?.id,
-  product.value?.owner, product.value?.revision, product.value?.canReadMaterials]))
-const productKey = computed(() => [assignmentKey.value, route.value.mapping, route.value.history, route.value.owned].join('-'))
+  product.value?.owner, product.value?.revision]))
+const productKey = computed(() => [assignmentKey.value, product.value?.canReadMaterials,
+  route.value.mapping, route.value.history, route.value.owned].join('-'))
 const materials = computed(() => product.value?.canReadMaterials ? product.value : undefined)
 // Listing visibility belongs to the assignment. Only its editor carries drafts between panels.
 const shopsInTask = ref(new CopySession())
 watch([assignmentKey, () => !!route.value.target], () => { shopsInTask.value = new CopySession() })
+watch(product, task => {
+  // A material grant can change while the same reviewer still has both copy shops.
+  if (task) shopsInTask.value.limitEdits(task.canReadMaterials && task.owner === desk.value?.actor
+    ? task.editableShops ?? [] : [])
+})
 const reviewLink = computed(() => materials.value && recordLink(materials.value, route.value) + '&panel=review')
 const importsLink = computed(() => materials.value && recordLink(materials.value, route.value) + '&panel=imports')
 
@@ -93,12 +99,16 @@ const importsLink = computed(() => materials.value && recordLink(materials.value
 // Never use that response to modify a new assignment, even if the same task is reopened.
 async function shopPage<T extends ShopDirectory>(task: Ticket,
     name: 'copies' | 'review' | 'decisions' | 'supply' | 'display' | 'cutover' | 'questions',
-    mapping?: string, change?: object) {
+    mapping?: string, change?: object, settleSave?: (page: T | null) => void) {
   const shops = shopsInTask.value
   let denied = false
   const page = await resource<T>(task, name, change, change ? undefined : mapping, {
-    accept: result => shops.observe(result),
+    accept: result => {
+      shops.observe(result)
+      settleSave?.(result)
+    },
     denied: () => {
+      if (change) return settleSave?.(null)
       shops.discard(mapping)
       denied = true
     },
@@ -131,7 +141,7 @@ async function loadImports(body?: Submission) {
 
 async function loadCopies(mapping?: string, change?: CopyChange) {
   if (!product.value) return
-  return shopPage<CopyState>(product.value, 'copies', mapping, change)
+  return shopPage<CopyState>(product.value, 'copies', mapping, change, shopsInTask.value.saving(change))
 }
 
 async function loadChecklist() {

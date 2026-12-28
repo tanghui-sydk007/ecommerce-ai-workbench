@@ -119,9 +119,10 @@ class DisplayDeskIT extends R1aFixture {
         var original = desk.observation(target, JP, first.items().getFirst().observationRef());
         var second = record(first, new Evidence(Kind.OBSERVATION, Method.MANUAL, "另一份核对", "other", "2",
                 "合成归档/另一份", JP, "JP", "ja-JP", "CABLE-01", "B", IMAGE, "V2",
-                at("11:00").replace("11:00:00+09:00", "10:00:00+08:00"), at("11:06"), "35 mm", Coverage.CLEAR, null));
+                DAY.required("day").asString() + "T10:00:00+08:00", at("11:06"), "35 mm", Coverage.CLEAR, null));
         var current = second.items().getFirst().observationRef();
         assertNotEquals(original.reference(), current);
+        assertThrows(AccessDeniedException.class, () -> desk.observation(target, JP, null));
         login(auditor);
         assertEquals(original, desk.observation(target, JP, original.reference()));
         assertEquals(second.version(), desk.observation(target, JP, current).version());

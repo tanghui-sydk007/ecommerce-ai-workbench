@@ -35,6 +35,7 @@ export interface Ticket extends Task {
   evidenceRevision: number
   canClaim: boolean
   canReadMaterials: boolean
+  editableShops?: string[]
   recipient: Operator | null
   history: Assignment[]
   generation: {
@@ -140,7 +141,7 @@ export function useDesk() {
       // A denied shop or artifact does not invalidate the session. Never replay a write.
       if (response.status === 403 && onDenied) {
         onDenied()
-        return false
+        if (!body) return false
       }
       if (readArtifact && [403, 409].includes(response.status)) return false
       if (!body && response.status === 400) {
@@ -210,7 +211,7 @@ export function useDesk() {
       // Reconcile an accepted response before releasing the write lock or rechecking on focus.
       scope?.accept(data)
       result = data
-    }, body, undefined, 'main', body ? undefined : scope?.denied)
+    }, body, undefined, 'main', scope?.denied)
     return result
   }
 

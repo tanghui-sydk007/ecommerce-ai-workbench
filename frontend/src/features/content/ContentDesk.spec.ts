@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { Task } from '../desk/model'
 import { displayKey } from './display'
 import ContentDesk from './ContentDesk.vue'
-import { parseDraft, type Change, type Checklist, type Draft, type Run, type State } from './content'
+import { CopySession, parseDraft, savedEdit, type Change, type Checklist, type Draft, type Run, type State } from './content'
 
 const original: Task = {
   id: 'US-103', workspace: 'goods', shop: 'us', owner: 'op', kind: '规格差异',
@@ -34,7 +34,7 @@ const delivery = { id: 'file', name: 'US-v1.txt', at, draftVersion: 1, available
   actorId: 'writer', readers: [] as string[], affectedFields: [], report: readyReport }
 function snapshot(overrides: Partial<State> = {}): State {
   return {
-    mapping: 'L-US', version: 1, draftVersion: 1, draft: { ...english }, report: readyReport,
+    mapping: 'L-US', editableShops: ['L-US', 'L-JP'], version: 1, draftVersion: 1, draft: { ...english }, report: readyReport,
     staff: { writer: '林夏', customerService: '陈默' }, savedReport: readyReport,
     confirmed: false, requiresReview: true, canConfirm: true, generationBlock: '', exportReady: overrides.confirmed ?? false,
     runs: [], deliveries: [],
@@ -42,6 +42,26 @@ function snapshot(overrides: Partial<State> = {}): State {
     ...overrides,
   }
 }
+it('保存结果只更新原店原版的基线，保留发出后新写的字，不能清除重新建的编辑', () => {
+  const session = new CopySession()
+  const local = savedEdit(snapshot())
+  session.edits.set('L-US', local)
+  local.draft.title = '改稿  '
+  const settleSave = session.saving({ mapping: 'L-US', version: 1, operation: 'SAVE',
+    requestId: 'one', draft: { ...local.draft }, runId: null })!
+  local.draft.title = '又改了一处'
+  const saved = snapshot({ version: 2, draftVersion: 2, draft: { ...english, title: '改稿' } })
+  settleSave({ ...saved, mapping: 'L-JP' })
+  settleSave({ ...saved, version: 3 })
+  expect(session.edits.get('L-US')).toBe(local)
+  settleSave(saved)
+  expect(session.edits.get('L-US')).toMatchObject({ version: 2, base: { title: '改稿' }, draft: { title: '又改了一处' } })
+  const replacement = savedEdit(saved)
+  session.edits.set('L-US', replacement)
+  settleSave(null)
+  expect(session.edits.get('L-US')).toBe(replacement)
+})
+
 const task = shallowRef(original)
 const load = vi.fn<(mapping?: string, change?: Change) => Promise<State | undefined>>()
 const download = vi.fn<(mapping: string, id: string, name: string) => Promise<boolean>>()
@@ -53,6 +73,7 @@ const click = (label: string) => button(label)!.click()
 const textarea = (label: string) => find<HTMLTextAreaElement>('textarea[aria-label="' + label + '"]')
 const settle = () => new Promise(resolve => setTimeout(resolve, 0))
 let app: ReturnType<typeof createApp>
+let mounted = false
 
 beforeEach(() => {
   task.value = original
@@ -66,7 +87,8 @@ beforeEach(() => {
   }))
 })
 afterEach(() => {
-  app.unmount()
+  if (mounted) app.unmount()
+  mounted = false
   document.body.replaceChildren()
   load.mockReset()
   download.mockReset()
@@ -76,6 +98,7 @@ afterEach(() => {
 async function mount(data = snapshot()) {
   load.mockResolvedValueOnce(data)
   app.mount(document.body)
+  mounted = true
   await settle()
 }
 async function type(label: string, text: string) {
