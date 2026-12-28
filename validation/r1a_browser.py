@@ -51,7 +51,7 @@ def prepare(port, users, region, code):
         body = dict(requestId=str(uuid4()), version=state["version"], mapping="L-US", operation=operation)
         if operation == "SAVE":
             candidate = state["runs"][0]
-            body.update(draft=candidate["draft"], runId=candidate["id"])
+            body.update(draft=candidate["draft"], runId=candidate["id"], assignmentRevision=state["assignmentRevision"])
         state = demo.request(port, auditor, copies, body)
     assert not state["confirmed"] and not state["exportReady"]
     assert "15–35 mm" in state["draft"]["spec"]

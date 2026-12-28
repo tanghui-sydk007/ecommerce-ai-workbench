@@ -156,6 +156,7 @@ export interface Delivery {
   report: Report
 }
 export interface State {
+  assignmentRevision: number
   mapping: string
   editableShops: string[]
   version: number
@@ -174,6 +175,7 @@ export interface State {
   listings: { mapping: string, sku: string, variant: string, market: string }[]
 }
 export interface Change {
+  assignmentRevision?: number
   requestId: string
   mapping: string
   version: number

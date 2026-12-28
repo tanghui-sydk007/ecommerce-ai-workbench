@@ -34,7 +34,7 @@ const delivery = { id: 'file', name: 'US-v1.txt', at, draftVersion: 1, available
   actorId: 'writer', readers: [] as string[], affectedFields: [], report: readyReport }
 function snapshot(overrides: Partial<State> = {}): State {
   return {
-    mapping: 'L-US', editableShops: ['L-US', 'L-JP'], version: 1, draftVersion: 1, draft: { ...english }, report: readyReport,
+    assignmentRevision: 2, mapping: 'L-US', editableShops: ['L-US', 'L-JP'], version: 1, draftVersion: 1, draft: { ...english }, report: readyReport,
     staff: { writer: '林夏', customerService: '陈默' }, savedReport: readyReport,
     confirmed: false, requiresReview: true, canConfirm: true, generationBlock: '', exportReady: overrides.confirmed ?? false,
     runs: [], deliveries: [],

@@ -206,6 +206,7 @@ async function submit(operation: Change['operation'], runId?: string) {
   const saving = operation === 'SAVE'
   const input: Change = {
     requestId: crypto.randomUUID(), mapping: snapshot.mapping, version: snapshot.version, operation,
+    ...(saving && { assignmentRevision: snapshot.assignmentRevision }),
     draft: saving ? copy(local.draft) : null, runId: saving ? adoption(snapshot, local) : runId ?? null,
   }
   pending.value = true

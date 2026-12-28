@@ -87,7 +87,7 @@ it.each(['denied', 'removed', 'allowed'])('同店第二条文案引用返回 %s 
   records.reviews.decisions = [old, current]
   await mount(records)
   const traces = () => [...document.querySelectorAll('button')].filter(b => b.textContent === '查看文案引用')
-  const copy = { mapping: 'L-US', listings: records.listings, deliveries: [], draft: null }
+  const copy = { assignmentRevision: ticket.revision, mapping: 'L-US', listings: records.listings, deliveries: [], draft: null }
   api.mockResolvedValueOnce(Response.json(copy))
   traces()[0]!.click()
   await settle()

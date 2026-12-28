@@ -102,13 +102,20 @@ const importsLink = computed(() => materials.value && recordLink(materials.value
 
 // Capture the assignment at dispatch. A panel can disappear while its write settles.
 // Never use that response to modify a new assignment, even if the same task is reopened.
-async function shopPage<T extends ShopDirectory>(task: Ticket,
+async function shopPage<T extends ShopDirectory & { assignmentRevision?: number }>(task: Ticket,
     name: 'copies' | 'review' | 'decisions' | 'supply' | 'display' | 'cutover' | 'questions',
     mapping?: string, change?: object, settleSave?: (page: T | null) => void) {
   const shops = shopsInTask.value
   let denied = false
+  let mismatch = false
   const page = await resource<T>(task, name, change, change ? undefined : mapping, {
     accept: result => {
+      // Shop switches can bypass the desk, and handoff can occur between two reads.
+      // A different assignment must not update this session's grants, drafts or pending save.
+      if (name === 'copies' && result.assignmentRevision !== task.revision) {
+        mismatch = true
+        return
+      }
       shops.observe(result)
       settleSave?.(result)
     },
@@ -119,6 +126,11 @@ async function shopPage<T extends ShopDirectory>(task: Ticket,
     },
   })
   if (shops !== shopsInTask.value || task !== product.value) return
+  if (mismatch) {
+    // Rebuild from the authoritative ticket only when it has advanced. Never replay a write.
+    if (page?.assignmentRevision && page.assignmentRevision > task.revision && !checking.value) await reload()
+    return
+  }
   return denied ? null : page
 }
 
