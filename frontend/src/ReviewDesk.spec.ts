@@ -230,7 +230,51 @@ it('试查保留旧批与新批对比，实物查询不自报批次，切店后�
   ])
   expect(find<HTMLSelectElement>('[aria-label=店铺映射]').value).toBe('L-JP')
   expect(find('.lookup-result')).toBeNull()
-  expect(find<HTMLSelectElement>('[aria-label=实物证明]')?.value).toBeFalsy()
+  expect(find<HTMLSelectElement>('[aria-label=查询情形]').value).toBe('OWNED')
+  expect(find<HTMLSelectElement>('[aria-label=实物证明]').value).toBe('')
+})
+
+it.each([true, false])('回焦后保持已售实物，只保留当前店仍可核对的原证明（仍有效 %s）', async valid => {
+  await mount()
+  click('依据试查')
+  await nextTick()
+  await fill('[aria-label=查询情形]', 'OWNED')
+  await fill('[aria-label=实物证明]', 'label1')
+  const fresh = state()
+  if (!valid) fresh.proofs[0]!.id = 'different'
+  api.mockResolvedValueOnce(desk()).mockResolvedValueOnce(Response.json(fresh))
+  window.dispatchEvent(new Event('focus'))
+  await settle()
+  expect(find<HTMLSelectElement>('[aria-label=查询情形]').value).toBe('OWNED')
+  expect(find<HTMLSelectElement>('[aria-label=实物证明]').value).toBe(valid ? 'label1' : '')
+  expect(find('.lookup-result')).toBeNull()
+  click('09:06:00')
+  await nextTick()
+  api.mockResolvedValueOnce(Response.json({ mapping: 'L-US', use: 'OWNED', at: switchAt, attribute: 'thickness',
+    purpose: 'ANSWER', proofId: valid ? 'label1' : null, lots: valid ? ['LOT-1'] : [], decisions: valid ? [old] : [],
+    pending: valid ? '' : '待核' }))
+  click('查询依据')
+  await settle()
+  expect(payload()).toMatchObject({ mapping: 'L-US', use: 'OWNED', at: switchAt, proofId: valid ? 'label1' : null })
+})
+
+it('交接再领后按手选店铺重读，不能把入口店铺的同名证明带过来', async () => {
+  history.replaceState(null, '', '/?demo=1#/goods/US-103?panel=review&mapping=L-US&use=OWNED')
+  await mount()
+  const japan = { ...state(), mapping: 'L-JP', proofs: [{ ...state().proofs[0]!, id: 'jp', mapping: 'L-JP' }] }
+  api.mockResolvedValueOnce(Response.json(state())).mockResolvedValueOnce(Response.json(japan))
+  await fill('[aria-label=店铺映射]', 'L-JP')
+  await settle()
+  expect(find<HTMLSelectElement>('[aria-label=店铺映射]').value).toBe('L-JP')
+  await fill('[aria-label=实物证明]', 'jp')
+  api.mockResolvedValueOnce(desk([{ ...ticket, revision: ticket.revision + 3 }]))
+    .mockResolvedValueOnce(Response.json(state())).mockResolvedValueOnce(Response.json(japan))
+  click('刷新')
+  await settle()
+  expect(api.mock.lastCall![0]).toBe('/api/demo/tasks/US-103/review?mapping=L-JP')
+  expect(find<HTMLSelectElement>('[aria-label=店铺映射]').value).toBe('L-JP')
+  expect(find<HTMLSelectElement>('[aria-label=查询情形]').value).toBe('OWNED')
+  expect(find<HTMLSelectElement>('[aria-label=实物证明]').value).toBe('jp')
 })
 
 it('追溯纠错绑定原决定和旧批，另一个批次仅提供修订证据', async () => {
