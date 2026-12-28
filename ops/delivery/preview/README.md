@@ -33,7 +33,20 @@ python3 -I -B ops/delivery/preview/check_release.py rollback \
 
 只有与源码和清单相符的 `BOOT-INF/classes/` 资源可以通过。外层 JAR 根目录和 `BOOT-INF/lib/` 下每个依赖都是独立来源。若它们在上述目录带入 SQL，即便同名同内容也停止换版。依赖无法检查时同样停止。其他目录的 SQL 不属于这两处加载范围。
 
-不支持散装类目录替代标准包、手工重排依赖、缺少资源目录项或额外配置覆盖。核对包内两份应用配置，仅支持当前角色占位符与演示配置中可选的 `spring.flyway.out-of-order=true`。预览进程须保持自动迁移关闭。交付前另核启动参数、环境、挂载和经审查的适配器代码，确认没有改变加载范围。任何一项无法确认即停止。文件一致无法证明数据库历史、乱序升级或旧程序回读兼容。
+不支持散装类目录替代标准包、手工重排依赖、缺少资源目录项或额外配置覆盖。预览进程须保持自动迁移关闭。交付前另核启动参数、环境、挂载和经审查的适配器代码，确认没有改变加载范围。任何一项无法确认即停止。文件一致无法证明数据库历史、乱序升级或旧程序回读兼容。
+
+## 启动前检查
+
+基础配置 `application.properties` 必须声明且仅声明一次 `spring.flyway.placeholders.runtimeRole=${spring.datasource.username}`。注释、空值、其他绑定及仅在演示配置声明均不满足要求。`application-demo.properties` 可另设 `spring.flyway.out-of-order=true`。检查器支持本项目的单行属性格式，键值以 `=` 或 `:` 分隔。转义、续行、多文档和无法确认的覆盖配置均停止。先核对源码，再核对包内配置和 Boot 实际加载的属性。
+
+按 Java 进程的工作目录检查外部配置。该目录的 `application*.properties`、对应的 YAML 或 `config/` 等可能覆盖包内设置。发现后应停止，核对来源并重新验证，不能从另一个目录的检查结果推断安全。
+
+| 启动入口 | 检查的工作目录 |
+| --- | --- |
+| `tools/dev.py` 的 `run`、`demo`、`foundation`、`dev` 和 `validation/case_corrections.py` | 项目根目录 |
+| `verify` 的 Maven 集成测试 | 隔离副本的 `backend/` |
+| `verify` 的成品验收和其他通过 `smoke.running` 启动的浏览器验收 | 实际 JAR 所在目录，每次启动前重查 |
+| 独立适配器的 `preview` 核对 | 预览组装目录 `$STAGE` |
 
 ## 适配器接入点
 

@@ -36,6 +36,15 @@ def check_contents(resources, jar, approved, previous=None):
 
 
 class PreviewTest(unittest.TestCase):
+    def test_required_role_is_unambiguous_in_base_settings(self):
+        role = b"spring.flyway.placeholders.runtimeRole=${spring.datasource.username}"
+        check_release.check_settings("application.properties", b"# base\r\n" + role.replace(b"=", b" : ") + b"\r\n")
+        check_release.check_settings("application-demo.properties", b"spring.flyway.out-of-order=true\n")
+        for extra in (role, b"spring.flyway.locations=classpath:other", b"spring.config.import=other",
+                      b"#---", b"spring.application.name=test\\\ncontinued"):
+            with self.subTest(extra=extra), self.assertRaises(ValueError):
+                check_release.check_settings("application.properties", role + b"\n" + extra)
+
     def setUp(self):
         work = tempfile.TemporaryDirectory()
         self.addCleanup(work.cleanup)

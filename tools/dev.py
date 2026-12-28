@@ -78,15 +78,16 @@ def copy_sources(src, dest):
 
 
 def build(root, env, db=None):
-    check_release.check_working_directory(root)
-    scripts = check_release.source_inventory(root / RESOURCES)
+    # Local launchers run from root. Verification runs Maven in backend/ and the JAR beside itself.
+    check_release.check_working_directory(root if db is None else root / "backend")
+    scripts = check_release.check_sources(root / RESOURCES)
     toolchain.install(env, root, clean=True)
     for task in ("check", "build"):
         execute([toolchain.npm(), "run", task], env, root / "frontend")
     profile = "-Pweb,integration" if db is not None else "-Pweb"
     execute([*toolchain.maven(env, root), profile, "clean", "verify"], env | (db or {}), root / "backend")
     jar = root / JAR
-    check_jar(jar, root=root, env=env, before=scripts)
+    check_jar(jar, root=root, cwd=root if db is None else None, env=env, before=scripts)
     if db is not None:
         # Use verify's own artifact and a clean environment without the service settings.
         execute([sys.executable, "-I", "-B", "-X", "utf8",
@@ -94,7 +95,8 @@ def build(root, env, db=None):
     return jar
 
 
-def check_jar(jar, *, root=None, env=None, before=None):
+def check_jar(jar, *, root=None, cwd=None, env=None, before=None):
+    """Acceptance defaults to smoke.running's cwd. Project launchers specify their actual cwd."""
     required = {"static/index.html", "application.properties", "db/migration/V1__enable_btree_gist.sql"}
     try:
         with ZipFile(jar) as archive:
@@ -103,7 +105,7 @@ def check_jar(jar, *, root=None, env=None, before=None):
     except (BadZipFile, FileNotFoundError) as exc:
         raise RuntimeError("找不到完整的同源 JAR，请先运行 python tools/dev.py build") from exc
     root = root or ROOT
-    check_release.check_working_directory(root)
+    check_release.check_working_directory(smoke.working_directory(jar) if cwd is None else cwd)
     resources = root / RESOURCES
     scripts = check_release.source_inventory(resources)
     if before is not None and scripts != before:
@@ -199,7 +201,10 @@ def export_coverage_reports(root, report_dir):
 def verify(root, env, *, external=False, report_dir=None):
     """Build into a fresh directory, leaving this exact JAR and its test reports for the caller."""
     # copytree dereferences links, so check before copying or starting temporary services.
-    check_release.source_inventory(ROOT / RESOURCES)
+    check_release.check_sources(ROOT / RESOURCES)
+    for cwd in (root / "backend", smoke.working_directory(root / JAR)):
+        if cwd.exists():
+            check_release.check_working_directory(cwd)
     with services.connection(env, verify=True, external=external) as db:
         copy_sources(ROOT, root)
         jar = build(root, env, db)
@@ -245,10 +250,13 @@ def main(argv=None):
             raise ValueError("前端和 Java 服务不能使用相同端口")
         for name, selected in (("SERVER_PORT", port), ("WORKBENCH_WEB_PORT", web)):
             require_free(name, selected)
+        check_release.check_working_directory(ROOT)
+        check_release.check_sources(ROOT / RESOURCES)
         toolchain.install(env, ROOT, clean=False)
         classpath = compile_backend(env)
+        check_release.check_sources(ROOT / "backend/target/classes")
     elif skip:
-        check_jar(ROOT / JAR, env=env)
+        check_jar(ROOT / JAR, cwd=ROOT, env=env)
     else:
         build(ROOT, env)
     with services.connection(env, verify=args.command in ("demo", "foundation"), external=args.external) as db:

@@ -27,7 +27,7 @@ def start_app(jar, runtime, port):
 
 def run(jar: Path, chromium: str | None, env: dict) -> None:
     """Execute full PRD 5.4 isolated runtime + Chrome/Playwright E2E acceptance."""
-    dev.check_jar(jar)
+    dev.check_jar(jar, cwd=ROOT)
     settings = demo.settings()
     op_token = settings["WORKBENCH_DEMO_EASTOP"]
     cs_token = settings["WORKBENCH_DEMO_EASTCS"]

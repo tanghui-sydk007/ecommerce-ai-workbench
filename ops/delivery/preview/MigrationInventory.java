@@ -76,11 +76,13 @@ class MigrationInventory extends JarLauncher {
         try (var in = loader.getResourceAsStream(file)) {
             settings.load(in);
         }
+        boolean base = file.equals("application.properties");
+        if (base) require(settings.containsKey("spring.flyway.placeholders.runtimeRole"));
         for (var key : settings.stringPropertyNames()) {
             var normalized = key.toLowerCase(java.util.Locale.ROOT).replaceAll("[^a-z0-9]", "");
             if (normalized.startsWith("springflyway")) {
                 var value = settings.getProperty(key);
-                require((key.equals("spring.flyway.placeholders.runtimeRole")
+                require((base && key.equals("spring.flyway.placeholders.runtimeRole")
                         && value.equals("${spring.datasource.username}"))
                         || (file.equals("application-demo.properties")
                         && key.equals("spring.flyway.out-of-order") && value.equals("true")));

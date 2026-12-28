@@ -7,7 +7,12 @@ import json
 from pathlib import Path
 import socket
 import subprocess
+import sys
 import time
+from zipfile import ZipFile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ops/delivery"))
+from preview import check_release
 
 HOST = "127.0.0.1"
 START_TIMEOUT = 60
@@ -78,14 +83,23 @@ def _check_home(port):
             raise RuntimeError(f"JAR 首页资源为空或类型错误，路径为 {path.partition('?')[0]}")
 
 
+def working_directory(jar: Path) -> Path:
+    return jar.resolve().parent
+
+
 @contextmanager
 def running(jar: Path, java: str, env: dict[str, str]):
     jar = jar.resolve()
+    cwd = working_directory(jar)
+    # A browser check can start the same package more than once. Check again at each launch.
+    check_release.check_working_directory(cwd)
+    with ZipFile(jar) as archive:
+        check_release.check_packaged_settings(archive)
     with socket.socket() as listener:
         listener.bind((HOST, 0))
         port = listener.getsockname()[1]
     command = [java, "-jar", str(jar), f"--server.address={HOST}", f"--server.port={port}"]
-    process = subprocess.Popen(command, cwd=jar.parent, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    process = subprocess.Popen(command, cwd=cwd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         _wait_for_readiness(process, port)
         yield port

@@ -16,6 +16,7 @@ CLASSES = "BOOT-INF/classes/"
 LIB = "BOOT-INF/lib/"
 CONFIG = ("application.properties", "application-demo.properties")
 CONFIG_PATHS = ("application.", "application-", "config/", "loader.properties", "flyway.conf")
+ROLE = "spring.flyway.placeholders.runtimeRole"
 
 
 def is_script(name):
@@ -122,8 +123,54 @@ def source_inventory(resources):
 
 def check_working_directory(root):
     # Boot also searches the launch directory and its config/ subtree.
-    if any(p.name == "config" or p.name.startswith(CONFIG_PATHS) for p in root.iterdir()):
+    if any(p.name.lower() == "config" or p.name.lower().startswith(CONFIG_PATHS) for p in root.iterdir()):
         raise ValueError("External launch configuration is not supported")
+
+
+def check_settings(name, data):
+    """Check the project's simple properties format before a build can use any services."""
+    # Do not guess how escapes, continuations or multi-document settings will bind.
+    seen = set()
+    for raw in re.split(r"\r\n?|\n", data.decode("utf-8")):
+        line = raw.lstrip(" \t\f")
+        if line.startswith(("#---", "!---")):
+            raise ValueError("Unsupported multi-document configuration")
+        if not line or line.startswith(("#", "!")):
+            continue
+        entry = re.fullmatch(r"([a-zA-Z0-9._\[\]-]+)[ \t\f]*[=:][ \t\f]*(.*)", line)
+        if not entry or "\\" in line:
+            raise ValueError("Unsupported application configuration syntax")
+        key, value = entry.groups()
+        normalized = re.sub("[^a-z0-9]", "", key.lower())
+        if normalized.startswith(("springconfig", "springprofiles")):
+            raise ValueError("Unsupported configuration override")
+        if not normalized.startswith("springflyway"):
+            continue
+        if key in seen or not (
+                (name == CONFIG[0] and key == ROLE and value == "${spring.datasource.username}")
+                or (name == CONFIG[1] and key == "spring.flyway.out-of-order" and value == "true")):
+            raise ValueError("Unexpected Flyway configuration")
+        seen.add(key)
+    if name == CONFIG[0] and ROLE not in seen:
+        raise ValueError("Missing required Flyway runtimeRole in application.properties")
+
+
+def check_sources(resources):
+    scripts = source_inventory(resources)
+    for name in CONFIG:
+        check_settings(name, (resources / name).read_bytes())
+    return scripts
+
+
+def check_packaged_settings(archive, resources=None):
+    names = archive.namelist()
+    for name in CONFIG:
+        if names.count(CLASSES + name) != 1:
+            raise ValueError("Missing or duplicate application configuration")
+        data = archive.read(CLASSES + name)
+        check_settings(name, data)
+        if resources is not None and data != (resources / name).read_bytes():
+            raise ValueError("Configuration changed")
 
 
 def check_dependency(archive, entry):
@@ -215,10 +262,7 @@ def check_layout(archive, resources):
     index = archive.read("BOOT-INF/classpath.idx").decode().splitlines()
     if sorted(index) != sorted(libs):
         raise ValueError("Unconfirmed Boot classpath")
-    for item in CONFIG:
-        if (CLASSES + item not in names
-                or archive.read(CLASSES + item) != (resources / item).read_bytes()):
-            raise ValueError("Configuration changed")
+    check_packaged_settings(archive, resources)
 
 
 def check_runtime(archive, jar, expected, java, guests):

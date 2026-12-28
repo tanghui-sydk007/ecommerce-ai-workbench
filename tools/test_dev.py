@@ -45,6 +45,7 @@ class LauncherTest(unittest.TestCase):
             (jar.parent / "application.properties").write_text("spring.flyway.sql-migration-prefix=Z\n")
             with self.assertRaises(ValueError):
                 dev.check_jar(jar)
+            dev.check_jar(jar, cwd=dev.ROOT)
 
     def test_migration_links_stop_before_build_or_verification_copy(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -238,7 +239,7 @@ class LauncherTest(unittest.TestCase):
             connection.return_value.__enter__.return_value = {}
             dev.main(["run", "--skip-build"])
             check.assert_called_once_with({}, docker=True, runtime_only=True)
-            check_jar.assert_called_once_with(dev.ROOT / dev.JAR, env={})
+            check_jar.assert_called_once_with(dev.ROOT / dev.JAR, cwd=dev.ROOT, env={})
             build.assert_not_called()
             self.assertEqual(launch.call_args.args[1]["SERVER_ADDRESS"], "127.0.0.1")
             self.assertEqual(launch.call_args.args[1]["SERVER_PORT"], "18333")
