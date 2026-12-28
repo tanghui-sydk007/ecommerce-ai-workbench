@@ -21,6 +21,7 @@ import io.github.aiops.workbench.content.DisplaySource.Media;
 import io.github.aiops.workbench.content.DisplaySource.Target;
 import io.github.aiops.workbench.content.DisplaySource.Position;
 import io.github.aiops.workbench.facts.Catalog;
+import io.github.aiops.workbench.facts.FactSupply;
 import io.github.aiops.workbench.security.AccessControl;
 import io.github.aiops.workbench.security.AccessControl.Action;
 import io.github.aiops.workbench.security.AccessControl.Field;
@@ -33,7 +34,7 @@ import org.springframework.stereotype.Component;
 @Component
 @Profile("demo")
 record UsDisplay(DemoAccounts accounts, Catalog catalog, AccessControl access, DisplayDesk display,
-                 Assignments assignments, CopyRules rules, Clock clock)
+                 Assignments assignments, CopyRules rules, FactSupply windows, Clock clock)
         implements CorrectionDesk.LinkedDisplay {
     static final String MAPPING = "L-US";
     static final Position POSITION = new Position(Media.IMAGE, "image-2", "40,80,310,90");
@@ -44,18 +45,29 @@ record UsDisplay(DemoAccounts accounts, Catalog catalog, AccessControl access, D
     record Supply(String lot, String expected, Instant since, long version, String gap) {
         boolean ready() { return gap == null; }
 
-        String key() { return CorrectionRules.normalizeGoalKey(GOAL + version + "/" + expected); }
+        // A bounded change can leave two fragments of the same supply event.
+        // The right fragment starts a new obligation even if the lot and limit return.
+        String key() {
+            return ready() ? CorrectionRules.normalizeGoalKey(GOAL + version + "/" + since + "/" + lot + "/" + expected)
+                    : null;
+        }
 
         boolean matches(String key, String batch, String value, Instant start) {
-            // Older links have no window version. They still require an exact live lot, value and start.
-            return ready() && (key().equals(key) || LEGACY_GOAL.equals(key))
-                    && lot.equals(batch) && expected.equals(value) && since.equals(start);
+            if (!ready() || !lot.equals(batch) || !expected.equals(value) || !since.equals(start)) return false;
+            return key().equals(key) || LEGACY_GOAL.equals(key)
+                    || CorrectionRules.normalizeGoalKey(GOAL + version + "/" + expected).equals(key);
         }
 
         Target suggestion() {
             return ready() ? new Target(POSITION, LOCALE, lot + "-v" + version, expected,
                     "现售 " + lot + " · 供货 v" + version + " · 已审厚度上限", Goal.CURRENT, null, null) : null;
         }
+    }
+
+    static String basis(CorrectionDesk.CorrectionView target) {
+        var key = target.goalKey();
+        var version = key.startsWith(GOAL) ? "供货 v" + key.substring(GOAL.length()).split("/", 2)[0] : "早期供货";
+        return target.targetRev() + " · " + target.expectedValue() + " · " + version + " · " + target.changedAt() + " 起";
     }
 
     // Resolve the shop at server time. A supply window is never a substitute for the ticket's label.
@@ -78,12 +90,28 @@ record UsDisplay(DemoAccounts accounts, Catalog catalog, AccessControl access, D
         return key.startsWith(GOAL) || LEGACY_GOAL.equals(key);
     }
 
+    // Use the effective fragments, not today's lot or the uncut interval in the event log.
+    // The end can be shortened after a case closes. The start pinned by its decision cannot move.
+    static Instant endOf(FactSupply.State state, String key, String lot, String expected, Instant since) {
+        for (var window : state.windows()) {
+            if (!window.lots().equals(List.of(lot))) continue;
+            var original = new Supply(lot, expected, window.from().toInstant(), window.version(), null);
+            if (original.matches(key, lot, expected, since)) {
+                return window.until() == null ? null : window.until().toInstant();
+            }
+        }
+        // Pre-supply decisions predate the ledger. A replaced fragment has no remaining interval.
+        return state.version() == 0 && LEGACY_GOAL.equals(key) ? null : since;
+    }
+
     // Re-evaluate each original obligation against its own frozen window, even after another cutover.
     List<Long> invalidated(DisplayDesk.Recorded event, TargetSpec spec) {
         if (!supported(spec.goalKey())) return List.of();
         var target = new Target(POSITION, LOCALE, spec.targetRev(), spec.expectedValue(),
                 "结案时核实的夹持上限", Goal.CURRENT, null, null);
-        return display.invalidated(event, target, spec.changedAt());
+        var until = endOf(windows.read(event.material(), MAPPING), spec.goalKey(), spec.targetRev(),
+                spec.expectedValue(), spec.changedAt());
+        return display.invalidated(event, target, spec.changedAt(), until);
     }
 
     boolean supports(ObjectKey material, String mapping) {
@@ -108,8 +136,8 @@ record UsDisplay(DemoAccounts accounts, Catalog catalog, AccessControl access, D
                 || !supported(target.goalKey())) return Optional.empty();
         var material = accounts.merchants.stream().filter(m -> merchant.equals(m.id()))
                 .map(DemoAccounts.Merchant::materials).findFirst();
-        return Optional.of(material.map(m -> observation(m, target.expectedValue(), target.changedAt()).status())
-                .orElseGet(UsDisplay::pending));
+        return Optional.of(material.map(m -> observation(m, target.goalKey(), target.targetRev(),
+                target.expectedValue(), target.changedAt()).status()).orElseGet(UsDisplay::pending));
     }
 
     record Observation(CorrectionStatus status, long version, String reference, UUID actor,
@@ -119,9 +147,10 @@ record UsDisplay(DemoAccounts accounts, Catalog catalog, AccessControl access, D
         }
     }
 
-    Observation observation(ObjectKey material, String expected, Instant since) {
-        return visible(material) ? project(display.read(material, MAPPING), expected, since)
-                : Observation.missing(false);
+    Observation observation(ObjectKey material, String key, String lot, String expected, Instant since) {
+        if (!visible(material)) return Observation.missing(false);
+        var until = endOf(windows.read(material, MAPPING), key, lot, expected, since);
+        return project(display.read(material, MAPPING), expected, since, until);
     }
 
     private static CorrectionStatus pending() {
@@ -134,6 +163,10 @@ record UsDisplay(DemoAccounts accounts, Catalog catalog, AccessControl access, D
     }
 
     static Observation project(DisplayDesk.State page, String expected, Instant since) {
+        return project(page, expected, since, null);
+    }
+
+    static Observation project(DisplayDesk.State page, String expected, Instant since, Instant until) {
         var result = Observation.missing(true);
         if (!MAPPING.equals(page.mapping())) return result;
         for (var item : page.items()) {
@@ -146,7 +179,8 @@ record UsDisplay(DemoAccounts accounts, Catalog catalog, AccessControl access, D
             if (finding.asOf() == null) continue;
             var at = OffsetDateTime.parse(finding.asOf()).toInstant();
             var latest = result.status().asOf();
-            if (!at.isAfter(since) || latest != null && at.isBefore(latest)) continue;
+            if (!at.isAfter(since) || until != null && !at.isBefore(until)
+                    || latest != null && at.isBefore(latest)) continue;
             // Multiple goals at the same place share observations. Compare the actual value against
             // the case's frozen batch limit, independent of the product editor's target or receipt.
             var state = switch (finding.current()) {

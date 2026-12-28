@@ -3,9 +3,10 @@ package io.github.aiops.workbench.demo;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
-import java.util.Objects;
 import java.util.UUID;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import io.github.aiops.workbench.assignment.Assignments;
 import io.github.aiops.workbench.cases.CaseDesk;
 import io.github.aiops.workbench.cases.CorrectionDesk;
@@ -45,12 +46,22 @@ import static io.github.aiops.workbench.demo.UsInbox.SHOP;
 @RequestMapping("/api/demo/cases/us")
 @Transactional
 class UsCasesController {
-    enum Operation { CLAIM, LINK, END, SPLIT, VERIFY, CLOSE }
-    record Change(UUID requestId, Operation action, long version, long assignment, int cycle, long pageVersion) {
+    enum Operation { CLAIM, LINK, REVIEW, END, SPLIT, VERIFY, CLOSE }
+    record Change(UUID requestId, Operation action, long version, long assignment, int cycle, long pageVersion,
+                  String supplyKey) {
         Change {
             if (requestId == null || action == null || version < 0 || assignment < 1 || cycle < 0 || pageVersion < 0) {
                 throw new IllegalArgumentException();
             }
+        }
+
+        boolean bindsImage() {
+            return action == Operation.LINK || action == Operation.REVIEW;
+        }
+
+        // Preserve successful pre-upgrade replays. Only first execution requires a confirmed period.
+        String replayAction() {
+            return supplyKey == null ? action.name() : action.name() + "/" + supplyKey;
         }
     }
 
@@ -72,19 +83,32 @@ class UsCasesController {
 
     record Picture(UUID id, String slot, String region, String expected, DisplayState state, String value,
                    Instant asOf, long version, String reference, boolean readable, int linked, String owner, Instant due,
-                   String task, UUID locationId, UUID observationRef) {}
+                   String task, UUID locationId, UUID observationRef, String basis,
+                   @JsonIgnore UUID requirementId) {}
     record Trace(String by, Instant at) {}
     record Row(CaseDesk.Item item, String line, String excerpt, String label, String result, long version,
                long assignment, Picture picture, String supplement, String excluded, boolean shipping, boolean verified,
                boolean editable, boolean canVerify, boolean canEnd, boolean canClose,
                List<CorrectionDesk.ClosureView> history, boolean closed, int reopened,
                Trace verification, List<Trace> claims,
-               Supply supply, String labelLot, boolean canLink, boolean targetChanged) {
+               Supply supply, String labelLot, boolean canLink, boolean targetChanged,
+               boolean canReview, List<String> reviews) {
+        @JsonProperty("supplyKey")
+        public String supplyKey() {
+            return supply == null ? null : supply.key();
+        }
+
         void requireCurrent(Change change) {
             if (change.action() == Operation.END && !editable) throw new AccessDeniedException("Unavailable");
             if (version != change.version() || assignment != change.assignment()
                     || change.cycle() != history.size()) throw new CaseDesk.Conflict();
             if (change.action() == Operation.END && !canEnd) throw new CaseDesk.Conflict();
+            if (!change.bindsImage() && change.supplyKey() != null) throw new CaseDesk.Conflict();
+            if (change.bindsImage() && (change.supplyKey() == null || !change.supplyKey().equals(supplyKey())
+                    || (change.action() == Operation.LINK ? !canLink : !canReview)
+                    || change.pageVersion() != (picture == null ? 0 : picture.version()))) {
+                throw new CaseDesk.Conflict();
+            }
         }
     }
     record Inbox(List<Row> rows, boolean canSync) {}
@@ -128,6 +152,27 @@ class UsCasesController {
         return matches.size() == 1 ? matches.getFirst() : null;
     }
 
+    // The desk returns requirements in creation order. A replacement retains every prior decision.
+    record Images(List<RequirementState> steps) {
+        static Images from(List<RequirementState> requirements) {
+            var steps = requirements.stream().filter(r -> r.required() && r.proofKind() == ProofKind.DISPLAY_CURRENT)
+                    .toList();
+            var images = new Images(steps);
+            if (images.previous().stream().anyMatch(r -> r.storedStatus() != RequirementStatus.EXCLUDED)) {
+                throw new CaseDesk.Conflict();
+            }
+            return images;
+        }
+
+        RequirementState latest() {
+            return steps.isEmpty() ? null : steps.getLast();
+        }
+
+        List<RequirementState> previous() {
+            return steps.isEmpty() ? List.of() : steps.subList(0, steps.size() - 1);
+        }
+    }
+
     private String supplement(ObjectKey key, CaseDesk.Detail detail) {
         var proof = feed.shipment(key);
         if (proof == null || !proof.ticket().equals(detail.item().ticket()) || !proof.order().equals(detail.item().order())
@@ -147,7 +192,8 @@ class UsCasesController {
         var material = accounts.merchant(user).materials();
         var state = board.cases().stream().filter(c -> c.caseId().equals(key.objectId()))
                 .findFirst().orElseThrow(CaseDesk.Conflict::new);
-        var image = requirement(state, ProofKind.DISPLAY_CURRENT);
+        var images = Images.from(state.requirements());
+        var image = images.latest();
         var misship = requirement(state, ProofKind.MISSHIP);
         var label = d.label();
         boolean confirmed = label != null && "B".equals(label.edition()) && MAPPING.equals(label.mapping());
@@ -169,7 +215,8 @@ class UsCasesController {
             var target = board.corrections().stream().filter(c -> c.id().equals(image.correctionId()))
                     .findFirst().orElseThrow(CaseDesk.Conflict::new);
             var status = target.status();
-            var observation = pages.observation(material, target.expectedValue(), target.changedAt());
+            var observation = pages.observation(material, target.goalKey(), target.targetRev(),
+                    target.expectedValue(), target.changedAt());
             if (!MAPPING.equals(target.mapping()) || !POSITION.slot().equals(target.slotKey())
                     || !UsDisplay.supported(target.goalKey()) || !observation.status().equals(status)) {
                 throw new CaseDesk.Conflict();
@@ -182,7 +229,8 @@ class UsCasesController {
                     observation.reference(), observation.readable(), target.linkedCaseCount(),
                     observation.actor() == null ? null : DemoAccounts.STAFF.get(observation.actor()), target.dueAt(),
                     observation.readable() ? accounts.merchant(user).product() : null,
-                    observation.locationId(), observation.observationRef());
+                    observation.locationId(), observation.observationRef(),
+                    observation.readable() ? basis(target) : null, image.requirementId());
         }
         boolean canClose = handling.mine() && !state.closed() && !d.conflict() && state.eligibility().canResolve()
                 && state.communicationEnded() && communication != null && communication.satisfied()
@@ -193,7 +241,8 @@ class UsCasesController {
                 .map(CaseDesk.Activity::ref).findFirst().orElse(null);
         // Each of these decisions is one-way. An excluded image remains on the ticket.
         // Count the durable steps under the assignment lock, including pre-upgrade decisions.
-        long version = d.version() + (image == null ? 0 : 1) + (misship == null ? 0 : 1);
+        long version = d.version() + images.steps().size() + (misship == null ? 0 : 1);
+        boolean bindable = !shipping && !state.closed() && excluded == null && available && (label == null || sameLot);
         var proof = misship == null ? null : state.verifications().get(misship.requirementId());
         if (proof != null) version++;
         var claims = d.handoffs().stream().filter(e -> e.operation() == Assignments.Operation.CLAIM
@@ -205,7 +254,9 @@ class UsCasesController {
                         .map(c -> c.forReader(supply != null)).toList(), state.closed(), state.reopenCount(),
                 proof == null ? null : new Trace(DemoAccounts.STAFF.get(proof.actorId()), proof.at()), claims,
                 shipping ? null : supply, confirmed ? label.lot() : null,
-                !shipping && picture == null && available && (label == null || sameLot), targetChanged);
+                bindable && picture == null, targetChanged,
+                bindable && handling.mine() && targetChanged && picture != null && picture.readable(),
+                supply == null ? List.of() : images.previous().stream().map(RequirementState::excludedReason).toList());
     }
 
     @GetMapping
@@ -240,11 +291,11 @@ class UsCasesController {
         else assignments.requireOwner(key);
         var command = new CorrectionDesk.Resolution(change.requestId(), change.version(), change.assignment(),
                 change.cycle(), change.pageVersion());
-        corrections.handle(key, change.action().name(), command, () -> apply(user, key, material, change, command));
+        corrections.handle(key, change.replayAction(), command, () -> apply(user, key, material, change, command));
         // A grant can disappear while waiting for the assignment, product or closure lock.
         // Roll back the whole command, including its replay key, before acknowledging it.
         boolean editable = cases.canEdit(key);
-        boolean usesProduct = change.action() == Operation.LINK
+        boolean usesProduct = change.bindsImage()
                 || change.action() == Operation.CLOSE && change.pageVersion() > 0;
         if (!editable || (usesProduct && !pages.visible(material))) {
             throw new AccessDeniedException("Unavailable");
@@ -265,7 +316,7 @@ class UsCasesController {
         }
         var board = corrections.board(SHOP, null);
         var supply = pages.supply(material);
-        if (change.action() == Operation.CLOSE && change.pageVersion() > 0 && supply == null) {
+        if ((change.bindsImage() || change.action() == Operation.CLOSE && change.pageVersion() > 0) && supply == null) {
             throw new AccessDeniedException("Unavailable");
         }
         var detail = detail(user, key);
@@ -276,27 +327,37 @@ class UsCasesController {
                     new Assignments.Change(change.requestId(), change.assignment(), Assignments.Reason.HANDOFF));
             case END -> cases.change(feed, key, material, DemoAccounts.colleague(user), new CaseDesk.Command(
                     change.requestId(), detail.version(), change.assignment(), CaseDesk.Kind.END, null, null));
-            case LINK -> link(row, change.requestId());
+            case LINK, REVIEW -> link(row, change.requestId(), board);
             case SPLIT -> split(row, change.requestId());
             case VERIFY -> verify(row, change.requestId(), board);
             case CLOSE -> corrections.resolveCase(SHOP, key.objectId(), command, () -> closureReason(row, change));
         }
     }
 
-    private void link(Row row, UUID request) {
-        if (row.shipping() || row.excluded() != null) throw new CaseDesk.Conflict();
-        if (row.picture() != null) return;
-        if (!row.canLink()) throw new CaseDesk.Conflict();
+    private void link(Row row, UUID request, CorrectionDesk.Board board) {
         var supply = row.supply();
         var due = row.item().due();
+        // Reuse an older key only for exactly the same effective period.
+        var goal = board.corrections().stream().filter(t -> !t.closed() && MAPPING.equals(t.mapping())
+                        && POSITION.slot().equals(t.slotKey())
+                        && supply.matches(t.goalKey(), t.targetRev(), t.expectedValue(), t.changedAt()))
+                .map(CorrectionDesk.CorrectionView::goalKey).findFirst().orElseGet(supply::key);
         var target = corrections.dispatch(SHOP, new CorrectionDesk.DispatchRequest(request, MAPPING, POSITION.slot(),
-                supply.key(), supply.expected(), supply.lot(), null, supply.since(), DemoAccounts.OP, DemoAccounts.OP, due));
+                goal, supply.expected(), supply.lot(), null, supply.since(), DemoAccounts.OP, DemoAccounts.OP, due));
         if (!supply.matches(target.goalKey(), target.targetRev(), target.expectedValue(), target.changedAt())) {
             throw new CaseDesk.Conflict();
         }
+        String item = "图二上限";
+        if (row.picture() != null) {
+            var reason = clock.instant() + " · " + DemoAccounts.STAFF.get(row.item().owner()) + " 复核图二 · "
+                    + row.picture().basis() + " → " + basis(target);
+            corrections.excludeRequirement(SHOP, row.item().id(), row.picture().requirementId(),
+                    new CorrectionDesk.ExcludeRequest(request, reason));
+            item += " · 复核 " + (row.reviews().size() + 1);
+        }
         corrections.addRequirement(SHOP, row.item().id(), new CorrectionDesk.RequirementRequest(request,
-                "图二上限", ProofKind.DISPLAY_CURRENT, true, target.id(), DemoAccounts.OP, DemoAccounts.OP, due));
-        requireCommunication(row);
+                item, ProofKind.DISPLAY_CURRENT, true, target.id(), DemoAccounts.OP, DemoAccounts.OP, due));
+        if (row.picture() == null) requireCommunication(row);
     }
 
     private void requireCommunication(Row row) {
@@ -309,11 +370,10 @@ class UsCasesController {
         if (row.shipping()) return;
         if (row.picture() == null) requireCommunication(row);
         UUID id = row.item().id();
-        var updated = corrections.addRequirement(SHOP, id, new CorrectionDesk.RequirementRequest(request,
+        corrections.addRequirement(SHOP, id, new CorrectionDesk.RequirementRequest(request,
                 "核实错发", ProofKind.MISSHIP, true, null, null, null, row.item().due()));
         if (row.picture() == null) return;
-        var image = Objects.requireNonNull(requirement(updated, ProofKind.DISPLAY_CURRENT));
-        corrections.excludeRequirement(SHOP, id, image.requirementId(),
+        corrections.excludeRequirement(SHOP, id, row.picture().requirementId(),
                 new CorrectionDesk.ExcludeRequest(request, row.supplement() + "，该行另查错发"));
     }
 
@@ -336,7 +396,7 @@ class UsCasesController {
             var page = row.picture();
             if (change.pageVersion() == 0 || change.pageVersion() != page.version()) throw new CaseDesk.Conflict();
             basis = row.label() + " · " + row.labelLot() + " · 供货 v" + row.supply().version()
-                    + " · " + MAPPING + " / " + page.slot() + " v" + page.version()
+                    + " · " + row.supply().since() + " 起 · " + MAPPING + " / " + page.slot() + " v" + page.version()
                     + " · 实见 " + page.value() + " · " + page.asOf() + " · 实见登记人 " + page.owner();
         } else if (change.pageVersion() != 0) {
             throw new CaseDesk.Conflict();

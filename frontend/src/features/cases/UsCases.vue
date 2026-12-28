@@ -5,7 +5,7 @@ import type { Item } from './cases'
 import './cases.css'
 
 const states = { UNVERIFIED: '待实见', MATCH: '实见相符', MISMATCH: '实见不符', CONFLICT: '记录冲突', UNCLEAR: '待复核' }
-type Operation = 'CLAIM' | 'LINK' | 'END' | 'SPLIT' | 'VERIFY' | 'CLOSE'
+type Operation = 'CLAIM' | 'LINK' | 'REVIEW' | 'END' | 'SPLIT' | 'VERIFY' | 'CLOSE'
 interface Supply {
   lot: string | null
   expected: string | null
@@ -28,8 +28,11 @@ interface Row {
   supply: Supply | null
   labelLot: string | null
   canLink: boolean
+  supplyKey: string | null
+  canReview: boolean
+  reviews: string[]
   targetChanged: boolean
-  picture: { task: string | null, locationId: string | null, observationRef: string | null,
+  picture: { basis: string | null, task: string | null, locationId: string | null, observationRef: string | null,
     id: string, slot: string, region: string, expected: string | null, state: keyof typeof states,
     value: string | null, asOf: string | null, version: number, reference: string | null, readable: boolean, linked: number, owner: string | null, due: string } | null
   supplement: string | null
@@ -90,6 +93,7 @@ function status(r: Row) {
   if (r.reopened) return '已重开 · 待复核'
   if (r.shipping || r.excluded) return r.verified ? '已核错发' : '错发待核'
   if (!r.picture) return '待查原因'
+  if (r.targetChanged && r.supply) return '供货已变 · 待复核'
   if (!r.label) return '待核实物'
   return r.picture.readable ? states[r.picture.state] : '实见不可见'
 }
@@ -111,7 +115,8 @@ async function write(action?: Operation) {
   if (action && !r) return
   const saved = action && r
     ? await props.load(['us', r.item.id], { requestId: crypto.randomUUID(), action, version: r.version,
-      assignment: r.assignment, cycle: r.history.length, pageVersion: r.picture?.version ?? 0 })
+      assignment: r.assignment, cycle: r.history.length, pageVersion: r.picture?.version ?? 0,
+      ...(action === 'LINK' || action === 'REVIEW' ? { supplyKey: r.supplyKey } : {}) })
     : await props.load(['us', 'sync'], {})
   if (saved) await read()
 }
@@ -182,6 +187,7 @@ watch(() => props.session, read, { immediate: true })
           <p>订购 B 款 · {{ row.label ? row.label + ' 已核 B / ' + row.labelLot : row.verified ? '已核实错发' : '收货实物须另核' }}</p>
           <small>买家陈述无法证明购买时页面。此处不认定责任或承诺补发。</small>
 
+          <p v-for="(review, index) in row.reviews" :key="'review-' + index">本单复核记录 · {{ review }}</p>
           <section v-if="row.shipping || row.excluded">
             <h3>错发跟进<span v-if="row.excluded"> · 已解除本单的错图关联</span></h3>
             <p>{{ row.excluded || row.supplement }}</p>
@@ -195,7 +201,7 @@ watch(() => props.session, read, { immediate: true })
             <p v-if="!row.supply">当前无权查看商品供货。</p>
             <p v-else-if="row.supply.gap">{{ row.supply.gap }}</p>
             <p v-else>现售 {{ row.supply.lot }} · 已审上限 {{ row.supply.expected }} · 供货 v{{ row.supply.version }}
-              <span v-if="row.supply.since"> · {{ at(row.supply.since) }} 起</span>
+              <span v-if="row.supply.since"> · {{ row.supply.since }} 起</span>
               <strong v-if="row.labelLot && row.labelLot !== row.supply.lot">实物与现售不一致，请按实物另核。</strong>
             </p>
             <p v-if="row.targetChanged && row.supply && !row.closed" class="rollback">供货依据已变，须复核原关联，暂不能结案。</p>
@@ -203,7 +209,7 @@ watch(() => props.session, read, { immediate: true })
               <p>同一改图事项 · 关联 {{ row.picture.linked }} 单 · {{ at(row.picture.due) }} 截止</p>
               <dl>
                 <dt>核验位置</dt><dd>L-US · B · en-US · {{ row.picture.slot }}（{{ row.picture.region }}）</dd>
-                <dt>换批目标</dt><dd>{{ row.picture.expected || '当前不可见' }} · 只核当前页面</dd>
+                <dt>本单关联依据</dt><dd>{{ row.picture.basis || row.picture.expected || '当前不可见' }}</dd>
                 <dt>商品实见</dt>
                 <dd v-if="!row.picture.readable">当前无权查看</dd>
                 <dd v-else>{{ states[row.picture.state] }}
@@ -213,6 +219,10 @@ watch(() => props.session, read, { immediate: true })
                   <template v-if="row.picture.reference"> · {{ row.picture.reference }} · v{{ row.picture.version }}</template>
                 </dd>
               </dl>
+              <template v-if="mine && row.canReview">
+                <p>核对上方现售时段和本单原依据后，可将本单转到现售时段。保留原记录，结案仍须核验本期实见。</p>
+                <button :disabled="busy" @click="write('REVIEW')">复核并更新本单关联</button>
+              </template>
               <p v-if="productLink(row)" class="proof-links">
                 <a :href="productLink(row)">查看图二核验位置<ArrowRight /></a>
                 <a v-if="productLink(row, true)" :href="productLink(row, true)">查看本次实见<ArrowRight /></a>
@@ -242,6 +252,7 @@ watch(() => props.session, read, { immediate: true })
             <p v-if="(row.shipping || row.excluded) && !row.verified">复核本单发货记录与订单行。</p>
             <p v-else-if="!row.shipping && !row.excluded && !row.label">核对本单实物和发货补证，暂不认定错图。</p>
             <p v-else-if="row.picture && !row.picture.readable">请由能查看商品实见的负责人复核。</p>
+            <p v-else-if="row.targetChanged">请先核对供货时段、实物批次和图二关联。</p>
             <p v-else-if="!row.shipping && !row.excluded && row.picture?.state !== 'MATCH'">等待商品侧核实图二上限，当前不能结案。</p>
             <p v-else-if="canClaim">请认领本单后继续核对。</p>
             <p v-else-if="!mine">当前只读，由有权负责人核对。</p>

@@ -46,8 +46,11 @@ def read(port, cs):
 
 
 def command(row, action):
-    return dict(requestId=str(uuid4()), action=action, version=row["version"], assignment=row["assignment"],
+    data = dict(requestId=str(uuid4()), action=action, version=row["version"], assignment=row["assignment"],
                 cycle=len(row["history"]), pageVersion=(row.get("picture") or {}).get("version", 0))
+    if action in ("LINK", "REVIEW") and row.get("supplyKey"):
+        data["supplyKey"] = row["supplyKey"]
+    return data
 
 
 def select(page, order):

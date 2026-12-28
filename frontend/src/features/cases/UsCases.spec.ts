@@ -5,7 +5,7 @@ import UsCases from './UsCases.vue'
 const first = {
   item: { id: 'one', ticket: 'T1', order: 'O1', mine: true, due: '2026-12-24T14:00Z', ended: true },
   line: 'O1-1', excerpt: 'First complaint', label: 'physical label', result: 'T1/result',
-  labelLot: 'LOT-2', supply: { lot: 'LOT-2', expected: '32 mm', version: 2 }, canLink: true,
+  supplyKey: 'shown-period', labelLot: 'LOT-2', supply: { lot: 'LOT-2', expected: '32 mm', version: 2 }, canLink: true,
   version: 2, assignment: 1, editable: true, history: [], reopened: 0, canClose: false,
 }
 const page = {
@@ -42,6 +42,7 @@ it('uses the original line and the observation version for a separate manual dec
   expect(text()).toContain('沟通已结束')
   expect(button('确认本单已解决并结案')).toBeUndefined()
   await click('关联图二核验', { ...first, picture: page, canClose: true })
+  expect(load.mock.calls.at(-2)?.[1]).toMatchObject({ action: 'LINK', supplyKey: 'shown-period' })
   expect(text()).toContain('image/ref')
   await click('确认本单已解决并结案', { ...first, picture: page, history, closed: true })
   expect(load.mock.calls.at(-2)).toEqual([['us', 'one'],
@@ -177,6 +178,32 @@ it('re-reads the destination after a switch while the previous write is pending'
   await vi.waitFor(() => expect(host.textContent).toContain(other.excerpt))
   expect(host.textContent).not.toContain(first.excerpt)
   app.unmount()
+})
+
+it('复核只提交这单看到的新供货，回读保留旧依据，仍需本期实见', async () => {
+  const changed = { ...first, canLink: false, canReview: true, targetChanged: true, picture: page,
+    supplyKey: 'restored-period', supply: { lot: 'LOT-2', expected: '32 mm', version: 4 } }
+  const { app, button, load, click, text } = await mount([changed])
+  expect(button('确认本单已解决并结案')).toBeUndefined()
+  await click('复核并更新本单关联', { ...changed, picture: { ...page, version: 0, state: 'UNVERIFIED' },
+    targetChanged: false, canReview: false, reviews: ['原供货 v2 → 现供货 v4'] })
+  expect(load.mock.calls.at(-2)?.[1]).toMatchObject({ action: 'REVIEW', version: 2,
+    assignment: 1, cycle: 0, pageVersion: 4, supplyKey: 'restored-period' })
+  expect(text()).toContain('原供货 v2 → 现供货 v4')
+  expect(button('确认本单已解决并结案')).toBeUndefined()
+  expect(button('复核并更新本单关联')).toBeUndefined()
+  app.unmount()
+})
+
+it('混供和实物不符时均不提供更新关联或结案入口', async () => {
+  for (const supply of [{ gap: '混供待核' }, { lot: 'LOT-1', expected: '35 mm', version: 3 }]) {
+    const { app, button, text } = await mount([{ ...first, canLink: false, canReview: false, targetChanged: true,
+      picture: { ...page, basis: 'LOT-2 · 32 mm · 原时段' }, supply }])
+    expect(text()).toContain('LOT-2 · 32 mm · 原时段')
+    expect(button('复核并更新本单关联')).toBeUndefined()
+    expect(button('确认本单已解决并结案')).toBeUndefined()
+    app.unmount()
+  }
 })
 
 it('distinguishes the physical label from a changing supply window and links only authorized evidence', async () => {

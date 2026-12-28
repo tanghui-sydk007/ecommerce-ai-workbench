@@ -1,6 +1,7 @@
 package io.github.aiops.workbench.demo;
 
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.UUID;
 
@@ -8,6 +9,7 @@ import io.github.aiops.workbench.cases.CorrectionRules.DisplayState;
 import io.github.aiops.workbench.content.DisplayDesk;
 import io.github.aiops.workbench.content.DisplayReview;
 import io.github.aiops.workbench.content.DisplaySource.*;
+import io.github.aiops.workbench.facts.FactSupply;
 import org.junit.jupiter.api.Test;
 
 import static io.github.aiops.workbench.demo.UsDisplay.*;
@@ -31,6 +33,41 @@ class UsDisplayTest {
 
     private static Observation projectItems(DisplayDesk.Item... items) {
         return project(new DisplayDesk.State(MAPPING, 12, List.of(), List.of(items), false), "32 mm", START);
+    }
+
+    @Test
+    void separateFragmentsOfOneSupplyEventCannotShareATargetKey() {
+        var first = new Supply("LOT-2", "32 mm", START, 2, null);
+        var restored = new Supply("LOT-2", "32 mm", START.plusSeconds(3600), 2, null);
+        assertNotEquals(first.key(), restored.key());
+        assertFalse(restored.matches(first.key(), first.lot(), first.expected(), first.since()));
+        assertTrue(restored.matches(restored.key(), restored.lot(), restored.expected(), restored.since()));
+    }
+
+    private static FactSupply.Window fragment(long version, List<String> lots, Instant start, Instant end) {
+        return new FactSupply.Window(UUID.randomUUID(), version, MAPPING, lots, start.atOffset(ZoneOffset.UTC),
+                end == null ? null : end.atOffset(ZoneOffset.UTC), UUID.randomUUID(), "guide", START, UUID.randomUUID(), true);
+    }
+
+    @Test
+    void effectiveFragmentsBoundBothNewAndPreviouslySavedObligations() {
+        var change = START.plusSeconds(60);
+        var back = START.plusSeconds(120);
+        var lot = List.of("LOT-2");
+        var state = new FactSupply.State(3, List.of(fragment(2, lot, START, change),
+                fragment(3, List.of("LOT-1"), change, back), fragment(2, lot, back, null)),
+                List.of(fragment(2, lot, START, null)));
+        var before = new Supply("LOT-2", "32 mm", START, 2, null);
+        var restored = new Supply("LOT-2", "32 mm", back, 2, null);
+        for (var key : List.of(before.key(), "en-us-b-max/2/32-mm", "en-us-b-lot-2-max")) {
+            assertEquals(change, endOf(state, key, "LOT-2", "32 mm", START));
+            assertFalse(restored.matches(key, "LOT-2", "32 mm", START));
+        }
+        assertNull(endOf(state, restored.key(), "LOT-2", "32 mm", back));
+        assertNull(new Supply(null, null, change, 3, "混供").key());
+        var page = new DisplayDesk.State(MAPPING, 4, List.of(), List.of(item(POSITION, LOCALE, AT, "32 mm")), false);
+        assertFalse(project(page, "32 mm", START, change).status().currentVerified());
+        assertTrue(project(page, "32 mm", back, null).status().currentVerified());
     }
 
     @Test

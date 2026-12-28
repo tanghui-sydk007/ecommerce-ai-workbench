@@ -125,6 +125,10 @@ public class DisplayDesk {
      * Return ledger versions only, never dependent cases or copies of the evidence.
      */
     public List<Long> invalidated(Recorded event, Target target, Instant since) {
+        return invalidated(event, target, since, null);
+    }
+
+    public List<Long> invalidated(Recorded event, Target target, Instant since, Instant until) {
         catalog.require(event.material(), event.mapping(), Action.READ);
         var board = load(event.material(), event.mapping(), event.version()).get(event.mapping());
         if (board == null || board.version != event.version()) throw new Conflict();
@@ -132,13 +136,18 @@ public class DisplayDesk {
         if (timeline == null || timeline.proofs.isEmpty()) return List.of();
         var newest = timeline.proofs.getLast();
         if (newest.version() != event.version()) return List.of();
+        return invalidated(board.listing, target, since, until, timeline.proofs);
+    }
+
+    static List<Long> invalidated(Listing listing, Target target, Instant since, Instant until, List<Proof> proofs) {
+        var newest = proofs.getLast();
         // A matching reading can have several witnesses. A correction to any one of
         // them disputes the entire finding at that instant, whichever version was pinned.
         var witnesses = new LinkedHashMap<Long, Instant>();
         var invalid = new HashSet<Instant>();
-        for (var prior : timeline.proofs) {
+        for (var prior : proofs) {
             if (prior.version() >= newest.version() || prior.disputed()) continue;
-            var review = new DisplayReview(board.listing, target, since, null);
+            var review = new DisplayReview(listing, target, since, until);
             review.record(prior.evidence(), false);
             if (review.finding().current() != DisplayReview.Status.MATCH) continue;
             var at = instant(prior.evidence().observedAt());
@@ -240,7 +249,7 @@ public class DisplayDesk {
     }
 
     private record Place(Position position, String locale) {}
-    private record Proof(long version, UUID actor, Instant at, Evidence evidence, boolean disputed) {}
+    record Proof(long version, UUID actor, Instant at, Evidence evidence, boolean disputed) {}
     private static class Timeline {
         final List<GoalRecord> goals = new ArrayList<>();
         final List<Proof> proofs = new ArrayList<>();

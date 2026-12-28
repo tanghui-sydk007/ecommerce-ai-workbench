@@ -1,5 +1,9 @@
 package io.github.aiops.workbench.content;
 
+import java.time.Instant;
+import java.util.List;
+import java.util.UUID;
+
 import io.github.aiops.workbench.facts.Catalog.Listing;
 import org.junit.jupiter.api.Test;
 
@@ -23,6 +27,49 @@ class DisplayReviewTest {
         return new Evidence(Kind.OBSERVATION, Method.MANUAL, "observer", id, "1", "archive/" + id,
                 "L-JP", "JP", "ja-JP", "CABLE-01", "B", image, revision, at(time), at("13:00"), value,
                 Coverage.CLEAR, null);
+    }
+
+    private List<Long> invalidatedBy(String observed, String value) {
+        var target = new Target(image, "ja-JP", "lot", "35 mm", "guide", Goal.CURRENT, null, null);
+        var received = Instant.parse("2026-12-12T04:00:00Z");
+        var original = new DisplayDesk.Proof(1, UUID.randomUUID(), received, seen("first", "10:00", "B", "35 mm"), false);
+        var later = new DisplayDesk.Proof(2, UUID.randomUUID(), received, seen("second", observed, "B", value), false);
+        return DisplayDesk.invalidated(jp, target, Instant.parse("2026-12-12T00:00:00Z"),
+                Instant.parse("2026-12-12T02:00:00Z"), List.of(original, later));
+    }
+
+    @Test
+    void observationsFromTheNextBatchDoNotInvalidateThePreviousOne() {
+        assertEquals(List.of(), invalidatedBy("11:00", "32 mm"));
+        assertEquals(List.of(), invalidatedBy("11:30", "32 mm"));
+    }
+
+    @Test
+    void lateContradictionStillCountsInsideTheOriginalPeriod() {
+        assertEquals(List.of(1L), invalidatedBy("10:30", "32 mm"));
+        assertEquals(List.of(1L), invalidatedBy("10:00", "32 mm"));
+        assertEquals(List.of(), invalidatedBy("09:59", "32 mm"));
+        assertEquals(List.of(), invalidatedBy("10:30", "35 mm"));
+    }
+
+    @Test
+    void newUsBatchIsIndependentButLateEvidenceInTheClosedPeriodStillCounts() {
+        var listing = new Listing("L-US", "CABLE-01", "B", "US");
+        var target = new Target(image, "en-US", "LOT-2", "32 mm", "guide", Goal.CURRENT, null, null);
+        var start = instant(at("09:00"));
+        var end = instant(at("11:00"));
+        var pinned = usReading(1, "10:00", "32 mm");
+        var nextLot = usReading(2, "11:30", "35 mm");
+        var late = usReading(3, "10:30", "35 mm");
+        assertEquals(List.of(), DisplayDesk.invalidated(listing, target, start, end, List.of(pinned, nextLot)));
+        assertEquals(List.of(1L), DisplayDesk.invalidated(listing, target, start, end, List.of(pinned, nextLot, late)));
+    }
+
+    private DisplayDesk.Proof usReading(long version, String time, String actual) {
+        var proof = new Evidence(Kind.OBSERVATION, Method.MANUAL, "desk", "us-" + version, "1", "archive/" + version,
+                "L-US", "US", "en-US", "CABLE-01", "B", image, "B", at(time), at("13:00"), actual,
+                Coverage.CLEAR, null);
+        return new DisplayDesk.Proof(version, UUID.randomUUID(), instant(at("13:00")), proof, false);
     }
 
     private Finding check(Target target, Evidence... input) {

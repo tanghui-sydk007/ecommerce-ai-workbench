@@ -22,13 +22,31 @@ class UsCasesControllerTest {
         var handling = new Handling(3, editable, mine);
         var item = new CaseDesk.Item(UUID.randomUUID(), "ticket", "order", "B", Instant.EPOCH, 1,
                 mine ? ACTOR : null, mine, !mine, false);
+        var supply = new UsDisplay.Supply("LOT-1", "35 mm", Instant.EPOCH.plusSeconds(60), 3, null);
         return new Row(item, "line", "message", null, null, 7, handling.assignment(), null, null, null, false, false,
                 editable, false, handling.canEnd(outcomeAvailable), false, List.of(), false, 0, null, List.of(),
-                null, null, false, false);
+                supply, null, true, false, false, List.of());
     }
 
     private static Change end(long version, long assignment, int cycle) {
-        return new Change(UUID.randomUUID(), Operation.END, version, assignment, cycle, 0);
+        return new Change(UUID.randomUUID(), Operation.END, version, assignment, cycle, 0, null);
+    }
+
+    @Test
+    void anUnconfirmedLinkCannotAdoptTheLatestSupply() {
+        var current = row(true, true);
+        var request = UUID.randomUUID();
+        var old = new UsDisplay.Supply("LOT-2", "32 mm", Instant.EPOCH, 2, null);
+        var original = new Change(request, Operation.LINK, 7, 3, 0, 0, null);
+        var stale = new Change(request, Operation.LINK, 7, 3, 0, 0, old.key());
+        var fresh = new Change(request, Operation.LINK, 7, 3, 0, 0, current.supplyKey());
+        assertTrue(current.canLink());
+        assertThrows(CaseDesk.Conflict.class, () -> current.requireCurrent(original));
+        assertThrows(CaseDesk.Conflict.class, () -> current.requireCurrent(stale));
+        assertDoesNotThrow(() -> current.requireCurrent(fresh));
+        assertEquals("LINK", original.replayAction());
+        assertNotEquals(fresh.replayAction(), stale.replayAction());
+        assertEquals(fresh.replayAction(), new Change(request, Operation.LINK, 7, 3, 0, 0, current.supplyKey()).replayAction());
     }
 
     @Test
@@ -45,7 +63,7 @@ class UsCasesControllerTest {
         var vacant = row(false, true);
         assertTrue(vacant.item().canClaim());
         assertFalse(vacant.canEnd());
-        assertDoesNotThrow(() -> vacant.requireCurrent(new Change(UUID.randomUUID(), Operation.CLAIM, 7, 3, 0, 0)));
+        assertDoesNotThrow(() -> vacant.requireCurrent(new Change(UUID.randomUUID(), Operation.CLAIM, 7, 3, 0, 0, null)));
         assertThrows(CaseDesk.Conflict.class, () -> vacant.requireCurrent(end(7, 3, 0)));
     }
 

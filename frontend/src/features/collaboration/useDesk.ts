@@ -79,6 +79,10 @@ export function writeNotice(status: number, path: string, body: object) {
     if (status === 403) return '经办状态或办理权限已变更，请刷新后核对当前经办人和授权。'
     if (status === 409) return '工单或经办状态已变更，请刷新后核对当前经办人和沟通记录。'
   }
+  if (status === 409 && path.startsWith('/api/demo/cases/us/') && 'action' in body
+    && (body.action === 'LINK' || body.action === 'REVIEW')) {
+    return '工单或供货依据已变更，请刷新后核对供货时段和本单关联。'
+  }
   if (status === 403) return '办理权限已变更，请核对当前授权。'
   if (status !== 409) return '本次操作未保存，请检查输入。'
   if (['/api/demo/cases/sync', '/api/demo/cases/us/sync'].includes(path)) {
