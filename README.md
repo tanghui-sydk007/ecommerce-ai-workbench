@@ -6,7 +6,15 @@
 
 ## 现在做到哪一步
 
-接手时查[项目总览](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/2)、[在审 PR](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/pulls)和[分工](#coordination)，核对目标分支与实际提交。历史结果见 [R1B 本地软件验收](./docs/R1B阶段验收.md)，发布记录见 [GitHub Releases](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/releases)。
+先查[项目总览](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/2)、[在审 PR](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/pulls)和[分工](#coordination)。日常开发从最新 `origin/develop` 开始，阶段交付看 `origin/main`。续做沿用原 PR，核对实际目标分支和候选提交。
+
+| 要做什么 | 从哪里开始 |
+| --- | --- |
+| 开发和预览 | [日常开发与预览](#run) · [本机协作演示](#demo)（独立 PostgreSQL 和 Redis） · [代码与业务资料](#按问题查资料) |
+| 接手和验收 | [核对版本、运行离线检查并选择补测](#handoff)。[团队手册](./docs/团队协作与Git工作流.md#pr)说明如何在原 PR 交验。 |
+| 核对版本 | [变更记录](./CHANGELOG.md)区分已集成和已进主线的改动。正式产物查 [GitHub Releases](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/releases)。 |
+| 部署和回退 | [容器部署模板](./ops/delivery/README.md) · [协作预览换版与回退检查](./ops/delivery/preview/README.md) · [发布前检查](./docs/CICD与容器交付标准.md#cd)。发布、镜像推送与部署分别核实授权和实际结果。 |
+| 验证外部接入 | [Odoo 沙箱与离线契约检查](./ops/sandbox/README.md)。日常开发和集成验收无需启动沙箱。本地 HTTP 冒烟和沙箱回放只验证对应链路。 |
 
 本地合成验收只覆盖对应版本。真实模型质量与计费、生产身份源、真实外部系统同步、云端部署、渠道回执和[商家收益](./AI运营工作台-PRD.md#value)需要各自的证据。
 
@@ -37,13 +45,6 @@ python3 -m http.server 3000 --bind 127.0.0.1 --directory prototype
 
 回看取舍时可打开[工作台布局比选](./prototype/capabilities/alternatives/workbench.html)和[能力中心入口比选](./prototype/capabilities/alternatives/center.html)。这两份早期方案只作对照，继续迭代使用上面的整合版。
 
-| 核对范围 | 入口与边界 |
-| --- | --- |
-| 工程与协作 | [服务端权限](#access)、[来源与修订](#revisions)、[待办交接与固定响应](#demo)、[模块边界](./docs/技术架构与选型.md#modules)。协作演示使用独立 PostgreSQL 和 Redis。 |
-| 商品与客服 | [分店审定与供货](./docs/商品与内容.md#review)、[英日稿件](./docs/商品与内容.md#copies)、[员工试问](./docs/商品与内容.md#questions)、[页面核验](#display)、[客服交接](#cases-check)和[共享纠正](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/16)。 |
-| 公共底座 | [身份、授权与 AI 运行时](./docs/顶层蓝图与公共底座.md)、[外部接入与沙箱](./docs/外部接入契约与沙箱.md)。本地 HTTP 冒烟和沙箱回放仅验证相应链路。 |
-| 交付 | [团队协作](./docs/团队协作与Git工作流.md)、[CI/CD 与容器交付](./docs/CICD与容器交付标准.md)、[版本历史](./CHANGELOG.md)。发布、镜像推送与部署分别核实授权和实际结果。 |
-
 <a id="coordination"></a>
 
 ### 多个对话如何一起做一件事
@@ -60,7 +61,7 @@ python3 -m http.server 3000 --bind 127.0.0.1 --directory prototype
 
 按需找其他方向。AI 评测可用合成响应区分漏改和误改，另列[真实模型评测](./AI运营工作台-PRD.md#acceptance)，付费前核对授权。工程维护可定位 CI 首个失败。独立验收按[风险分级](./AGENTS.md#code-review-rules)在隔离副本复验。
 
-**避免重复开发。** 先查[在审 PR](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/pulls) 的关联 Issue、分支、文件和已有负责人。续做和返修沿用原 PR。换人时按[团队手册](./docs/团队协作与Git工作流.md#roles)交接范围、暂停项和证据。
+**避免重复开发。** 先查[在审 PR](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/pulls) 的关联 Issue、分支、文件和已有负责人。续做和返修沿用原 PR。换人或续办见[交接规则](./AGENTS.md#handover)和[示例](./docs/团队协作与Git工作流.md#roles)。
 
 ### 试用时怎样对照成本
 
@@ -202,6 +203,8 @@ python3 -I -B -X utf8 validation/case_followups.py --chromium /usr/bin/chromium 
 python3 -I -B -X utf8 validation/case_sources.py --chromium /usr/bin/chromium
 python3 -I -B -X utf8 validation/case_followups.py --chromium /usr/bin/chromium --sample indirect
 ```
+
+<a id="collaboration"></a>
 
 ### 复跑共用骨架验收（#8）
 
@@ -356,7 +359,9 @@ python3 -m http.server 4173 --bind 127.0.0.1 --directory frontend/dist
 | --- | --- |
 | 为什么做、哪些功能要做 | [产品需求](./AI运营工作台-PRD.md#decision) · [商品与内容](./AI运营工作台-PRD.md#goods) |
 | 为什么同款商品会有不同答复 | [换批时序图](./docs/核心业务模型.md#timeline) · [业务规则与反例](./docs/核心业务模型.md#review) |
-| 顶层蓝图、公共底座与开源沙箱怎么定 | [顶层蓝图与公共底座](./docs/顶层蓝图与公共底座.md) · [外部接入契约与沙箱](./docs/外部接入契约与沙箱.md) |
+| 怎样复查商品与客服交接 | [分店审定与供货](./docs/商品与内容.md#review) · [英日稿件](./docs/商品与内容.md#copies) · [员工试问](./docs/商品与内容.md#questions) · [页面核验](#display) · [日店交接](#cases-check) · [共享纠正](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/16) · [美店投诉](#us-cases) |
+| 怎样复查权限和修订 | [服务端权限](#access) · [来源与修订](#revisions) · [待办交接与固定响应](#demo) · [模块边界](./docs/技术架构与选型.md#modules) |
+| 身份、授权、AI 运行时和沙箱怎么定 | [顶层蓝图与公共底座](./docs/顶层蓝图与公共底座.md) · [外部接入契约与沙箱](./docs/外部接入契约与沙箱.md) |
 | 数据怎么存、模块怎么协作 | [数据关系与约束](./docs/数据模型.md#facts) · [技术架构](./docs/技术架构与选型.md#architecture) · [Redis 的职责](./docs/技术架构与选型.md#redis) |
 | 改了规则要重查什么 | [按风险选样例](./docs/核心业务模型.md#iteration) · [验收包](./AI运营工作台-验收样例.zip) · [AI 评测记录](./docs/技术架构与选型.md#ai) |
 | AI 怎样接手、团队如何管 Git 与 PR | [仓库工作约定](./AGENTS.md) · [团队协作与 Git 工作流](./docs/团队协作与Git工作流.md) · [CI/CD 与容器交付标准](./docs/CICD与容器交付标准.md) |
@@ -366,31 +371,35 @@ python3 -m http.server 4173 --bind 127.0.0.1 --directory frontend/dist
 
 ## 在本机或云端接手
 
-在仓库根目录核对分支、提交和未提交改动。交付前再运行离线检查。建议使用 Python 3.12。
+先按[仓库约定](./AGENTS.md#接手与收尾)确认授权、暂停项和停止点。在仓库根目录核对本地分支、提交和未提交改动。与[目标分支或原 PR](#now)比对，保留在做的工作。禁止执行代码时只查文件、Git 和已有记录。
 
 ```sh
 git status --short --branch
 git rev-parse HEAD
+```
+
+获准执行时，交付前跑默认离线检查。建议使用 Python 3.12。Linux 可将 `python` 换成 `python3`。
+
+```sh
 python -I -B -X utf8 validation/check.py
 ```
 
-Linux 将 `python` 换成 `python3`。默认检查用标准库核对核心文件、验收包、模型题和局部回放，无需联网、密钥或数据库。启动工具与技能入口的独立测试用 `python -I -B -X utf8 -m unittest discover -s tools`。
+这一步用标准库核对核心文件、验收包、模型题和局部回放，无需联网、密钥或数据库。R1A 和 R1B 只核对检查入口。要判定场景通过，需另行实测。
+
+- 按[改动范围](./AGENTS.md#哪些检查要重复做)决定补测。构建、集成和无 Docker 环境的命令见[工程入口](#run)。
+- 验证启动工具和技能入口时，运行 `python -I -B -X utf8 -m unittest discover -s tools`。技能加载另查[团队手册](./docs/团队协作与Git工作流.md#skills)。
+- 阶段验收按 [PRD 第 8 章](./AI运营工作台-PRD.md#acceptance)选必需项和前置回归。复跑见[共用骨架](#collaboration)、[R1A 商品路径](./docs/商品路径验收.md)和 [R1B 问题处理](./docs/R1B阶段验收.md)。历史记录只适用于当时的版本。
+- 要交付 PR 时，按[交付检查](./.agents/skills/workbench-ship/SKILL.md)记录实际版本、结果和未测项。
 
 ### 在 GitHub 查看验收结果
 
-在[拉取请求](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/pulls)的 **Checks** 里看最新提交的 **Workbench CI result**。失败时打开对应任务的日志。在同一分支推送修复，GitHub 会取消该 PR 过时的运行。
+在[拉取请求](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/pulls)的 **Checks** 里看最新提交的 **Workbench CI result**。失败时打开对应任务的日志。获准推送修复时沿用原分支，GitHub 会取消该 PR 过时的运行。
 
 [工作流](./.github/workflows/ci.yml)每次检查离线样例。[检查选择器](./tools/ci_scope.py)根据文件差异决定 Linux 验收、Windows 构建和试用成本页的浏览器回归。具体条件见 [CI/CD 与容器交付标准](./docs/CICD与容器交付标准.md)。对照[运行记录](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/actions)核实实际检查版本和作业结果。
 
 ### Codex Cloud 接手
 
-先确认授权与停止点。查看稳定主线用 `origin/main`，日常工作从 `origin/develop` 建短期分支，接续已有 PR 时以实际目标和候选为准。见[仓库约定](./AGENTS.md)、[Poteto 工作流](./.agents/skills/workbench-poteto/SKILL.md)、[云端接手](./.agents/skills/workbench-cloud/SKILL.md)和[交付检查](./.agents/skills/workbench-ship/SKILL.md)。未提交的修改、浏览器状态和本机回执不会随 Git 同步。
-
-仅阅读资料无需安装。用户要求不运行代码时止于文件和 Git 元数据核对。获准首次在 Linux x86_64 云端运行完整验收时，以下命令会准备工具链并使用临时数据库和 Redis。已有环境先核对工作区、JDK、锁文件和缓存。
-
-```sh
-python3 -I -B -X utf8 ops/codex/setup.py --verify
-```
+仅阅读资料无需安装。未提交的修改、浏览器状态和本机回执不会随 Git 同步。获准准备环境时，按[云端接手](./.agents/skills/workbench-cloud/SKILL.md#准备工程)区分首次安装、完整验收和已有环境复测。
 
 在[私人环境设置会话](https://learn.chatgpt.com/docs/environments/cloud-environments)中可以直接发送下面这段话。
 

@@ -4,17 +4,29 @@ All notable changes to **AI 运营工作台 (ecommerce-ai-workbench)** are docum
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
-> 注：正式 `v0.2.0` Git Tag 与 GHCR 镜像推送需经阶段验收与人工显式授权后执行；以下 `[Unreleased]` 条目记录本次 `release/v0.2`（Milestone `03 · R1B`）拟合入主线的全部内容。
+[团队手册](./docs/团队协作与Git工作流.md#status)列出各状态所需的证据。阶段验收通过并明确获准后，才能推送正式标签、发布 GitHub Release 和 GHCR 镜像。部署另行授权。
 
 ## [Unreleased]
 
-### Added
+### 已集成到 `develop`，尚未进入 `main`
+
+- [#105](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/pull/105) 美店错图工单取得结案锁后重新核对供货凭据。等待期间若已换批，不能再按旧凭据结案。
+- [#89](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/pull/89) 新增[试用成本对照页](./review/trial-cost.html)，分别比较商品变更与相似投诉的核实成本，区分待核和失败。
+- [#72](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/pull/72) 更新 Vite、vue-tsc 和 eslint-plugin-vue。[#71](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/pull/71) 将 Maven Wrapper 升至 3.4.0，Maven 升至 3.10.3。
+
+### 已进入 `main`，尚未发布
+
+- [#104](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/pull/104) 将两站换批稿件、页面实见关联到[美店投诉工单](./README.md#us-cases)。运营按供货核对改稿范围，客服按本单凭据分别结案并保留更正记录。同批纳入跨模块详情归属与切店筛选修复、[协作预览换版检查](./ops/delivery/preview/README.md)和产品需求分析入口。
+- [团队协作](./AGENTS.md#code-review-rules)按风险安排独立验收。[CI](./docs/CICD与容器交付标准.md#ci) 按实际差异选择跨平台检查和试用回归。
+- [#84](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/pull/84) 已将 `release/v0.2` 的 R1B 合入主线。`v0.2.0` 是当时拟用的版本号，尚未打标签。
 - **Milestone 03 · R1B 问题处理与核验** ([#15](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/15), [#16](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/16), [#17](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/17)):
   - **日店客服问题台与摘要隔离（#15 / PR #34）**：新增 `V22__cases.sql`、`CaseDesk` / `CaseStore` / `CaseAdvice` / `CaseIntake` / `Policy`、`JapanInbox` 与前端 `CaseDesk.vue`；支持跨订单来信去重、待核实物标签补充、`SUMMARY` 与 `ORIGINAL`/`ATTACHMENT` 字段级权限隔离、按时间点（`ORDER` / `APPLICATION` / `UNKNOWN`）匹配规则版本、截止改期保留原始凭据与撤权接手交接。
   - **共享整改项、分别结案门槛与双反证单次重开（#16 / PR #82）**：新增 `V23__case_corrections_and_closure.sql`（`FORCE RLS`、`RESTRICTIVE FOR INSERT`、`case_correction_active_once` 部分唯一索引、`case_reopening` 单次重开主键、`target_revision` 修订代际与最小权限 `SECURITY DEFINER` 函数 `reopen_invalidated_case_closures`）、`CorrectionDesk`（4 级无死锁锁序 DAG、锁后二次鉴权、并发派单收敛、迟到旧图仅补历史与双反证单次重开）、前端 `CorrectionPanel.vue`（作用域化 `AbortController`、无分母与去重订单反馈率）及隔离合包 + Chrome/Playwright E2E 脚本 `validation/case_corrections.py`。
   - **R1B 62 项软件验收、1,000 内容 / 200 问题基准与验收报告（#17 / PR #83）**：新增 `R1bAcceptanceIT.java`（在真实 PostgreSQL 18.7 上完整覆盖 `F08`–`F18`、`F32`–`F36` 共 16 项 R1B 新增场景）、`validation/r1b.py`（62 项 R1A+R1B 映射、重启冷交接、3 预热 + 30 轮规模读取与 Chrome 渲染基准及 PRD 8.3 四类证据拆分输出）、`tools/test_r1b_acceptance.py` 与阶段验收报告 [docs/R1B阶段验收.md](./docs/R1B阶段验收.md)。
 
 ## [0.1.0] - 2026-12-25
+
+已发布 [v0.1.0](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/releases/tag/v0.1.0)，对应 `7cbbfee2`。见[发布记录与未测边界](./docs/CICD与容器交付标准.md#发布记录与未测边界)。
 
 ### Added
 - **Milestone 07 · 企业级 DevSecOps、覆盖率门禁与 GitFlow 发布演练** ([#75](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/75), [#76](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/76), [#77](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/77)):
@@ -23,7 +35,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   - 新增 `tools/coverage_summary.py` 与 `tools/dev.py verify --report-dir`，在 CI 中自动输出 Markdown 覆盖率汇总并上传 `coverage-reports` 产物。
   - 新增 `.github/workflows/pr-lint.yml`：零 `checkout`、零写权限校验 PR 标题符合 Conventional Commits 规范。
   - 在 GitHub 仓库启用 `Protect main and develop` Branch Ruleset（禁强推、禁删分支、强制 PR、强制 `Workbench CI result` 严格状态检查与评论解决）、`staging` / `production` Environments（生产环境绑定人工审批），以及 Secret Scanning、Push Protection 与 Dependabot 安全更新。
-  - 新增本 `CHANGELOG.md` 并发起标准 GitFlow `release/v0.1 -> main` 发布 PR（合入 `main` 后将通过受保护 PR 同步回 `develop` 并在 `main` 执行 `release.yml` `publish=false` 容器构建干跑）。
+  - 新增 `CHANGELOG.md`，通过 [#80](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/pull/80) 将 `release/v0.1` 合入 `main`。
 - **Milestone 06 · 团队级 CI/CD、容器交付与工程安全标准** ([#62](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/62), [#63](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/63), [#64](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/64)):
   - 新增三阶段生产 `Dockerfile`、`.dockerignore` 与加固编排 `compose.prod.yaml`（非 root `10001:10001`、只读根文件系统、`cap_drop: [ALL]`、独立 `--profile migrate` 迁移服务、`internal: true` 内部网络隔离）、非 Web 迁移模式修复及 `ops/delivery/test_delivery.py` 契约测试。
   - 升级 `.github/workflows/ci.yml` 三档智能分流与五维结果真值表，新增受控发版流水线 `.github/workflows/release.yml`、`.github/dependabot.yml`、`.github/CODEOWNERS`、`SECURITY.md` 与 `tools/test_ci_workflows.py`。
