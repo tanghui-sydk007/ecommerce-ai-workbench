@@ -25,7 +25,7 @@ function state(): State {
   const file = { id: 'export', name: '旧版.txt', draftVersion: 1, at, available: false, actorId: 'op',
     readers: [], report: original, affectedFields: ['spec' as const] }
   return {
-    mapping: 'L-US', version: 8, draftVersion: 2, draft: { ...copy(null), title: '不展示稿件原文' },
+    assignmentRevision: 2, mapping: 'L-US', version: 8, draftVersion: 2, draft: { ...copy(null), title: '不展示稿件原文' },
     savedReport: original, report: report(line('spec', 'new', 'BLOCK'), line('feature', 'another')),
     editableShops: [], confirmed: false, requiresReview: true, canConfirm: false, generationBlock: '', exportReady: false, runs: [], deliveries: [file,
       { ...file, id: 'different', name: '无关稿.txt', report: report(line('spec', 'd1', 'PASS', 'L-JP')) }],

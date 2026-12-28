@@ -19,8 +19,10 @@ def save_pair(port, op, drafts):
     result = {}
     for mapping, draft in drafts.items():
         previous = read(port, op, mapping)
-        state = demo.request(port, op, COPIES, dict(requestId=str(uuid4()), operation="SAVE",
-                             mapping=mapping, version=previous["version"], draft=draft))
+        change = dict(requestId=str(uuid4()), operation="SAVE", mapping=mapping, version=previous["version"], draft=draft)
+        if "assignmentRevision" in previous:  # --jar also compares earlier builds, which reject unknown fields.
+            change["assignmentRevision"] = previous["assignmentRevision"]
+        state = demo.request(port, op, COPIES, change)
         assert not state["confirmed"] and state["requiresReview"] and not state["report"]["blocked"]
         result[mapping] = state
     return result

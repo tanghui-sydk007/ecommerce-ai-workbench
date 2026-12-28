@@ -23,8 +23,8 @@ record ProductTasks(DemoAccounts accounts, Assignments assignments, AccessContro
         return resolve(user, id, true);
     }
 
-    boolean mine(Identity user, String id) {
-        return assignments.get(accounts.merchant(user).resolve(id)).mine();
+    Assignments.Task assignment(Identity user, String id) {
+        return assignments.get(accounts.merchant(user).resolve(id));
     }
 
     private ObjectKey resolve(Identity user, String id, boolean write) {

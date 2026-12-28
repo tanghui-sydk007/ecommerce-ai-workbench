@@ -39,13 +39,20 @@ public class CopyDesk {
     public enum Operation { GENERATE, SAVE, CONFIRM, EXPORT, TIMEOUT, LATE }
 
     public record Change(UUID requestId, String mapping, long version, Operation operation, Draft draft, UUID runId,
-                         @JsonInclude(JsonInclude.Include.NON_NULL) List<UUID> specDecisionIds) {
+                         @JsonInclude(JsonInclude.Include.NON_NULL) List<UUID> specDecisionIds,
+                         @JsonInclude(JsonInclude.Include.NON_NULL) Long assignmentRevision) {
         public Change(UUID requestId, String mapping, long version, Operation operation, Draft draft, UUID runId) {
-            this(requestId, mapping, version, operation, draft, runId, null);
+            this(requestId, mapping, version, operation, draft, runId, null, null);
+        }
+
+        public Change(UUID requestId, String mapping, long version, Operation operation, Draft draft, UUID runId,
+                      List<UUID> specDecisionIds) {
+            this(requestId, mapping, version, operation, draft, runId, specDecisionIds, null);
         }
 
         public Change {
             if (requestId == null || mapping == null || operation == null || version < 0
+                    || assignmentRevision != null && (operation != Operation.SAVE || assignmentRevision < 1)
                     || (operation == Operation.SAVE) != (draft != null)
                     || operation != Operation.SAVE && (operation == Operation.LATE) != (runId != null)) {
                 throw new IllegalArgumentException("请核对稿件、请求编号和目标站点。");

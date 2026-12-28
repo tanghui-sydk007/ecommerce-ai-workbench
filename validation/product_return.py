@@ -98,6 +98,8 @@ def exercise(browser, port, settings, project):
         assert all(method == "GET" for method, _ in requests)
         for m in SAVED:
             current = read(port, op, m)
+            if "assignmentRevision" in before[m]:
+                assert current["assignmentRevision"] == after[1]
             assert all(current[k] == before[m][k] for k in ("draft", "draftVersion", "version"))
         good = selected == target and seen == expected
         print(label, "指派版本", initial[1], after[1], "目标/实际", target, selected, "美日手改",
@@ -115,7 +117,12 @@ def exercise(browser, port, settings, project):
     checks = [run(panel, mode) for panel in ("list", "display")
               for mode in ("steady", "before", "reclaimed", "away", "refresh")]
     checks += [run("list", mode) for mode in ("row", "row-reclaimed")]
-    assert all(read(port, op, m) == before[m] for m in SAVED)
+    # The assignment advanced independently. Every other field must still match the original response.
+    owner, revision = assignment(port, op)
+    assert owner == "op"
+    for mapping, initial in before.items():
+        expected = initial | {"assignmentRevision": revision} if "assignmentRevision" in initial else initial
+        assert read(port, op, mapping) == expected
     print("原窗口仅查询，两店保存稿与版本未变。通过", sum(checks), "/", len(checks), flush=True)
     assert all(checks)
 
