@@ -234,6 +234,32 @@ it('试查保留旧批与新批对比，实物查询不自报批次，切店后�
   expect(find<HTMLSelectElement>('[aria-label=实物证明]').value).toBe('')
 })
 
+it.each(['回焦', '刷新'])('%s 后直接重查不改变查询时刻、偏移、属性或用途', async action => {
+  await mount()
+  click('依据试查')
+  await nextTick()
+  await fill('[aria-label=查询属性]', 'quantity')
+  await fill('[aria-label=查询用途]', 'CONTENT')
+  await fill('[aria-label=查询时间]', '2026-12-20T10:06')
+  await fill('[aria-label=查询时间偏移]', '+09:00')
+  const input = { mapping: 'L-US', use: 'CURRENT', at: '2026-12-20T10:06:00+09:00',
+    attribute: 'quantity', purpose: 'CONTENT', proofId: null }
+  const reply = { ...input, decisions: [], lots: [], pending: '待核' }
+  api.mockResolvedValueOnce(Response.json(reply))
+  click('查询依据')
+  await settle()
+  expect(payload()).toEqual(input)
+  api.mockResolvedValueOnce(desk()).mockResolvedValueOnce(Response.json(state()))
+  if (action === '刷新') click('刷新')
+  else window.dispatchEvent(new Event('focus'))
+  await settle()
+  expect(find('.lookup-result')).toBeNull()
+  api.mockResolvedValueOnce(Response.json(reply))
+  click('查询依据')
+  await settle()
+  expect(payload()).toEqual(input)
+})
+
 it.each([true, false])('回焦后保持已售实物，只保留当前店仍可核对的原证明（仍有效 %s）', async valid => {
   await mount()
   click('依据试查')
@@ -250,6 +276,17 @@ it.each([true, false])('回焦后保持已售实物，只保留当前店仍可�
   expect(find('.lookup-result')).toBeNull()
   click('09:06:00')
   await nextTick()
+  if (!valid) {
+    expect(button('查询依据').disabled).toBe(true)
+    const count = api.mock.calls.length
+    find('.fact-review form').dispatchEvent(new Event('submit', { cancelable: true }))
+    await settle()
+    expect(api).toHaveBeenCalledTimes(count)
+    click('确认查询条件')
+    await nextTick()
+    expect(api).toHaveBeenCalledTimes(count)
+  }
+  expect(button('查询依据').disabled).toBe(false)
   api.mockResolvedValueOnce(Response.json({ mapping: 'L-US', use: 'OWNED', at: switchAt, attribute: 'thickness',
     purpose: 'ANSWER', proofId: valid ? 'label1' : null, lots: valid ? ['LOT-1'] : [], decisions: valid ? [old] : [],
     pending: valid ? '' : '待核' }))
