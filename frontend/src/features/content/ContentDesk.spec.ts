@@ -83,6 +83,7 @@ beforeEach(() => {
   })
   app = createApp(() => h(ContentDesk, {
     task: task.value, editable: task.value.owner === 'op', busy: false, load, download, checklist,
+    onRecheck: () => { task.value = { ...task.value } },
     returnUrl: '#/goods/US-103', reviewUrl: '#/goods/US-103?panel=review',
   }))
 })

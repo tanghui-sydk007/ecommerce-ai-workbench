@@ -20,6 +20,7 @@ const props = defineProps<{
   download: (mapping: string, id: string, name: string) => Promise<boolean>,
 }>()
 
+const emit = defineEmits<{ recheck: [] }>()
 const session = reactive(props.session ?? new CopySession())
 const edits = session.edits
 const state = shallowRef<State>()
@@ -133,11 +134,12 @@ async function read(mapping?: string, mode: 'resume' | 'exact' = 'resume') {
   }
 }
 
-function returnToDraft(mapping?: string) {
-  comparing.value = false
-  inspecting.value = false
-  state.value = undefined
-  void read(mapping)
+function returnToDraft(mapping = session.mapping) {
+  if (busy.value) return
+  // A transfer and a later claim can leave the same owner and editable shops.
+  // Re-enter through the desk so only the current assignment can restore edits.
+  session.mapping = mapping
+  emit('recheck')
 }
 
 function toggleInspection() {
@@ -146,7 +148,7 @@ function toggleInspection() {
     inspecting.value = true
     return
   }
-  returnToDraft(session.mapping)
+  returnToDraft()
 }
 
 function limitShops(visible: string[]) {
@@ -263,7 +265,7 @@ async function downloadFile(item: Delivery) {
         <a :href="returnUrl"><ArrowLeft />返回原事项</a>
         <a v-if="historyLink" :href="historyLink">审定与供货<ArrowRight /></a>
         <button v-if="checklist && reviewUrl && (state || comparing) && !inspecting" class="outline" :disabled="busy"
-                @click="comparing ? returnToDraft(session.mapping) : comparing = true">
+                @click="comparing ? returnToDraft() : comparing = true">
           {{ comparing ? '返回文案与交付' : '换批清单' }}
         </button>
         <button v-if="display && reviewUrl && state && !comparing" class="outline" :disabled="busy" @click="toggleInspection">
