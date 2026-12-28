@@ -141,16 +141,20 @@ public class DisplayDesk {
 
     static List<Long> invalidated(Listing listing, Target target, Instant since, Instant until, List<Proof> proofs) {
         var newest = proofs.getLast();
+        var observedAt = instant(newest.evidence().observedAt());
         // A matching reading can have several witnesses. A correction to any one of
         // them disputes the entire finding at that instant, whichever version was pinned.
         var witnesses = new LinkedHashMap<Long, Instant>();
         var invalid = new HashSet<Instant>();
         for (var prior : proofs) {
             if (prior.version() >= newest.version() || prior.disputed()) continue;
-            var review = new DisplayReview(listing, target, since, until);
+            var at = instant(prior.evidence().observedAt());
+            // A retroactive split can shorten the period before an already pinned reading.
+            // The same instant still tests that reading itself. Keep the cutoff for other times.
+            boolean sameInstant = at != null && at.equals(observedAt);
+            var review = new DisplayReview(listing, target, since, sameInstant ? null : until);
             review.record(prior.evidence(), false);
             if (review.finding().current() != DisplayReview.Status.MATCH) continue;
-            var at = instant(prior.evidence().observedAt());
             witnesses.put(prior.version(), at);
             review.record(newest.evidence(), newest.disputed());
             var status = review.finding().current();
