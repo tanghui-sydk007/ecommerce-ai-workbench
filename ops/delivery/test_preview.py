@@ -109,6 +109,72 @@ class PreviewTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertNotIn(str(self.root), result.stderr)
 
+    def test_partial_or_omitted_nested_list_cannot_skip_shared_runtime(self):
+        previous = self.root / "old"
+        previous.mkdir()
+        runtime = previous / "runtime.sha256"
+        runtime.write_bytes(row("engine", b"old").encode())
+        overlay = previous / "overlay.sha256"
+        overlay.write_bytes(row("entry", b"start").encode())
+        (previous / "entry").write_bytes(b"start")
+        self.approved.write_text(row("old/overlay.sha256", overlay.read_bytes()) +
+                                 row("old/runtime.sha256", runtime.read_bytes()))
+        for options in ([], ["--nested", "old/overlay.sha256"]):
+            result = subprocess.run([sys.executable, "-I", "-B", HERE / "check_release.py",
+                                     "rollback", self.root, self.approved, *options],
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 1)
+            self.assertNotIn(str(self.root), result.stderr)
+        (previous / "engine").write_bytes(b"old")
+        check_release.verify_rollback(self.root, self.approved)
+        (previous / "engine").write_bytes(b"changed")
+        with self.assertRaises(ValueError):
+            check_release.verify_rollback(self.root, self.approved)
+
+    @unittest.skipUnless(os.name == "posix", "Unix executable bit")
+    def test_rollback_requires_listed_runnable_program(self):
+        program = self.root / "engine"
+        program.write_bytes(b"old")
+        listing = self.root / "runtime.sha256"
+        listing.write_bytes(row("engine", b"old").encode())
+        self.approved.write_text(row("runtime.sha256", listing.read_bytes()))
+        program.chmod(0o600)
+        with self.assertRaises(ValueError):
+            check_release.verify_rollback(self.root, self.approved, executable=["engine"])
+        program.chmod(0o700)
+        check_release.verify_rollback(self.root, self.approved, executable=["engine"])
+        other = self.root / "other"
+        other.write_bytes(b"old")
+        other.chmod(0o700)
+        with self.assertRaises(ValueError):
+            check_release.verify_rollback(self.root, self.approved, executable=["other"])
+
+    def test_schema_upgrade_keeps_previous_scripts_even_with_new_inventory(self):
+        resources = self.root / "resources"
+        previous = self.root / "previous.sha256"
+        jar = self.root / "candidate.jar"
+        old = {"db/migration/V1__base.sql": b"base", "demo/V10__grant.sql": b"grant"}
+        previous.write_text("".join(row(n, v) for n, v in old.items()))
+
+        def check(entries):
+            self.approved.write_text("".join(row(n, v) for n, v in entries.items()))
+            with ZipFile(jar, "w") as archive:
+                for name, data in entries.items():
+                    path = resources / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(data)
+                    archive.writestr("BOOT-INF/classes/" + name, data)
+            check_release.verify_schema(resources, jar, self.approved, previous=previous)
+
+        candidate = {**old, "db/migration/V2__next.sql": b"next"}
+        check(candidate)
+        for name in old:
+            with self.subTest(script=name), self.assertRaises(ValueError):
+                check({**candidate, name: b"replacement"})
+        (resources / "db/migration/V1__base.sql").unlink()
+        with self.assertRaises(ValueError):
+            check({n: v for n, v in candidate.items() if n != "db/migration/V1__base.sql"})
+
     def test_shared_runtime_stays_under_root(self):
         root = self.root / "releases"
         actual = root / "shared"
