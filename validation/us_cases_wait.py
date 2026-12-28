@@ -8,7 +8,7 @@ from time import monotonic
 from uuid import UUID
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from us_cases import CASES, CS, ROOT, command, demo, dev, provision, read, services, smoke, toolchain
+from us_cases import supply_fixture, CASES, CS, ROOT, command, demo, dev, provision, read, services, smoke, toolchain
 from us_cases_review import STORE, permission
 
 
@@ -88,6 +88,8 @@ def main():
     dev.check_jar(jar)
     with services.local_project(env, temporary=True) as (project, db), smoke.running(
             jar, toolchain.java(env), env | db | settings) as port:
+        if not args.old:
+            supply_fixture(port, settings["WORKBENCH_DEMO_EASTOP"])
         demo.request(port, cs, CASES + "/sync", {})
         rows = read(port, cs)
         u1, u2 = rows["U1"], rows["U2"]
