@@ -48,6 +48,8 @@ python3 -m http.server 3000 --bind 127.0.0.1 --directory prototype
 
 ### 多个对话如何一起做一件事
 
+想法还不完整时，在项目对话里说「客服总要反复问客户批次。看看别人怎么做，帮我找出遗漏，先给建议。」[Poteto 工作流](./.agents/skills/workbench-poteto/SKILL.md)会转到[产品与需求分析](./.agents/skills/product-discovery/SKILL.md)。也可以直接用 `$product-discovery`。只要分析时，建议留在原对话。
+
 按[分工规则](./AGENTS.md#对话与子智能体)选接手人。以美国站换批为例，按需要选择一种说法。
 
 | 交办方式 | 可以这样说 |
