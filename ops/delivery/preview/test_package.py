@@ -54,7 +54,7 @@ class PackageTest(unittest.TestCase):
 
     def check(self, ok, jar=None, *, stage=None):
         inputs = ["schema", self.resources, jar or self.jar] if stage is None else [
-            "preview", self.resources, JAR, stage]
+            "preview", self.resources, jar or JAR, stage]
         result = subprocess.run([sys.executable, "-I", "-B", HERE / "check_release.py",
                                  *inputs, self.listing, "--previous", self.old],
                                 capture_output=True, text=True, timeout=60)
@@ -66,7 +66,24 @@ class PackageTest(unittest.TestCase):
     def test_standard(self):
         self.check(True, JAR)
 
-    def test_preview_checks_final_bytes_and_extra_classpath(self):
+    def test_matching_source_and_jar_still_need_the_base_runtime_role(self):
+        base = self.resources / "application.properties"
+        demo = self.resources / "application-demo.properties"
+        role = b"spring.flyway.placeholders.runtimeRole=${spring.datasource.username}"
+        original, extra = base.read_bytes(), demo.read_bytes()
+        self.assertIn(role, original)
+        for case, replacement, overlay in [
+                ("missing", b"", b""), ("comment", b"#" + role, b""),
+                ("demo only", b"", role), ("blank", role.split(b"=")[0] + b"=", b""),
+                ("wrong binding", role.replace(b"username", b"other"), b"")]:
+            with self.subTest(case=case):
+                base.write_bytes(original.replace(role, replacement))
+                demo.write_bytes(extra + b"\n" + overlay + b"\n")
+                entries = {PREFIX + path.name: path.read_bytes() for path in (base, demo)}
+                self.rebuild(add=entries, omit=entries)
+                self.check(False)
+
+    def stage(self, jar):
         stage = self.resources.parent / "stage"
         target = stage / "server/workbench.jar"
         guest = "io/github/aiops/workbench/demo/DemoAccounts.class"
@@ -75,7 +92,19 @@ class PackageTest(unittest.TestCase):
         overlay.parent.mkdir(parents=True)
         with ZipFile(JAR) as src:
             overlay.write_bytes(src.read(PREFIX + guest))
-        shutil.copyfile(JAR, target)
+        shutil.copyfile(jar, target)
+        return stage
+
+    def test_preview_rejects_matching_package_without_required_setting(self):
+        config = self.resources / "application.properties"
+        config.write_bytes(b"spring.application.name=workbench\n")
+        name = PREFIX + config.name
+        self.rebuild(add={name: config.read_bytes()}, omit={name})
+        self.check(False, self.jar, stage=self.stage(self.jar))
+
+    def test_preview_checks_final_bytes_and_extra_classpath(self):
+        stage = self.stage(JAR)
+        target = stage / "server/workbench.jar"
         self.check(True, stage=stage)
         injected = stage / "guests/demo/V1999__other.sql"
         injected.parent.mkdir()

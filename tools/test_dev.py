@@ -1,4 +1,5 @@
 import os
+import shutil
 import tempfile
 import unittest
 from contextlib import contextmanager
@@ -10,6 +11,41 @@ import dev
 
 
 class LauncherTest(unittest.TestCase):
+    def test_missing_runtime_role_stops_before_build_or_service_access(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            resources = root / dev.RESOURCES
+            shutil.copytree(dev.ROOT / dev.RESOURCES, resources)
+            base = resources / "application.properties"
+            original = base.read_text(encoding="utf-8")
+            key = "spring.flyway.placeholders.runtimeRole"
+            self.assertIn(key, original)
+            with patch.object(dev, "ROOT", root), patch.object(dev.toolchain, "install") as install, \
+                    patch.object(dev, "execute") as execute, patch.object(dev.services, "connection") as db, \
+                    patch.object(dev, "copy_sources") as copy:
+                install.side_effect = db.side_effect = AssertionError("reached dependency or database setup")
+                for value in ("#" + key, "spring.flyway.placeholders.otherRole"):
+                    base.write_text(original.replace(key, value), encoding="utf-8")
+                    with self.subTest(entry="build", key=value), self.assertRaises(ValueError):
+                        dev.build(root, {})
+                    with self.subTest(entry="verify", key=value), self.assertRaises(ValueError):
+                        dev.verify(root / "verify", {})
+                install.assert_not_called()
+                execute.assert_not_called()
+                copy.assert_not_called()
+                db.assert_not_called()
+
+    def test_acceptance_checks_jar_directory_even_when_project_root_is_clean(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(dev.check_release, "verify_build"):
+            jar = Path(tmp) / "workbench.jar"
+            with ZipFile(jar, "w") as archive:
+                for name in ("static/index.html", "application.properties", "db/migration/V1__enable_btree_gist.sql"):
+                    archive.writestr("BOOT-INF/classes/" + name, b"")
+            dev.check_jar(jar)
+            (jar.parent / "application.properties").write_text("spring.flyway.sql-migration-prefix=Z\n")
+            with self.assertRaises(ValueError):
+                dev.check_jar(jar)
+
     def test_migration_links_stop_before_build_or_verification_copy(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

@@ -1,5 +1,6 @@
 from pathlib import Path
 import subprocess
+import tempfile
 import unittest
 from unittest.mock import call, patch
 
@@ -57,6 +58,16 @@ class JarSmokeTest(unittest.TestCase):
         self.assertCountEqual([call("GET", path) for path in self.routes], self.http.return_value.request.call_args_list)
         self.process.terminate.assert_called_once()
         self.process.wait.assert_called_once()
+
+    def test_each_launch_rechecks_the_actual_working_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            jar = Path(tmp) / "workbench.jar"
+            (jar.parent / "config").mkdir()
+            (jar.parent / "config/application-demo.yml").write_text("spring.flyway.enabled: false\n")
+            with self.assertRaises(ValueError):
+                smoke.verify(jar, "java", self.env)
+            self.launch.assert_not_called()
+            self.http.assert_not_called()
 
     def test_rejects_broken_responses_without_echoing_their_contents(self):
         for path, reply in (
