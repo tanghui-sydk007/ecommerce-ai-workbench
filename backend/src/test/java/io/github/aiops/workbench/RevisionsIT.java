@@ -40,6 +40,7 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ContextConfiguration;
 import org.springframework.transaction.IllegalTransactionStateException;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -238,6 +239,31 @@ class RevisionsIT {
         grants(alice, target, Field.SUMMARY);
         assertThrows(AccessDeniedException.class,
                 () -> transaction.executeWithoutResult(tx -> revisions.lockForRead(target)));
+    }
+
+    @Test
+    void readOnlySnapshotSurvivesAConcurrentMaterialRevision() {
+        var target = new ObjectKey(merchant, store, Workspace.PRODUCT, UUID.randomUUID());
+        var document = UUID.randomUUID();
+        login(alice);
+        grants(alice, target, Field.SUMMARY, Action.READ, Action.EDIT);
+        grants(alice, target, Field.ORIGINAL, Action.READ, Action.EDIT);
+        revisions.register(new Source(target, document, 1, DataClass.TEST), change(0, Reason.RECEIVED));
+
+        var snapshot = new TransactionTemplate(transaction.getTransactionManager());
+        snapshot.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
+        snapshot.setReadOnly(true);
+        var writer = new TransactionTemplate(transaction.getTransactionManager());
+        writer.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        snapshot.executeWithoutResult(tx -> {
+            assertEquals(1, revisions.history(target).size());
+            writer.executeWithoutResult(other -> revisions.register(
+                    new Source(target, document, 2, DataClass.TEST), change(1, Reason.CORRECTION)));
+            assertEquals(1, revisions.lockForRead(target));
+        });
+        transaction.executeWithoutResult(tx -> assertEquals(2, revisions.lockForRead(target)));
+        grants(alice, target, Field.SUMMARY);
+        assertThrows(AccessDeniedException.class, () -> snapshot.executeWithoutResult(tx -> revisions.lockForRead(target)));
     }
 
     @Test

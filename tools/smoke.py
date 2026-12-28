@@ -7,7 +7,14 @@ import json
 from pathlib import Path
 import socket
 import subprocess
+import sys
 import time
+from zipfile import BadZipFile
+
+ROOT = Path(__file__).resolve().parents[1]
+RESOURCES = Path("backend/src/main/resources")
+sys.path.insert(0, str(ROOT / "ops/delivery"))
+from preview import check_release
 
 HOST = "127.0.0.1"
 START_TIMEOUT = 60
@@ -78,14 +85,35 @@ def _check_home(port):
             raise RuntimeError(f"JAR 首页资源为空或类型错误，路径为 {path.partition('?')[0]}")
 
 
+def working_directory(jar: Path) -> Path:
+    return jar.resolve().parent
+
+
+def check_launch(jar, java, cwd, *, root=ROOT, before=None, display_baseline=False):
+    """Use the same launch contract both before service setup and at every process start."""
+    check_release.check_working_directory(cwd)
+    try:
+        if display_baseline:
+            return check_release.verify_display_baseline(jar, java)
+        resources = root / RESOURCES
+        scripts = check_release.check_sources(resources)
+        if before is not None and scripts != before:
+            raise ValueError("构建期间迁移资源发生变化")
+        check_release.verify_build(resources, jar, scripts, java=java)
+    except (BadZipFile, FileNotFoundError) as exc:
+        raise RuntimeError("找不到完整的同源 JAR 或资源，请先运行 python tools/dev.py build") from exc
+
+
 @contextmanager
-def running(jar: Path, java: str, env: dict[str, str]):
+def running(jar: Path, java: str, env: dict[str, str], *, display_baseline=False):
+    cwd = working_directory(jar)
+    check_launch(jar, java, cwd, display_baseline=display_baseline)
     jar = jar.resolve()
     with socket.socket() as listener:
         listener.bind((HOST, 0))
         port = listener.getsockname()[1]
     command = [java, "-jar", str(jar), f"--server.address={HOST}", f"--server.port={port}"]
-    process = subprocess.Popen(command, cwd=jar.parent, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    process = subprocess.Popen(command, cwd=cwd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         _wait_for_readiness(process, port)
         yield port

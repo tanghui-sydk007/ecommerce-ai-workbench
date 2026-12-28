@@ -51,3 +51,5 @@
   .case-detail .case-mail { grid-template-columns: 1fr; gap: 0; }
   .case-desk .case-counts { justify-content: flex-start; gap: 6px 16px; }
 }
+.us-cases .proof-links { display: flex; flex-wrap: wrap; gap: 8px 20px; }
+.us-cases .proof-links a { color: var(--brand); font-weight: 600; }

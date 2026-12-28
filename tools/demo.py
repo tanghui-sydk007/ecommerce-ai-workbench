@@ -148,7 +148,13 @@ def verify_previews(port, op, cs, west, ledger, old):
         if operation == "SAVE":
             run = state["runs"][0]
             change.update(draft=run["draft"], runId=run["id"])
+            request(port, op, copies, change, 400)
+            revision = state["assignmentRevision"]
+            request(port, op, copies, change | {"assignmentRevision": revision + 1}, 409)
+            change["assignmentRevision"] = revision
         state = request(port, op, copies, change)
+        if operation == "SAVE" and state != request(port, op, copies, change):
+            raise RuntimeError("重试保存改变了文案版本或内容")
     if state != request(port, op, copies, change) or len(state["deliveries"]) != 1:
         raise RuntimeError("重试交付产生了第二份文件")
     path = copies + "/" + mapping + "/files/" + state["deliveries"][0]["id"]

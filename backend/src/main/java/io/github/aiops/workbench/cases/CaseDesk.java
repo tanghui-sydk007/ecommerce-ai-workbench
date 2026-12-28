@@ -87,7 +87,7 @@ public class CaseDesk {
         return access.visible(Workspace.CASE, field, action).contains(key);
     }
 
-    private boolean syncable(ObjectKey key) {
+    public boolean canEdit(ObjectKey key) {
         return authorized(key, Field.SUMMARY, Action.READ) && authorized(key, Field.SUMMARY, Action.EDIT)
                 && authorized(key, Field.ORIGINAL, Action.READ) && authorized(key, Field.ORIGINAL, Action.EDIT);
     }
@@ -96,7 +96,7 @@ public class CaseDesk {
     public Queue sync(CaseFeed feed, UUID merchant, UUID shop) {
         // Ticket savepoints release failed writes only. Successful locks live until the batch commits.
         var keys = feed.inbox(merchant).stream().filter(k -> merchant.equals(k.merchantId())
-                        && shop.equals(k.storeId()) && k.workspace() == Workspace.CASE && syncable(k))
+                        && shop.equals(k.storeId()) && k.workspace() == Workspace.CASE && canEdit(k))
                 .distinct().sorted(Comparator.comparing(ObjectKey::objectId)).toList();
         if (keys.isEmpty()) throw denied();
         boolean disputed = false;
@@ -139,7 +139,7 @@ public class CaseDesk {
         var editions = new HashMap<UUID, String>();
         items.forEach(item -> editions.put(item.id(), item.edition()));
         return new Queue(CaseRules.count(store.scopes(shop, editions)), items,
-                feed.inbox(merchant).stream().anyMatch(k -> shop.equals(k.storeId()) && syncable(k)));
+                feed.inbox(merchant).stream().anyMatch(k -> shop.equals(k.storeId()) && canEdit(k)));
     }
 
     private static OffsetDateTime zoned(Instant value, String zone) {

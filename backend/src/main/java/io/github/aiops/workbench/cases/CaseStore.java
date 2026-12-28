@@ -121,7 +121,7 @@ class CaseStore {
         // A ticket savepoint includes its assignment, identity, deliveries, links and summary.
         nested.executeWithoutResult(status -> {
             var ticket = feed.ticket(key);
-            ingestTicket(key, ticket);
+            ingestTicket(key, ticket, feed.requiresOriginalEdit());
             var row = read(key);
             if (row.edition() != null) {
                 var proof = confirmedLabel(feed, key, ticket, row, confirmedLine(key, row));
@@ -152,7 +152,7 @@ class CaseStore {
                 && label.order().equals(row.orderRef()) && line.equals(label.line());
     }
 
-    private void ingestTicket(ObjectKey key, Ticket ticket) {
+    private void ingestTicket(ObjectKey key, Ticket ticket, boolean requiresOriginalEdit) {
         if (key.workspace() != Workspace.CASE) throw new AccessDeniedException("Unavailable");
         var actor = access.require(key, Field.ORIGINAL, Action.EDIT).subjectId();
         if (invalidKey(ticket.market()) || ticket.zone() == null) throw new CaseDesk.Conflict();
@@ -174,7 +174,7 @@ class CaseStore {
         var initial = ticket.initial();
         if (initial == null || initial.due() == null
                 || !CaseRules.observed(initial.proof(), ticket.ticket(), clock.instant())) throw new CaseDesk.Conflict();
-        assignments.initialize(key, ticket.assignee(), initial.due().toInstant(), true);
+        assignments.initialize(key, ticket.assignee(), initial.due().toInstant(), true, requiresOriginalEdit);
         var source = ticket.source();
         var ticketKey = scoped(key, source, ticket.ticket());
         var label = ticket.completeLine() != null && matches(ticket, ticket.initialLabel()) ? ticket.initialLabel() : null;
