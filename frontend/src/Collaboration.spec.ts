@@ -563,6 +563,52 @@ it('查旧单往返只在当前事项内保留分店手改，不写浏览器存�
   expect(copyTitle()).toBe('L-US 已保存')
 })
 
+it.each(['换批清单', '页面与素材核验'])('%s 返回前已转交又由原人认领，仍选日店，两店只展示保存稿', async panel => {
+  await withEdits()
+  click(panel)
+  await settle()
+  task = { ...task, revision: task.revision + 3 }
+  api.mockClear()
+  click('返回文案与交付')
+  await settle()
+  expect(editorShop().value).toBe('L-JP')
+  expect(copyTitle()).toBe('L-JP 已保存')
+  await chooseShop('L-US')
+  expect(copyTitle()).toBe('L-US 已保存')
+  expect(api.mock.calls.every(([, init]) => init?.method === 'GET')).toBe(true)
+})
+
+it.each(['换批清单', '页面与素材核验'])('%s 内刷新发现经办已换，原身份仍能看日店，只保留选店', async panel => {
+  await withEdits()
+  click(panel)
+  await settle()
+  task = { ...task, owner: 'cs', revision: task.revision + 1, editableShops: [] }
+  click('刷新')
+  await settle()
+  expect(editorShop().value).toBe('L-JP')
+  expect(copyTitle()).toBe('L-JP 已保存')
+  expect(find<HTMLTextAreaElement>('[aria-label=标题]').readOnly).toBe(true)
+  task = { ...task, owner: 'op', revision: task.revision + 2, editableShops: ['L-US', 'L-JP'] }
+  click('刷新')
+  await settle()
+  expect(editorShop().value).toBe('L-JP')
+  expect(copyTitle()).toBe('L-JP 已保存')
+  await chooseShop('L-US')
+  expect(copyTitle()).toBe('L-US 已保存')
+})
+
+it('从日店文案明确核对美店稿，指派未变则切到美店且两店均保留手改', async () => {
+  await withEdits()
+  click('换批清单')
+  await settle()
+  find<HTMLButtonElement>('[data-shop=L-US] button').click()
+  await settle()
+  expect(editorShop().value).toBe('L-US')
+  expect(copyTitle()).toBe('美店手改')
+  await chooseShop('L-JP')
+  expect(copyTitle()).toBe('日店手改')
+})
+
 it.each(['换批清单', '页面与素材核验', '查旧单'])('%s 未手动刷新时撤店，先核可见范围再返回，恢复授权不恢复旧编辑', async entry => {
   const scope = await withEdits()
   click(entry === '查旧单' ? '换批清单' : entry)
