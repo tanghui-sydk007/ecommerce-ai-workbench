@@ -12,7 +12,6 @@ export type Shop = Exclude<keyof typeof shops, 'all'>
 export type Market = keyof typeof shops
 export const pages = { inbox: '我的待办', goods: '商品与内容', cases: '问题处理', settings: '管理设置' }
 export type Page = keyof typeof pages
-export type Queue = Exclude<Page, 'settings'>
 
 export interface Source {
   title: string

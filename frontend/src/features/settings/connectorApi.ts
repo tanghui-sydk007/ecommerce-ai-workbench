@@ -7,7 +7,6 @@ import {
 export type AdapterKind = 'FILE_IMPORT' | 'ODOO_SANDBOX' | 'STOREFRONT_SANDBOX' | 'HELPDESK_SANDBOX'
 export type ConnectionStatus = 'ACTIVE' | 'PAUSED' | 'REVOKED'
 export type IngestStatus = 'ACCEPTED' | 'DEDUPLICATED' | 'CONFLICTED' | 'REJECTED'
-export type ActionStatus = 'RESERVED' | 'SUCCEEDED' | 'UNKNOWN' | 'FAILED'
 
 export interface ConnectionEntry {
   storeId: string
@@ -69,21 +68,6 @@ export interface ConflictEntry {
   incomingDigest: string
   existingEnvelopeId: string
   detectedAt: string
-}
-
-export interface ActionRecordEntry {
-  storeId: string
-  workspace: WorkspaceKind
-  objectId: string
-  actionKey: string
-  actionKind: string
-  requestDigest: string
-  status: ActionStatus
-  actorId: string
-  receiptRef: string | null
-  errorDetail: string | null
-  createdAt: string
-  updatedAt: string
 }
 
 export interface ConnectorScope {
@@ -204,105 +188,4 @@ export function listConflicts(
     connectionId: connectionId.trim(),
   })
   return requestJson<ConflictEntry[]>(`/api/v1/connectors/conflicts?${q.toString()}`, { method: 'GET' }, token, options)
-}
-
-export function reserveAction(
-  token: string,
-  scope: ConnectorScope,
-  actionKey: string,
-  actionKind: string,
-  actionParams: Record<string, unknown>,
-  options?: RequestOptions,
-): Promise<ActionRecordEntry> {
-  return requestJson<ActionRecordEntry>('/api/v1/connectors/actions/reserve', {
-    method: 'POST',
-    body: JSON.stringify({
-      storeId: scope.storeId.trim(),
-      workspace: scope.workspace,
-      objectId: scope.objectId.trim(),
-      actionKey: actionKey.trim(),
-      actionKind: actionKind.trim(),
-      actionParams,
-    }),
-  }, token, options)
-}
-
-export function getAction(
-  token: string,
-  actionKey: string,
-  scope: ConnectorScope,
-  options?: RequestOptions,
-): Promise<ActionRecordEntry> {
-  const k = encodeURIComponent(actionKey.trim())
-  const q = new URLSearchParams({
-    storeId: scope.storeId.trim(),
-    workspace: scope.workspace,
-    objectId: scope.objectId.trim(),
-  })
-  return requestJson<ActionRecordEntry>(`/api/v1/connectors/actions/${k}?${q.toString()}`, { method: 'GET' }, token, options)
-}
-
-export function settleAction(
-  token: string,
-  actionKey: string,
-  scope: ConnectorScope,
-  expectedRequestDigest: string,
-  receiptRef: string,
-  options?: RequestOptions,
-): Promise<ActionRecordEntry> {
-  const k = encodeURIComponent(actionKey.trim())
-  return requestJson<ActionRecordEntry>(`/api/v1/connectors/actions/${k}/settle`, {
-    method: 'POST',
-    body: JSON.stringify({
-      storeId: scope.storeId.trim(),
-      workspace: scope.workspace,
-      objectId: scope.objectId.trim(),
-      expectedRequestDigest: expectedRequestDigest.trim(),
-      receiptRef: receiptRef.trim(),
-    }),
-  }, token, options)
-}
-
-export function markActionUnknown(
-  token: string,
-  actionKey: string,
-  scope: ConnectorScope,
-  detail: string,
-  options?: RequestOptions,
-): Promise<ActionRecordEntry> {
-  const k = encodeURIComponent(actionKey.trim())
-  return requestJson<ActionRecordEntry>(`/api/v1/connectors/actions/${k}/unknown`, {
-    method: 'POST',
-    body: JSON.stringify({
-      storeId: scope.storeId.trim(),
-      workspace: scope.workspace,
-      objectId: scope.objectId.trim(),
-      detail: detail.trim(),
-    }),
-  }, token, options)
-}
-
-export function reconcileAction(
-  token: string,
-  actionKey: string,
-  scope: ConnectorScope,
-  expectedRequestDigest: string,
-  upstreamSucceeded: boolean,
-  receiptRef: string | null,
-  detail: string,
-  options?: RequestOptions,
-): Promise<ActionRecordEntry> {
-  const k = encodeURIComponent(actionKey.trim())
-  return requestJson<ActionRecordEntry>(`/api/v1/connectors/actions/${k}/reconcile`, {
-    method: 'POST',
-    body: JSON.stringify({
-      storeId: scope.storeId.trim(),
-      workspace: scope.workspace,
-      objectId: scope.objectId.trim(),
-      expectedRequestDigest: expectedRequestDigest.trim(),
-      upstreamSucceeded,
-      receiptRef: receiptRef?.trim() || null,
-      detail: detail.trim(),
-    }),
-  }, token, options)
 }
