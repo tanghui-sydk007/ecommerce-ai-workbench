@@ -26,7 +26,7 @@ def save_pair(port, op, drafts):
     return result
 
 
-def confirm(browser, port, op, cs, drafts, action, owner):
+def confirm(browser, port, op, cs, drafts, action, owner, change_scope=None):
     before = save_pair(port, op, drafts)
     page = login(browser, port, op if owner else cs, CONTENT)
     expect(shop(page)).to_have_value("L-US")
@@ -38,6 +38,8 @@ def confirm(browser, port, op, cs, drafts, action, owner):
         page.wait_for_function("document.hasFocus()")
         ui.ready(page)
     select(page, "L-JP")
+    if change_scope:
+        change_scope()
     if action != "direct":
         with page.expect_request("**/api/demo/desk"):
             if action == "search":
@@ -55,6 +57,11 @@ def confirm(browser, port, op, cs, drafts, action, owner):
     expect(shop(page)).to_be_enabled()
     selected = shop(page).input_value()
     label = ("owner-" if owner else "reviewer-") + action
+    if change_scope:
+        materials = next(t for t in demo.request(port, cs)["tasks"] if t["id"] == "US-103")["canReadMaterials"]
+        label += "-gain" if materials else "-loss"
+        assert all(read(port, cs, m)["canConfirm"] for m in DRAFTS)
+        assert bool(page.get_by_text("换批清单", exact=True).count()) == materials
     writes = []
     page.on("request", lambda r: writes.append(r.post_data_json["mapping"]) if
             r.method == "POST" and r.url.endswith(COPIES) else None)
@@ -138,9 +145,7 @@ def saving(browser, port, op, project, tenant, lost, order):
     return actual == (DRAFTS[lost] if order == "allowed" else before[lost]["draft"]["title"])
 
 
-def exercise(browser, port, settings, project):
-    op, cs, west = (settings["WORKBENCH_DEMO_" + user] for user in ("EASTOP", "EASTCS", "WESTOP"))
-    tenant = settings["SPRING_FLYWAY_PLACEHOLDERS_EAST"]
+def provision(port, op, cs, west):
     demo.verify_imports(port, op, cs, west)
     ledger, old = demo.verify_reviews(port, op, cs, west)
     demo.request(port, op, demo.PRODUCT + "decisions", demo.approval(ledger, old, 0, "L-JP"))
@@ -151,6 +156,13 @@ def exercise(browser, port, settings, project):
         drafts[mapping] = demo.request(port, op, COPIES, change)["runs"][0]["draft"]
     # Distinct versions make a switch to another shop observable even with similar copy.
     save_pair(port, op, {"L-US": drafts["L-US"]})
+    return drafts
+
+
+def exercise(browser, port, settings, project):
+    op, cs, west = (settings["WORKBENCH_DEMO_" + user] for user in ("EASTOP", "EASTCS", "WESTOP"))
+    tenant = settings["SPRING_FLYWAY_PLACEHOLDERS_EAST"]
+    drafts = provision(port, op, cs, west)
     checks = [confirm(browser, port, op, cs, drafts, action, owner)
               for owner in (False, True) for action in ("direct", "search", "refresh", "focus")]
     checks += [saving(browser, port, op, project, tenant, lost, order)

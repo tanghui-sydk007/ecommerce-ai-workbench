@@ -160,7 +160,7 @@ async function chooseShop(mapping: string) {
 }
 
 async function withEdits() {
-  const scope = { japan: true, expireJapanOnRead: false, expired: false, denied: [] as string[], stale: false }
+  const scope = { japan: true, editableShops: ['L-US', 'L-JP'], expireJapanOnRead: false, expired: false, denied: [] as string[], stale: false }
   api.mockImplementation(async path => {
     const url = new URL(String(path), location.href)
     if (scope.expired) return new Response(null, { status: 401 })
@@ -182,7 +182,7 @@ async function withEdits() {
     if (url.pathname.endsWith('/display')) return Response.json({ mapping, coverage: shops, items: [] })
     if (url.pathname.endsWith('/review')) return Response.json({ mapping, listings, imports: { candidates: [] },
       proofs: [], reviews: { decisions: [] }, supply: { windows: [] } })
-    return Response.json({ mapping, listings, version: 1, draftVersion: 1, runs: [], deliveries: [],
+    return Response.json({ mapping, listings, editableShops: scope.editableShops, version: 1, draftVersion: 1, runs: [], deliveries: [],
       draft: { title: mapping + ' 已保存', feature: '', spec: '', condition: '' } })
   })
   history.replaceState(null, '', '/?demo=1' + goodsContent)
@@ -207,7 +207,7 @@ it.each(['leave', 'focus', 'stay', 'allowed'])('保存美店时日店目录变�
   else if (mode !== 'stay') await navigate('#/goods/US-103')
   // Both shops are already readable on the next GET. Only the saved snapshot witnessed the loss.
   const listings = (mode === 'allowed' ? ['L-US', 'L-JP'] : ['L-US']).map(mapping => ({ mapping }))
-  release(Response.json({ mapping: 'L-US', listings, version: 2, draftVersion: 2, runs: [], deliveries: [],
+  release(Response.json({ mapping: 'L-US', listings, editableShops: ['L-US', 'L-JP'], version: 2, draftVersion: 2, runs: [], deliveries: [],
     draft: { title: '美店手改', feature: '', spec: '', condition: '' } }))
   await settle()
   await navigate(goodsContent)
@@ -224,7 +224,7 @@ async function reviewer(materials: boolean, reverse = false) {
     if (url.pathname.endsWith('/desk')) return response()
     const mapping = init?.body ? body().mapping : url.searchParams.get('mapping') ?? scope.shops[0]
     const version = mapping === 'L-US' ? 7 : 11
-    return Response.json({ mapping, version, draftVersion: version, listings: scope.shops.map(mapping => ({ mapping })),
+    return Response.json({ mapping, version, draftVersion: version, editableShops: [], listings: scope.shops.map(mapping => ({ mapping })),
       draft: { title: mapping + ' 已保存', feature: '', spec: '', condition: '' },
       report: { blocked: false, lines: [] }, runs: [], deliveries: [], requiresReview: true, canConfirm: true,
       confirmed: !!init?.body })
@@ -238,8 +238,9 @@ async function reviewer(materials: boolean, reverse = false) {
   return scope
 }
 
-it.each(['search', 'refresh', 'focus', 'reverse', 'limited'])('复核人重新核权仍确认原选店及版本 %s', async mode => {
-  await reviewer(mode !== 'limited', mode === 'reverse')
+it.each(['search', 'refresh', 'focus', 'reverse', 'limited', 'gain', 'lose'])('复核人重新核权仍确认原选店及版本 %s', async mode => {
+  await reviewer(mode !== 'limited' && mode !== 'gain', mode === 'reverse')
+  if (mode === 'gain' || mode === 'lose') task = { ...task, canReadMaterials: mode === 'gain' }
   const selected = editorShop().value
   if (mode === 'search') window.dispatchEvent(new KeyboardEvent('keydown', { ctrlKey: true, key: 'k' }))
   else if (mode === 'refresh') click('刷新')
@@ -254,6 +255,40 @@ it.each(['search', 'refresh', 'focus', 'reverse', 'limited'])('复核人重新�
   await settle()
   expect(body()).toMatchObject({ operation: 'CONFIRM', mapping: selected, version: selected === 'L-US' ? 7 : 11 })
   expect(api.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1)
+})
+
+it.each([400, 403, 409])('保存后先离页，明确拒绝只失效本店的编辑，冲突和输入错误留稿 %i', async status => {
+  await withEdits()
+  let finish!: (value: Response) => void
+  api.mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve }))
+  click('保存并校验')
+  await navigate('#/goods/US-103')
+  finish(new Response(null, { status }))
+  await settle()
+  await navigate(goodsContent)
+  expect(editorShop().value).toBe('L-JP')
+  expect(copyTitle()).toBe(status === 403 ? 'L-JP 已保存' : '日店手改')
+  await chooseShop('L-US')
+  expect(copyTitle()).toBe('美店手改')
+  expect(api.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1)
+})
+
+it('仅撤编辑时仍选原店并显示只读保存稿，重新获权不恢复旧手改', async () => {
+  const scope = await withEdits()
+  scope.editableShops = ['L-US']
+  click('刷新')
+  await settle()
+  expect(editorShop().value).toBe('L-JP')
+  expect(copyTitle()).toBe('L-JP 已保存')
+  expect(find<HTMLTextAreaElement>('[aria-label=标题]').readOnly).toBe(true)
+  expect(button('保存并校验')).toBeUndefined()
+  scope.editableShops.push('L-JP')
+  click('刷新')
+  await settle()
+  expect(copyTitle()).toBe('L-JP 已保存')
+  expect(button('保存并校验')).toBeDefined()
+  await chooseShop('L-US')
+  expect(copyTitle()).toBe('美店手改')
 })
 
 it('复核弹窗中原店失权，原确认失效，绝不带到另一店', async () => {
@@ -595,7 +630,7 @@ it.each([403, 409])('文件返回 %i 后只重查原店，拒绝时清空该店�
   const file = { id: 'test-file', draftVersion: 1, name: 'JP.txt', at, actorId: 'author',
     affectedFields: [], readers: [], report }
   const page = (mapping: string, available = false) => Response.json({
-    mapping, version: 3, draftVersion: 1, runs: [], report, savedReport: report, confirmed: true, exportReady: available,
+    mapping, editableShops: ['L-US', 'L-JP'], version: 3, draftVersion: 1, runs: [], report, savedReport: report, confirmed: true, exportReady: available,
     requiresReview: true, canConfirm: true, generationBlock: '',
     listings: ['L-US', 'L-JP'].map(mapping => ({ mapping, sku: 'CABLE-01', variant: 'B' })),
     draft: { title: mapping + ' 已保存', feature: '', spec: '', condition: '' },

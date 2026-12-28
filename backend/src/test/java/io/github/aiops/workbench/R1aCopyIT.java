@@ -127,6 +127,20 @@ class R1aCopyIT extends R1aFixture {
     }
 
     @Test
+    void aTitleAloneNeedsCopyWhenThicknessIsApprovedButHasNoSavedClaim() {
+        approved();
+        var title = save(JP, 0, new Draft(MANUAL.title(), "", "", ""));
+        blocked(title, "spec");
+        assertTrue(line(title, "spec").refs().isEmpty());
+        var spec = japaneseRow("spec");
+        assertEquals(CutoverChecklist.Action.CHANGE, spec.action());
+        assertTrue(spec.saved().isEmpty());
+        assertEquals("[15,35]", spec.current().getFirst().value());
+        assertEquals(CutoverChecklist.Action.KEEP, japaneseRow("title").action());
+        assertEquals(CutoverChecklist.Action.KEEP, japaneseRow("condition").action());
+    }
+
+    @Test
     void cutoverIdentifiesMissingInstallationTextEvenWhenTheSpecificationIsValid() {
         approved();
         var incomplete = save(JP, 0, new Draft(MANUAL.title(), "", MANUAL.spec(), ""));

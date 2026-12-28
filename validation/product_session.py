@@ -16,18 +16,23 @@ CONTENT = "goods/US-103?panel=content"
 DRAFTS = {"L-US": "US hand edit", "L-JP": "日文手改・未保存"}
 
 
-@contextmanager
-def without_shop(project, tenant, mapping):
-    """Temporarily remove only the operator's listing READ from the disposable V1002 fixture."""
-    assert project.temporary
+def without_shop(project, tenant, mapping, operation="READ"):
+    """Temporarily remove one listing grant from the disposable V1002 fixture."""
     shop, item = {"L-US": (3, 6), "L-JP": (9, 7)}[mapping]
-    identity = f"'{UUID(tenant)}','{UUID(int=1)}','{UUID(int=shop)}','PRODUCT','{UUID(int=item)}','SUMMARY','READ'"
+    return without_grant(project, tenant, 1, shop, item, "SUMMARY", operation)
+
+
+@contextmanager
+def without_grant(project, tenant, actor, shop, item, field, operation):
+    assert project.temporary
+    assert (field, operation) in {("ORIGINAL", "READ"), ("SUMMARY", "READ"), ("SUMMARY", "EDIT")}
+    identity = f"'{UUID(tenant)}','{UUID(int=actor)}','{UUID(int=shop)}','PRODUCT','{UUID(int=item)}','{field}','{operation}'"
     fields = "(merchant_id,subject_id,store_id,workspace,object_id,field_name,operation)"
 
     def execute(statement):
         sql = f"""BEGIN;
             SET LOCAL workbench.merchant = '{UUID(tenant)}';
-            SET LOCAL workbench.subject = '{UUID(int=1)}';
+            SET LOCAL workbench.subject = '{UUID(int=actor)}';
             {statement};
             COMMIT;"""
         return project.compose("exec", "-T", "postgres", "psql", "-X", "-v", "ON_ERROR_STOP=1",

@@ -113,6 +113,39 @@ class DisplayDeskIT extends R1aFixture {
     }
 
     @Test
+    void equivalentProofsKeepTheirOwnReferencesUntilAnActualConflict() {
+        var goal = create(JP, plan("V2", "change-1", "10:00"));
+        var first = record(goal, snapshot("first", at("11:00"), at("11:02"), "V2", null, "35 mm"));
+        var original = desk.observation(target, JP, first.items().getFirst().observationRef());
+        var second = record(first, new Evidence(Kind.OBSERVATION, Method.MANUAL, "另一份核对", "other", "2",
+                "合成归档/另一份", JP, "JP", "ja-JP", "CABLE-01", "B", IMAGE, "V2",
+                at("11:00").replace("11:00:00+09:00", "10:00:00+08:00"), at("11:06"), "35 mm", Coverage.CLEAR, null));
+        var current = second.items().getFirst().observationRef();
+        assertNotEquals(original.reference(), current);
+        login(auditor);
+        assertEquals(original, desk.observation(target, JP, original.reference()));
+        assertEquals(second.version(), desk.observation(target, JP, current).version());
+        assertEquals("2", desk.observation(target, JP, current).sourceRevision());
+        assertThrows(AccessDeniedException.class, () -> desk.observation(target, "L-US", original.reference()));
+        login(editor);
+        var conflicting = record(second, snapshot("third", at("11:00"), at("11:07"), "V2", null, "32 mm"));
+        assertNull(conflicting.items().getFirst().observationRef());
+        assertThrows(AccessDeniedException.class, () -> desk.observation(target, JP, original.reference()));
+        assertThrows(AccessDeniedException.class, () -> desk.observation(target, JP, current));
+    }
+
+    @Test
+    void identifyingARevisionDoesNotUpgradeAnEarlierUnlinkedCitation() {
+        var goal = create(JP, plan("V2", "change-1", "10:00"));
+        var first = record(goal, snapshot("unlinked", at("11:00"), at("11:01"), null, null, "35 mm"));
+        var original = first.items().getFirst().observationRef();
+        assertEquals(Status.UNVERIFIED, desk.observation(target, JP, original).display());
+        var next = record(first, snapshot("identified", at("11:00"), at("11:03"), "V2", null, "35 mm"));
+        assertEquals(Status.MATCH, next.items().getFirst().finding().display());
+        assertThrows(AccessDeniedException.class, () -> desk.observation(target, JP, original));
+    }
+
+    @Test
     void receiptOnlyThenExactArrivalOrderWithExplicitClosureAndIdenticalRetry() {
         String rev = DAY.required("target").required("version").asString();
         var goal = plan(rev, "change-1", DAY.required("submitted").asString());

@@ -9,8 +9,8 @@ from product_session import (COPIES, DRAFTS, button, demo, expect, inspect, main
                              shop, switch_away, title, ui, without_shop)
 
 
-def hold(page, suffix):
-    """Hold one real successful response. Later reads, including the grant check, go through."""
+def hold(page, suffix, expected=200):
+    """Hold one real response. Later reads, including the grant check, go through."""
     pending = []
     path = "**/api/demo/" + suffix
 
@@ -22,7 +22,7 @@ def hold(page, suffix):
             page.wait_for_timeout(10)  # The request event can precede the interception callback.
         (route,) = pending
         response = route.fetch()
-        assert response.ok
+        assert response.status == expected
         if inspect_response:
             inspect_response(response.json())
         return lambda: route.fulfill(response=response)
