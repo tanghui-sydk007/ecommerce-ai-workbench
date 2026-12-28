@@ -21,6 +21,12 @@ jobs:
     outputs:
       scope: ${{ steps.changes.outputs.scope }}
       run_windows: ${{ steps.changes.outputs.run_windows }}
+      run_trial: ${{ steps.changes.outputs.run_trial }}
+      run_prototype: ${{ steps.changes.outputs.run_prototype }}
+      fixtures: ${{ steps.fixtures.outcome }}
+      docs: ${{ steps.docs.outcome }}
+      prototype: ${{ steps.prototype.outcome }}
+      trial: ${{ steps.trial.outcome }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -37,8 +43,53 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: python -I -B -X utf8 tools/ci_scope.py >> "$GITHUB_OUTPUT"
       - name: Check offline fixtures
+        id: fixtures
         run: python -I -B -X utf8 validation/check.py
+      # Full builds run the same documentation tests through tools discovery.
+      - name: Check local links, anchors and skill entries
+        id: docs
+        if: steps.changes.outputs.scope != 'full'
+        run: python -I -B -X utf8 -m unittest discover -s tools -p test_workbench_skills.py
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: steps.changes.outputs.run_prototype == 'true'
+        with:
+          node-version-file: frontend/package.json
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Test static prototype
+        id: prototype
+        if: steps.changes.outputs.run_prototype == 'true'
+        shell: bash
+        run: |
+          npm ci --prefix frontend --ignore-scripts --no-audit --no-fund
+          test -s prototype/fit.test.cjs
+          node --test --test-reporter=junit prototype/fit.test.cjs | python -I -B -X utf8 -c '
+          import sys
+          from xml.etree import ElementTree
+
+          # A comments-only file can produce a passing file-level test.
+          required = {
+              "商品试问和客服待办从原始厚度得到相同的边界、换算和追问结论",
+              "待办筛选标签和视图名称保留站点原文",
+              "搜索和问 AI 重绘时保留输入的文字和符号",
+              "客服试问按原文显示款式并保留换算结果",
+              "同类查证技能改编号后复用评测与入口，运行和撤权仍按各自身份检查",
+              "库存简报仍按实际候选版本评测，回放完成后保留原版本",
+          }
+          report = sys.stdin.read()
+          print(report)
+          cases = ElementTree.fromstring(report).iter("testcase")
+          passed = set()
+          for case in cases:
+              name = case.attrib["name"]
+              if len(case):
+                  sys.exit(f"Prototype test failed, skipped or pending: {name}")
+              passed.add(name)
+          if missing := required - passed:
+              sys.exit(f"Missing prototype tests: {sorted(missing)}")
+          '
       - name: Verify trial cost in an offline browser
+        id: trial
         if: steps.changes.outputs.run_trial == 'true'
         shell: bash
         run: |
@@ -49,7 +100,7 @@ jobs:
   verify-linux:
     name: verify on ubuntu-latest
     needs: offline
-    if: needs.offline.outputs.scope != 'docs'
+    if: needs.offline.outputs.scope == 'full'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -90,7 +141,7 @@ jobs:
   build-windows:
     name: build on windows-latest
     needs: offline
-    if: needs.offline.outputs.scope != 'docs' && needs.offline.outputs.run_windows == 'true'
+    if: needs.offline.outputs.scope == 'full' && needs.offline.outputs.run_windows == 'true'
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
@@ -132,13 +183,38 @@ jobs:
         env:
           SCOPE: ${{ needs.offline.outputs.scope }}
           RUN_WINDOWS: ${{ needs.offline.outputs.run_windows }}
+          RUN_TRIAL: ${{ needs.offline.outputs.run_trial }}
+          RUN_PROTOTYPE: ${{ needs.offline.outputs.run_prototype }}
+          FIXTURES: ${{ needs.offline.outputs.fixtures }}
+          DOCS: ${{ needs.offline.outputs.docs }}
+          PROTOTYPE: ${{ needs.offline.outputs.prototype }}
+          TRIAL: ${{ needs.offline.outputs.trial }}
           OFFLINE: ${{ needs.offline.result }}
           LINUX: ${{ needs.verify-linux.result }}
           WINDOWS: ${{ needs.build-windows.result }}
-        shell: bash
+        shell: python
         run: |
-          echo "Scope=$SCOPE, run_windows=$RUN_WINDOWS, offline=$OFFLINE, linux=$LINUX, windows=$WINDOWS" | tee -a "$GITHUB_STEP_SUMMARY"
-          case "$SCOPE/$RUN_WINDOWS/$OFFLINE/$LINUX/$WINDOWS" in
-            docs/false/success/skipped/skipped|full/false/success/success/skipped|full/true/success/success/success) exit 0 ;;
-            *) exit 1 ;;
-          esac
+          import os
+          import sys
+
+          env = os.environ
+          scope = env["SCOPE"]
+          flags = (env["RUN_WINDOWS"], env["RUN_TRIAL"], env["RUN_PROTOTYPE"])
+          focused = {"docs": ("false", "false", "false"), "prototype": ("false", "false", "true")}
+          if scope == "full":
+              if any(flag not in ("true", "false") for flag in flags):
+                  sys.exit("Missing or invalid full check selection")
+          elif focused.get(scope) != flags:
+              sys.exit("Unknown or inconsistent focused check selection")
+
+          windows, trial, prototype = (flag == "true" for flag in flags)
+          required = {
+              "OFFLINE": True, "FIXTURES": True, "DOCS": scope in focused,
+              "PROTOTYPE": prototype, "TRIAL": trial, "LINUX": scope == "full", "WINDOWS": windows,
+          }
+          with open(env["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              print(scope, {name: env[name] for name in required}, file=summary)
+          for name, selected in required.items():
+              expected = "success" if selected else "skipped"
+              if env[name] != expected:
+                  sys.exit(f"{scope}: {name} expected {expected}, got {env[name]!r}")

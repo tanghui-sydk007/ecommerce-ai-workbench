@@ -1,9 +1,12 @@
 """Offline security and governance tests for GitHub Actions CI/CD and DevSecOps files."""
 
 from contextlib import nullcontext, suppress
+from itertools import product
 from pathlib import Path
 import re
 import runpy
+import shutil
+import subprocess
 import sys
 import tempfile
 from textwrap import dedent
@@ -122,7 +125,7 @@ class CiCdWorkflowSecurityTest(unittest.TestCase):
                         f"{wf.name}:{lineno} inline expression inside single-line run:",
                     )
 
-    def test_ci_workflow_gates_windows_smartly_and_enforces_complete_result_truth_table(self):
+    def test_ci_workflow_wires_selected_checks_to_result(self):
         ci_text = (WORKFLOWS_DIR / "ci.yml").read_text(encoding="utf-8")
         for required in (
             "name: Offline checks",
@@ -139,9 +142,90 @@ class CiCdWorkflowSecurityTest(unittest.TestCase):
             "ops/delivery",
             "tools/dev.py verify",
             "tools/dev.py build",
-            "docs/false/success/skipped/skipped|full/false/success/success/skipped|full/true/success/success/success",
+            "node --test --test-reporter=junit prototype/fit.test.cjs",
+            "-p test_workbench_skills.py",
+            "if: steps.changes.outputs.run_prototype == 'true'",
+            "if: needs.offline.outputs.scope == 'full'",
+            "needs: [offline, verify-linux, build-windows]",
+            "if: always()",
         ):
             self.assertIn(required, ci_text)
+
+        _, jobs = self._split_jobs(ci_text)
+        fields = ("scope", "run_windows", "run_trial", "run_prototype", "fixtures", "docs", "prototype", "trial")
+        for field in fields:
+            source = f"changes.outputs.{field}" if field.startswith("run_") or field == "scope" else f"{field}.outcome"
+            self.assertIn(f"{field}: ${{{{ steps.{source} }}}}", jobs["offline"])
+            self.assertIn(f"{field.upper()}: ${{{{ needs.offline.outputs.{field} }}}}", jobs["result"])
+        for name, job in (("OFFLINE", "offline"), ("LINUX", "verify-linux"), ("WINDOWS", "build-windows")):
+            self.assertIn(f"{name}: ${{{{ needs.{job}.result }}}}", jobs["result"])
+
+    @unittest.skipUnless(shutil.which("node"), "Prototype execution requires Node")
+    def test_prototype_step_requires_the_actual_cases(self):
+        _, jobs = self._split_jobs((WORKFLOWS_DIR / "ci.yml").read_text(encoding="utf-8"))
+        step, = (s for s in self._split_steps(jobs["offline"]) if "id: prototype\n" in s)
+        install, check = dedent(step.split("run: |", 1)[1]).strip().split("\n", 1)
+        self.assertIn("npm ci", install)
+        bash = Path(shutil.which("git")).parents[1] / "bin/bash.exe" if sys.platform == "win32" else "bash"
+        entry = Path("prototype/fit.test.cjs")
+        names = re.findall(r"^test\('([^']+)'", (ROOT / entry).read_text(encoding="utf-8"), re.MULTILINE)
+        self.assertGreaterEqual(len(names), 6)
+        cases = [f"test('{name}', () => require('node:assert').ok(true));" for name in names]
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / entry
+            target.parent.mkdir()
+            for label, lines, expected in (
+                ("completed", cases, True),
+                ("comments", ["// no tests"], False),
+                ("skipped", [line.replace("test(", "test.skip(") for line in cases], False),
+                ("one skipped", [cases[0].replace("test(", "test.skip("), *cases[1:]], False),
+                ("todo", [cases[0].replace("test(", "test.todo("), *cases[1:]], False),
+                ("unrelated replacement", ["test('other', () => {});", *cases[1:]], False),
+                ("failure", [cases[0].replace("ok(true)", "ok(false)"), *cases[1:]], False),
+            ):
+                with self.subTest(label=label):
+                    header = "" if label == "comments" else "const test = require('node:test');\n"
+                    target.write_text(header + "\n".join(lines), encoding="utf-8")
+                    proc = subprocess.run([bash, "--noprofile", "--norc", "-eo", "pipefail", "-c", check],
+                                          cwd=directory, capture_output=True)
+                    self.assertEqual(proc.returncode == 0, expected, proc.stderr.decode("utf-8", "replace"))
+
+    def test_actual_result_step_accepts_only_the_selected_successes(self):
+        # Execute exactly what Actions runs, including its exit status.
+        _, jobs = self._split_jobs((WORKFLOWS_DIR / "ci.yml").read_text(encoding="utf-8"))
+        step, = self._split_steps(jobs["result"])
+        self.assertIn("shell: python", step)
+        program = compile(dedent(step.split("run: |", 1)[1]), "ci.yml/result", "exec")
+
+        def passes(env):
+            with patch("os.environ", env):
+                try:
+                    exec(program, {})
+                except SystemExit as error:
+                    return error.code in (None, 0)
+                return True
+
+        with tempfile.TemporaryDirectory() as folder:
+            flags = ("RUN_WINDOWS", "RUN_TRIAL", "RUN_PROTOTYPE")
+            checks = ("OFFLINE", "FIXTURES", "DOCS", "PROTOTYPE", "TRIAL", "LINUX", "WINDOWS")
+            routes = [("docs", False, False, False), ("prototype", False, False, True)]
+            routes.extend(("full", *bits) for bits in product((False, True), repeat=3))
+            for scope, windows, trial, prototype in routes:
+                env = {"SCOPE": scope, "GITHUB_STEP_SUMMARY": str(Path(folder) / "summary")}
+                env.update(zip(flags, (str(b).lower() for b in (windows, trial, prototype))))
+                active = (True, True, scope != "full", prototype, trial, scope == "full", windows)
+                env.update(zip(checks, ("success" if b else "skipped" for b in active)))
+                self.assertTrue(passes(env), env)
+                for name in checks:
+                    for status in ("", "success", "failure", "cancelled", "skipped"):
+                        if status != env[name]:
+                            self.assertFalse(passes(env | {name: status}), (env, name, status))
+                for key in ("SCOPE", *flags):
+                    for value in ("", "unknown", "false", "true"):
+                        if value != env[key]:
+                            self.assertFalse(passes(env | {key: value}), (env, key, value))
+                if scope != "full":
+                    self.assertFalse(passes(env | {"RUN_WINDOWS": "true", "WINDOWS": "success"}))
 
     @trial_api
     def test_trial_requires_both_inputs_and_both_viewports(self):

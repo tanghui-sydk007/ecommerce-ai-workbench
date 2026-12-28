@@ -33,13 +33,16 @@ flowchart LR
 
 ## 2　CI 门禁与成本治理（`.github/workflows/ci.yml`）
 
-[检查选择器](../tools/ci_scope.py)对比实际目标与待验收文件树。删除和移动按旧路径也检查。基准缺失、比较失败或差异为空时，保守执行跨平台检查。下表的跨平台要求适用于非纯文档变更。
+[检查选择器](../tools/ci_scope.py)对比目标提交与实际检出的 Git 树。每次运行都先执行 `validation/check.py`。仅向 `develop` 提交同类普通文件的新增或修改时，允许省去应用构建。删除、改名、类型或执行权限变化、混合类别和未列明的路径都保留完整检查。缺少基准、比较失败或差异为空时，加跑 Windows 构建、原型和现有成本页回归。
 
-| 改动类型 | 触发范围 | 执行任务 | 目的 |
-| --- | --- | --- | --- |
-| **纯文档改动**（仅根目录或 `docs/**/*.md`） | `scope=docs` | `Offline checks` + `Workbench CI result` | 秒级反馈，不浪费构建与容器分钟数 |
-| **日常业务 PR（合入 `develop`）** | `scope=full`, `run_windows=false` | `Offline checks` + `verify on ubuntu-latest` + `Workbench CI result` | 跑全套 ESLint / `vue-tsc` / Vitest / Spring Modulith / 真 PostgreSQL+Redis 集成测试 / 成品 JAR 3 段黑盒冒烟（默认 403 + 正式 `/api/v1/**` + 协作演示）+ Python 契约测试，同时省去 2x 计费的 Windows Runner |
-| **发布与跨平台门禁** | `main` 推送、面向 `main` 的 PR、手动触发、改动工具目录、Maven Wrapper、POM、前端清单或锁文件、CI 入口 | 以上全部 + **`build on windows-latest`** | 验证 Windows 合包 |
+| 改动范围 | 路径选择 | 适用检查 |
+| --- | --- | --- |
+| 仅根目录、`docs/` 与 `.agents/skills/` 中的 Markdown | `docs` | [文档和技能测试](../tools/test_workbench_skills.py)核对本地行内链接、图片路径、显式锚点、常用 Markdown 标题及技能入口格式。检查所有这些目录中的文档，包含未改动的引用方。外部链接和实际技能加载另验。 |
+| 仅 `prototype/` 下的 HTML、CSS、JS、PNG 和 `fit.test.cjs` 入口 | `prototype` | 文档和技能测试，再按前端锁文件安装依赖，用 Node 运行 `prototype/fit.test.cjs`。按 JUnit 报告核对六项必跑用例的名称和结果，缺项、跳过、待办或失败都会阻断。更名时同步核对工作流清单。静态原型由浏览器单独加载，不进入前端合包或后端 JAR。 |
+| 其他改动 | `full` | Linux 运行工具测试（含文档和技能）、沙箱及容器契约、应用构建、覆盖率、PostgreSQL 和 Redis 集成、成品冒烟。涉及原型目录、前端清单或锁文件、选择器、CI 工作流时另跑原型测试。 |
+| 目标非 `develop`、手动触发、改动 `tools/`、Maven Wrapper、POM、前端清单或锁文件、CI 工作流 | `full` 并开启 `run_windows` | 在 Linux 之外保留 Windows 工具、契约测试及合包。 |
+
+以上范围只控制 `Workbench CI`。独立安全检查和标题检查沿用各自的工作流。可在仓库根目录运行 `python -I -B -X utf8 -m unittest discover -s tools -p "test_ci*.py"` 复查选择器和结果判定。用 `-p test_workbench_skills.py` 单测文档与技能入口。
 
 变更试用成本页或其回归脚本时，`Offline checks` 还要运行断网浏览器回归。变更浏览器检查入口、选择器、CI 工作流或比较范围未知时，只要检出任一相关文件就执行。页面和脚本必须是非空文件。[检查入口](../tools/ci_trial.py)要求 `main()` 正常完成，至少实测 1280 和 390 像素，逐个视口确认 `check(page)` 在断网状态通过正常页面、并按预期拒绝错误价格对照。变更样例或断言接口时一同复核对照。核对版本时区分 PR 候选、目标分支实时提交与 CI 检出的试合并双亲。
 
@@ -47,7 +50,7 @@ flowchart LR
 1. **供应链锁定**：工作流内所有 `uses:` Action 必须锁定 40 位完整 Commit SHA（支持子路径如 `github/codeql-action/init@<40-sha>`，禁止 `@v4` / `@main` 漂移标签）。
 2. **禁止凭据滞留与提权触发**：每个 `actions/checkout` 必须声明 `persist-credentials: false`，全仓工作流禁止使用 `pull_request_target`。
 3. **防脚本注入**：严禁在 `run:` Shell 正文中直接拼接 `${{ github.event.* }}` 或 `${{ inputs.* }}`，所有动态值统一先通过 `env:` 传入。
-4. **严格结果真值表**：`Workbench CI result` 显式核对 `scope / run_windows / offline / linux / windows` 合法组合，防止任何跳过/取消的 job 误报绿灯。
+4. **严格结果真值表**：`Workbench CI result` 核对选择器输出、离线样例、文档、原型、成本页步骤和三个上游作业的实际结果。选中的检查必须成功，未选中的检查必须跳过。缺失、失败、取消或矛盾组合均拒绝通过。
 5. **覆盖率与标题规范门禁**：
    - 后端 `backend/pom.xml` 接入 JaCoCo（`0.8.16`），单测与集成测试均写入同一 `jacoco.exec`，在 `verify` 阶段执行双层防退化门禁（`-Pweb` 单测 `LINE/INSTRUCTION >= 25%`，`-Pweb,integration` 集成构建 `>= 60%`）；
    - 前端 `frontend/vite.config.ts` 接入 `@vitest/coverage-v8`（`lines/statements/branches/functions >= 75%`），由 `npm run check` 自动校验；
