@@ -81,8 +81,11 @@ const ticket = computed(() => desk.value?.tasks.find(t => t === current.value))
 const product = computed(() => ticket.value?.workspace === 'goods' ? ticket.value : undefined)
 const viewerKey = computed(() => JSON.stringify([desk.value?.merchant, member.value, product.value?.id, !!route.value.target]))
 const assignmentKey = computed(() => JSON.stringify([viewerKey.value, product.value?.owner, product.value?.revision]))
-const productKey = computed(() => [assignmentKey.value, product.value?.canReadMaterials,
-  route.value.mapping, route.value.history, route.value.owned].join('-'))
+const productRoute = computed(() => [product.value?.canReadMaterials, route.value.mapping,
+  route.value.history, route.value.owned].join('-'))
+const productKey = computed(() => assignmentKey.value + productRoute.value)
+// Review preferences belong to this viewer and route. The panels still reload on each new ticket.
+const reviewKey = computed(() => viewerKey.value + productRoute.value)
 const materials = computed(() => product.value?.canReadMaterials ? product.value : undefined)
 const shopsInTask = ref(new CopySession())
 watch([viewerKey, assignmentKey], ([viewer], [previous]) => {
@@ -404,7 +407,7 @@ onUnmounted(() => {
                 :key="productKey" :task="product" :busy="busy" :return-url="recordLink(product, route)"
                 :review-url="reviewLink" :load="directory" :ask="ask" />
 
-    <ReviewDesk v-else-if="desk && product && importsLink && route.panel === 'review'" :key="productKey"
+    <ReviewDesk v-else-if="desk && product && importsLink && route.panel === 'review'" :key="reviewKey"
                 :checking="checking" :excluded="shopsInTask.excluded"
                 :task="product" :editable="product.owner === desk.actor" :busy="busy" :load="review" :lookup="resolve"
                 :initial-mapping="route.mapping" :show-history="route.history" :owned="route.owned"

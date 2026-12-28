@@ -58,7 +58,7 @@ class ContentController {
     }
 
     // The assignment, grants and displayed text must describe one database snapshot.
-    @Transactional(isolation = Isolation.REPEATABLE_READ)
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     @GetMapping("/copies")
     CopyPage read(@AuthenticationPrincipal Identity user, @PathVariable String id,
                   @RequestParam(required = false) String mapping) {

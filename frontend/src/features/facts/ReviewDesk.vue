@@ -19,6 +19,8 @@ const props = defineProps<{
 }>()
 const tabs = { decide: '逐项审定', supply: '供货范围', query: '依据试查', history: '变更记录' }
 const tab = ref<keyof typeof tabs>(props.owned ? 'query' : props.showHistory ? 'history' : 'decide')
+const lookupUse = ref<Lookup['use']>(props.owned ? 'OWNED' : 'CURRENT')
+const proofId = ref('')
 const state = shallowRef<ReviewState>()
 const unavailable = ref(false)
 const shopNotice = ref('')
@@ -40,6 +42,7 @@ let selection = props.initialMapping
 // shop snapshot (including its other traces), so a later grant cannot reveal it.
 watch(() => state.value && props.excluded?.has(state.value.mapping), denied => {
   if (denied) {
+    proofId.value = ''
     state.value = undefined
     unavailable.value = true
   }
@@ -52,6 +55,8 @@ async function read(task: Task, preferred?: string) {
   shopNotice.value = ''
   const result = await props.load(preferred)
   if (task !== props.task || props.checking) return
+  // A batch label can occur in both stores. Only the same authorized proof is reusable.
+  if (!result?.proofs.some(p => p.mapping === result.mapping && p.id === proofId.value)) proofId.value = ''
   state.value = result
   if (result) selection = result.mapping
   unavailable.value = !result
@@ -76,6 +81,7 @@ function open(next: keyof typeof tabs) {
 async function switchListing(event: Event) {
   if (props.busy) return
   const mapping = (event.target as HTMLSelectElement).value
+  proofId.value = ''
   state.value = undefined
   await read(props.task, mapping)
   if (listing.value?.market === 'HISTORY' && tab.value === 'supply') open('decide')
@@ -124,7 +130,7 @@ async function save(change: Change) {
         <p>适用时间含起点、不含终点，按填写的 UTC 偏移记录。批准新值后，现售范围仍须按供货凭据单独确认。</p>
         <div :key="revision" class="panels" :class="{ 'review-history': history }">
           <LookupPanel v-if="tab === 'query'" :state="state" :listing="listing" :rows="rows" :busy="busy"
-                       :lookup="lookup" :owned="owned" />
+                       :lookup="lookup" v-model:use="lookupUse" v-model:proof-id="proofId" />
           <template v-else>
             <DecisionPanel v-if="tab === 'decide' && editable" :state="state" :listing="listing" :rows="rows" :busy="busy" @save="save" />
             <SupplyPanel v-if="tab === 'supply' && editable" :state="state" :listing="listing" :rows="rows" :busy="busy" @save="save" />
