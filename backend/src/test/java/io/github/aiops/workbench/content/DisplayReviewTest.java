@@ -6,6 +6,8 @@ import java.util.UUID;
 
 import io.github.aiops.workbench.facts.Catalog.Listing;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static io.github.aiops.workbench.content.DisplayReview.*;
 import static io.github.aiops.workbench.content.DisplaySource.*;
@@ -65,8 +67,9 @@ class DisplayReviewTest {
         assertEquals(List.of(1L), DisplayDesk.invalidated(listing, target, start, end, List.of(pinned, nextLot, late)));
     }
 
-    @Test
-    void correctingThePinnedReadingAfterARetrospectiveSplitStillInvalidatesThatReading() {
+    @ParameterizedTest
+    @ValueSource(strings = {"11:00", "10:59", "10:55", "11:05"})
+    void correctingThePinnedReadingAfterARetrospectiveSplitStillInvalidatesThatReading(String correctedAt) {
         var listing = new Listing("L-US", "CABLE-01", "B", "US");
         var target = new Target(image, "en-US", "LOT-2", "32 mm", "guide", Goal.CURRENT, null, null);
         var start = instant(at("09:00"));
@@ -75,7 +78,7 @@ class DisplayReviewTest {
         var earlier = usReading(1, "09:15", "32 mm");
         var pinned = usReading(2, "11:00", "32 mm");
         var otherLot = usReading(3, "09:45", "35 mm");
-        var replacement = usReading(2, "11:00", "35 mm").evidence();
+        var replacement = usReading(2, correctedAt, "35 mm").evidence();
         assertEquals(pinned.evidence().key(), replacement.key());
         assertFalse(pinned.evidence().sameOriginal(replacement));
         var corrected = new DisplayDesk.Proof(4, pinned.actor(), instant(at("13:00")), replacement, true);
@@ -86,7 +89,28 @@ class DisplayReviewTest {
         product.record(corrected.evidence(), true);
         assertEquals(Status.CONFLICT, product.finding().current());
         assertEquals(List.of(), DisplayDesk.invalidated(listing, target, start, cutoff, proofs.subList(0, 3)));
+        assertEquals(List.of(2L), DisplayDesk.invalidated(listing, target, start, null, List.of(pinned, corrected)));
         assertEquals(List.of(2L), DisplayDesk.invalidated(listing, target, start, cutoff, proofs));
+    }
+
+    @Test
+    void aRetimedCorrectionDisputesOnlyTheOriginalWitnessGroupAfterASplit() {
+        var listing = new Listing("L-US", "CABLE-01", "B", "US");
+        var target = new Target(image, "en-US", "LOT-2", "32 mm", "guide", Goal.CURRENT, null, null);
+        var start = instant(at("09:00"));
+        var cutoff = instant(at("09:30"));
+        var earlier = usReading(1, "10:55", "32 mm");
+        var first = usReading(2, "11:00", "32 mm");
+        var corroboration = usReading(3, "11:00", "32 mm");
+        var later = usReading(4, "11:10", "32 mm");
+        var independent = usReading(5, "10:50", "35 mm");
+        var correction = new DisplayDesk.Proof(6, first.actor(), instant(at("13:00")),
+                usReading(2, "10:55", "35 mm").evidence(), true);
+        assertEquals(List.of(), DisplayDesk.invalidated(listing, target, start, cutoff,
+                List.of(earlier, first, corroboration, later, independent)));
+        // Sharing the corrected timestamp does not make the earlier event part of the original group.
+        assertEquals(List.of(2L, 3L), DisplayDesk.invalidated(listing, target, start, cutoff,
+                List.of(earlier, first, corroboration, later, independent, correction)));
     }
 
     @Test
