@@ -85,8 +85,10 @@ const assignmentKey = computed(() => JSON.stringify([viewerKey.value, product.va
 const productRoute = computed(() => [product.value?.canReadMaterials, route.value.mapping,
   route.value.history, route.value.owned].join('-'))
 const productKey = computed(() => assignmentKey.value + productRoute.value)
-// Review preferences belong to this viewer and route. The panels still reload on each new ticket.
-const reviewKey = computed(() => viewerKey.value + productRoute.value)
+// Remount on navigation, even between two entries for the same URL. ReviewHistory
+// owns the inputs for each entry. A desk refresh alone keeps the current visit.
+const reviewVisit = ref(0)
+const reviewKey = computed(() => viewerKey.value + '/' + reviewVisit.value)
 const materials = computed(() => product.value?.canReadMaterials ? product.value : undefined)
 const reviewHistory = new ReviewHistory()
 watch([viewerKey, () => !!materials.value], () => reviewHistory.clear())
@@ -127,7 +129,9 @@ async function shopPage<T extends ShopDirectory & { assignmentRevision?: number 
     },
     denied: () => {
       if (change) return settleSave?.(null)
-      shops.discard(mapping, name === 'copies' || name === 'questions' ? 'directory' : 'materials')
+      // The questions directory requires material access. On denial, keep
+      // the shop preference for a fresh copy directory to check.
+      shops.discard(mapping, name === 'copies' ? 'directory' : 'materials')
       denied = true
     },
   })
@@ -211,6 +215,7 @@ function refresh() {
   activeHash = location.hash
   if (search.value?.open) search.value.close()
   route.value = readRoute(location.hash)
+  if (route.value.panel === 'review') reviewVisit.value++
   if (!shared && !history.state?.previewChoice) previewScope.remember()
   if (desk.value) void reload()
 }
@@ -269,9 +274,11 @@ function traverse() {
     previewScope.remember()
     query.value = ''
   }
-  // Identical URLs have no hashchange, but Chromium restores a title per
-  // history entry. For a changed hash publish only after the route refresh.
-  if (activeHash === location.hash) publishTitle()
+  // A changed hash will run refresh once via hashchange. For the same URL
+  // only popstate fires, and the destination review may have different inputs.
+  if (activeHash !== location.hash) return
+  if (shared && route.value.panel === 'review') refresh()
+  else publishTitle()
 }
 
 function restorePreview(event: PageTransitionEvent) {
