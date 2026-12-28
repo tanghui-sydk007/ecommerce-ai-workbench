@@ -46,11 +46,15 @@ export interface Ticket extends Task {
   }
 }
 
-export interface Desk {
+export interface Desk<ImageTarget = unknown> {
   merchant: string
   actor: Operator
   tasks: Ticket[]
   hasCaseInbox?: boolean
+  hasUsCases?: boolean
+  productMappings?: string[]
+  imageTarget?: ImageTarget | null
+  usTotals?: { total: number, ended: number, closed: number, reopened: number } | null
 }
 
 export type Command =
@@ -70,11 +74,28 @@ function payload(task: Ticket, command: Command) {
   }
 }
 
+export function writeNotice(status: number, path: string, body: object) {
+  if (path.startsWith('/api/demo/cases/us/') && 'action' in body && body.action === 'END') {
+    if (status === 403) return '经办状态或办理权限已变更，请刷新后核对当前经办人和授权。'
+    if (status === 409) return '工单或经办状态已变更，请刷新后核对当前经办人和沟通记录。'
+  }
+  if (status === 409 && path.startsWith('/api/demo/cases/us/') && 'action' in body
+    && (body.action === 'LINK' || body.action === 'REVIEW')) {
+    return '工单或供货依据已变更，请刷新后核对供货时段和本单关联。'
+  }
+  if (status === 403) return '办理权限已变更，请核对当前授权。'
+  if (status !== 409) return '本次操作未保存，请检查输入。'
+  if (['/api/demo/cases/sync', '/api/demo/cases/us/sync'].includes(path)) {
+    return '同步遇到来源冲突，冲突工单未改动。请核对其余工单的最新记录。'
+  }
+  return '事项已变更或有调用待核实，请核对最新记录。'
+}
+
 const sessionKey = 'workbench.collaboration'
 
-export function useDesk() {
+export function useDesk<ImageTarget = unknown>() {
   const enabled = new URLSearchParams(location.search).get('demo') === '1'
-  const desk = shallowRef<Desk>()
+  const desk = shallowRef<Desk<ImageTarget>>()
   const busy = ref(false)
   const notice = ref('')
   let credential = ''
@@ -149,9 +170,7 @@ export function useDesk() {
         return false
       }
       if (body && [400, 403, 409].includes(response.status)) {
-        notice.value = response.status === 403 ? '办理权限已变更，请核对当前授权。'
-          : response.status === 409 && path === '/api/demo/cases/sync' ? '同步遇到来源冲突，冲突工单未改动。请核对其余工单的最新记录。'
-          : response.status === 409 ? '事项已变更或有调用待核实，请核对最新记录。' : '本次操作未保存，请检查输入。'
+        notice.value = writeNotice(response.status, path, body)
         writing = false
         await reload()
         return false
@@ -188,7 +207,7 @@ export function useDesk() {
     }
   }
 
-  function acceptDesk(result: Desk) {
+  function acceptDesk(result: Desk<ImageTarget>) {
     if (!['op', 'cs'].includes(result.actor) || !result.merchant || !Array.isArray(result.tasks)) throw new Error()
     desk.value = result
   }

@@ -1,7 +1,13 @@
 package io.github.aiops.workbench.content;
 
+import java.time.Instant;
+import java.util.List;
+import java.util.UUID;
+
 import io.github.aiops.workbench.facts.Catalog.Listing;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static io.github.aiops.workbench.content.DisplayReview.*;
 import static io.github.aiops.workbench.content.DisplaySource.*;
@@ -23,6 +29,111 @@ class DisplayReviewTest {
         return new Evidence(Kind.OBSERVATION, Method.MANUAL, "observer", id, "1", "archive/" + id,
                 "L-JP", "JP", "ja-JP", "CABLE-01", "B", image, revision, at(time), at("13:00"), value,
                 Coverage.CLEAR, null);
+    }
+
+    private List<Long> invalidatedBy(String observed, String value) {
+        var target = new Target(image, "ja-JP", "lot", "35 mm", "guide", Goal.CURRENT, null, null);
+        var received = Instant.parse("2026-12-12T04:00:00Z");
+        var original = new DisplayDesk.Proof(1, UUID.randomUUID(), received, seen("first", "10:00", "B", "35 mm"), false);
+        var later = new DisplayDesk.Proof(2, UUID.randomUUID(), received, seen("second", observed, "B", value), false);
+        return DisplayDesk.invalidated(jp, target, Instant.parse("2026-12-12T00:00:00Z"),
+                Instant.parse("2026-12-12T02:00:00Z"), List.of(original, later));
+    }
+
+    @Test
+    void observationsFromTheNextBatchDoNotInvalidateThePreviousOne() {
+        assertEquals(List.of(), invalidatedBy("11:00", "32 mm"));
+        assertEquals(List.of(), invalidatedBy("11:30", "32 mm"));
+    }
+
+    @Test
+    void lateContradictionStillCountsInsideTheOriginalPeriod() {
+        assertEquals(List.of(1L), invalidatedBy("10:30", "32 mm"));
+        assertEquals(List.of(1L), invalidatedBy("10:00", "32 mm"));
+        assertEquals(List.of(), invalidatedBy("09:59", "32 mm"));
+        assertEquals(List.of(), invalidatedBy("10:30", "35 mm"));
+    }
+
+    @Test
+    void newUsBatchIsIndependentButLateEvidenceInTheClosedPeriodStillCounts() {
+        var listing = new Listing("L-US", "CABLE-01", "B", "US");
+        var target = new Target(image, "en-US", "LOT-2", "32 mm", "guide", Goal.CURRENT, null, null);
+        var start = instant(at("09:00"));
+        var end = instant(at("11:00"));
+        var pinned = usReading(1, "10:00", "32 mm");
+        var nextLot = usReading(2, "11:30", "35 mm");
+        var late = usReading(3, "10:30", "35 mm");
+        assertEquals(List.of(), DisplayDesk.invalidated(listing, target, start, end, List.of(pinned, nextLot)));
+        assertEquals(List.of(1L), DisplayDesk.invalidated(listing, target, start, end, List.of(pinned, nextLot, late)));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"11:00", "10:59", "10:55", "11:05"})
+    void correctingThePinnedReadingAfterARetrospectiveSplitStillInvalidatesThatReading(String correctedAt) {
+        var listing = new Listing("L-US", "CABLE-01", "B", "US");
+        var target = new Target(image, "en-US", "LOT-2", "32 mm", "guide", Goal.CURRENT, null, null);
+        var start = instant(at("09:00"));
+        // Inserting LOT-1 [09:30, 10:00) later shortens the fragment that starts at 09:00.
+        var cutoff = instant(at("09:30"));
+        var earlier = usReading(1, "09:15", "32 mm");
+        var pinned = usReading(2, "11:00", "32 mm");
+        var otherLot = usReading(3, "09:45", "35 mm");
+        var replacement = usReading(2, correctedAt, "35 mm").evidence();
+        assertEquals(pinned.evidence().key(), replacement.key());
+        assertFalse(pinned.evidence().sameOriginal(replacement));
+        var corrected = new DisplayDesk.Proof(4, pinned.actor(), instant(at("13:00")), replacement, true);
+        var proofs = List.of(earlier, pinned, otherLot, corrected);
+
+        var product = new DisplayReview(listing, target, null);
+        product.record(pinned.evidence(), false);
+        product.record(corrected.evidence(), true);
+        assertEquals(Status.CONFLICT, product.finding().current());
+        assertEquals(List.of(), DisplayDesk.invalidated(listing, target, start, cutoff, proofs.subList(0, 3)));
+        assertEquals(List.of(2L), DisplayDesk.invalidated(listing, target, start, null, List.of(pinned, corrected)));
+        assertEquals(List.of(2L), DisplayDesk.invalidated(listing, target, start, cutoff, proofs));
+    }
+
+    @Test
+    void aRetimedCorrectionDisputesOnlyTheOriginalWitnessGroupAfterASplit() {
+        var listing = new Listing("L-US", "CABLE-01", "B", "US");
+        var target = new Target(image, "en-US", "LOT-2", "32 mm", "guide", Goal.CURRENT, null, null);
+        var start = instant(at("09:00"));
+        var cutoff = instant(at("09:30"));
+        var earlier = usReading(1, "10:55", "32 mm");
+        var first = usReading(2, "11:00", "32 mm");
+        var corroboration = usReading(3, "11:00", "32 mm");
+        var later = usReading(4, "11:10", "32 mm");
+        var independent = usReading(5, "10:50", "35 mm");
+        var correction = new DisplayDesk.Proof(6, first.actor(), instant(at("13:00")),
+                usReading(2, "10:55", "35 mm").evidence(), true);
+        assertEquals(List.of(), DisplayDesk.invalidated(listing, target, start, cutoff,
+                List.of(earlier, first, corroboration, later, independent)));
+        // Sharing the corrected timestamp does not make the earlier event part of the original group.
+        assertEquals(List.of(2L, 3L), DisplayDesk.invalidated(listing, target, start, cutoff,
+                List.of(earlier, first, corroboration, later, independent, correction)));
+    }
+
+    @Test
+    void aSplitPreservesConflictsAtThePinnedInstantWithoutExtendingTheOldPeriod() {
+        var listing = new Listing("L-US", "CABLE-01", "B", "US");
+        var target = new Target(image, "en-US", "LOT-2", "32 mm", "guide", Goal.CURRENT, null, null);
+        var start = instant(at("09:00"));
+        var cutoff = instant(at("09:30"));
+        var pinned = usReading(1, "11:00", "32 mm");
+        var contradiction = usReading(2, "11:00", "35 mm");
+        assertEquals(List.of(), DisplayDesk.invalidated(listing, target, start, cutoff,
+                List.of(pinned, usReading(2, "11:00", "32 mm"))));
+        assertEquals(List.of(), DisplayDesk.invalidated(listing, target, start, cutoff,
+                List.of(pinned, usReading(2, "11:30", "35 mm"))));
+        assertEquals(List.of(1L), DisplayDesk.invalidated(listing, target, start, null, List.of(pinned, contradiction)));
+        assertEquals(List.of(1L), DisplayDesk.invalidated(listing, target, start, cutoff, List.of(pinned, contradiction)));
+    }
+
+    private DisplayDesk.Proof usReading(long version, String time, String actual) {
+        var proof = new Evidence(Kind.OBSERVATION, Method.MANUAL, "desk", "us-" + version, "1", "archive/" + version,
+                "L-US", "US", "en-US", "CABLE-01", "B", image, "B", at(time), at("13:00"), actual,
+                Coverage.CLEAR, null);
+        return new DisplayDesk.Proof(version, UUID.randomUUID(), instant(at("13:00")), proof, false);
     }
 
     private Finding check(Target target, Evidence... input) {
@@ -133,6 +244,24 @@ class DisplayReviewTest {
         assertEquals(Status.CONFLICT, check(target, right, wrong, unidentified).display());
         assertEquals(Status.MATCH, check(target, unidentified, right).display());
         assertEquals(Status.MATCH, check(target, wrong, right, seen("D", "11:01", "V2", "35 mm")).display());
+    }
+
+    @Test
+    void revisionTieDoesNotContradictAnAgreedCurrentReading() {
+        var target = change("V2", "10:00");
+        var a = seen("A", "11:00", "V2", "35 mm");
+        var b = seen("B", "11:00", "V1", "35 mm");
+        for (var finding : new Finding[]{check(target, a, b), check(target, b, a)}) {
+            assertEquals(Status.MATCH, finding.current());
+            assertEquals("35 mm", finding.value());
+            assertEquals(Status.CONFLICT, finding.display());
+            assertFalse(finding.eligible());
+        }
+        assertEquals(Status.CONFLICT, check(target, a, seen("C", "11:00", "V1", "45 mm")).current());
+        var disputed = new DisplayReview(jp, target, null);
+        disputed.record(a, false);
+        disputed.record(b, true);
+        assertEquals(Status.CONFLICT, disputed.finding().current());
     }
 
     @Test
