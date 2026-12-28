@@ -1,6 +1,6 @@
 ---
 name: workbench-poteto
-description: 工作台调研、交互原型、开发、排错、性能、重构、独立评审及 Reflect 复盘。普通问答和不改变行为的单步小改动可跳过选流程。
+description: 工作台需求分析、技术调研、交互原型、开发、排错、性能、重构、独立评审及 Reflect 复盘。普通问答和不改变行为的单步小改动可跳过选流程。
 ---
 
 # 工作台 Poteto 流程
@@ -11,7 +11,8 @@ description: 工作台调研、交互原型、开发、排错、性能、重构�
 
 | 当前目标 | 读取和执行 |
 | --- | --- |
-| 解释、调研或选方案 | [Investigation](references/playbooks/investigation.md) 追到用户可见结果。比选时用同一组样例比较现有能力、配置和新增代码。只要建议就停。 |
+| 用户只说了部分需求，想找遗漏、研究竞品或判断什么值得做 | 读[产品与需求分析](../product-discovery/SKILL.md)，从实际场景查现有做法和用户反馈，给出优先建议与验证办法。只要分析就停。 |
+| 解释现状、技术调研或选实现方案 | [Investigation](references/playbooks/investigation.md) 追到用户可见结果。比选时用同一组样例比较现有能力、配置和新增代码。只要建议就停。 |
 | 比较交互或验证关键假设 | 有待验证的取舍且获准时按 [Prototype](references/playbooks/prototype.md) 做隔离对照，标明取舍。设计已定就跳过原型。 |
 | 排错或修复 | 只有记录时用 [Trace forensics](references/playbooks/trace-forensics.md)，缺对照标明推断。获准修复时用 [Bug fix](references/playbooks/bug-fix.md)，先在原入口用最小脱敏输入复现。无法复现先列缺口。要求测试先行或有低成本入口时按 [TDD](references/tdd.md) 先证实旧版失败。修复后在同一入口复跑原例和正常对照。 |
 | 性能或结构 | [Perf issue](references/playbooks/perf-issue.md) 用同一负载测前后差异，先排除无用和重复工作。[Refactoring](references/playbooks/refactoring.md) 先锁定应保留的行为，再证明等价。 |
