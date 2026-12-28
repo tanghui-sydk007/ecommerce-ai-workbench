@@ -54,6 +54,22 @@ class UsCasesController {
         }
     }
 
+    // An assignment can become claimable without a new revision. Use the effective
+    // owner reported by the assignment, not just the recorded revision.
+    record Handling(long assignment, boolean editable, boolean assignedToMe) {
+        boolean mine() {
+            return editable && assignedToMe;
+        }
+
+        boolean canEnd(boolean outcomeAvailable) {
+            return mine() && outcomeAvailable;
+        }
+
+        void requireCurrent(long expected) {
+            if (!mine() || assignment != expected) throw new CaseDesk.Conflict();
+        }
+    }
+
     record Picture(UUID id, String slot, String region, String expected, DisplayState state, String value,
                    Instant asOf, long version, String reference, boolean readable, int linked, String owner, Instant due) {}
     record Trace(String by, Instant at) {}
@@ -61,7 +77,14 @@ class UsCasesController {
                long assignment, Picture picture, String supplement, String excluded, boolean shipping, boolean verified,
                boolean editable, boolean canVerify, boolean canEnd, boolean canClose,
                List<CorrectionDesk.ClosureView> history, boolean closed, int reopened,
-               Trace verification, List<Trace> claims) {}
+               Trace verification, List<Trace> claims) {
+        void requireCurrent(Change change) {
+            if (change.action() == Operation.END && !editable) throw new AccessDeniedException("Unavailable");
+            if (version != change.version() || assignment != change.assignment()
+                    || change.cycle() != history.size()) throw new CaseDesk.Conflict();
+            if (change.action() == Operation.END && !canEnd) throw new CaseDesk.Conflict();
+        }
+    }
     record Inbox(List<Row> rows, boolean canSync) {}
     record Saved(boolean saved) {}
 
@@ -131,10 +154,11 @@ class UsCasesController {
                 ? image.excludedReason() : null;
         String slip = supplement(key, d);
         boolean editable = cases.canEdit(key);
-        boolean mine = editable && d.item().mine();
+        var handling = new Handling(d.assignment(), editable, d.item().mine());
         boolean shipping = (image == null || excluded != null) && misship != null && slip != null;
         boolean verified = shipping && misship.storedStatus() == RequirementStatus.VERIFIED;
-        boolean canVerify = mine && !state.closed() && shipping && misship.storedStatus() == RequirementStatus.OPEN;
+        boolean canVerify = handling.mine() && !state.closed() && shipping
+                && misship.storedStatus() == RequirementStatus.OPEN;
         Picture picture = null;
         if (image != null && excluded == null) {
             var target = board.corrections().stream().filter(c -> c.id().equals(image.correctionId()))
@@ -150,7 +174,7 @@ class UsCasesController {
                     observation.reference(), observation.readable(), target.linkedCaseCount(),
                     observation.actor() == null ? null : DemoAccounts.STAFF.get(observation.actor()), target.dueAt());
         }
-        boolean canClose = mine && !state.closed() && !d.conflict() && state.eligibility().canResolve()
+        boolean canClose = handling.mine() && !state.closed() && !d.conflict() && state.eligibility().canResolve()
                 && state.communicationEnded() && communication != null && communication.satisfied()
                 && communication.storedStatus() != RequirementStatus.EXCLUDED
                 && (shipping ? verified : confirmed && picture != null && image.satisfied()
@@ -166,8 +190,8 @@ class UsCasesController {
                         || e.operation() == Assignments.Operation.TRANSFER)
                 .map(e -> new Trace(DemoAccounts.STAFF.get(e.ownerId()), e.at())).toList();
         return new Row(d.item(), d.line(), d.mail().getFirst().excerpt(), confirmed ? label.proof().reference() : null,
-                result, version, d.assignment(), picture, slip, excluded, shipping, verified, editable, canVerify,
-                mine && d.outcomeAvailable(), canClose, state.closures().stream()
+                result, version, handling.assignment(), picture, slip, excluded, shipping, verified, editable, canVerify,
+                handling.canEnd(d.outcomeAvailable()), canClose, state.closures().stream()
                         .map(c -> c.forReader(observation.readable())).toList(), state.closed(), state.reopenCount(),
                 proof == null ? null : new Trace(DemoAccounts.STAFF.get(proof.actorId()), proof.at()), claims);
     }
@@ -207,8 +231,15 @@ class UsCasesController {
         corrections.handle(key, change.action().name(), command, () -> apply(user, key, material, change, command));
         // A grant can disappear while waiting for the assignment, product or closure lock.
         // Roll back the whole command, including its replay key, before acknowledging it.
-        if (!cases.canEdit(key) || (change.action() == Operation.CLOSE && change.pageVersion() > 0
+        boolean editable = cases.canEdit(key);
+        if (!editable || (change.action() == Operation.CLOSE && change.pageVersion() > 0
                 && !pages.visible(material))) throw new AccessDeniedException("Unavailable");
+        if (change.action() == Operation.END) {
+            // A successful END consumes the outcome. Recheck only the handler here,
+            // including on a replay, before acknowledging the transaction.
+            var current = assignments.get(key);
+            new Handling(current.revision(), editable, current.mine()).requireCurrent(change.assignment());
+        }
         return new Saved(true);
     }
 
@@ -224,8 +255,7 @@ class UsCasesController {
         }
         var detail = detail(user, key);
         var row = row(key, detail, board, observation);
-        if (row.version() != change.version() || row.assignment() != change.assignment()
-                || change.cycle() != row.history().size()) throw new CaseDesk.Conflict();
+        row.requireCurrent(change);
         switch (change.action()) {
             case CLAIM -> cases.assign(feed, key, material, DemoAccounts.colleague(user), Assignments.Operation.CLAIM,
                     new Assignments.Change(change.requestId(), change.assignment(), Assignments.Reason.HANDOFF));
