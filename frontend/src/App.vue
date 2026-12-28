@@ -122,7 +122,11 @@ watch(product, task => {
 // The focused display page can outlive a listing grant. A desk refresh may remove
 // that listing before a display request is even allowed to start.
 watch(() => desk.value?.productMappings, mappings => {
-  if (mappings) shopsInTask.value.limitTo(mappings)
+  if (!mappings) return
+  // Without material access the desk cannot report which shops still allow copy review.
+  // Drop edits now and let the next copy directory validate the shop preference.
+  if (product.value?.canReadMaterials === false) shopsInTask.value.discard(undefined, 'materials')
+  else shopsInTask.value.limitTo(mappings)
 }, { flush: 'sync' })
 const reviewLink = computed(() => {
   const task = materials.value
