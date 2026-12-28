@@ -8,6 +8,7 @@ import java.util.UUID;
 import com.fasterxml.jackson.annotation.JsonUnwrapped;
 import io.github.aiops.workbench.advice.AnswerPreview;
 import io.github.aiops.workbench.content.CopyDesk;
+import io.github.aiops.workbench.content.CutoverChecklist;
 import io.github.aiops.workbench.facts.Catalog;
 import io.github.aiops.workbench.security.AccessControl.Identity;
 import org.springframework.context.annotation.Profile;
@@ -45,6 +46,11 @@ class ContentController {
         this.catalog = catalog;
         this.copies = copies;
         this.answers = answers;
+    }
+
+    @GetMapping("/cutover")
+    CutoverChecklist cutover(@AuthenticationPrincipal Identity user, @PathVariable String id) {
+        return copies.cutover(tasks.read(user, id));
     }
 
     @GetMapping("/copies")

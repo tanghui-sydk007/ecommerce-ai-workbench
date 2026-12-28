@@ -4,30 +4,28 @@ import { ArrowLeft, ArrowRight, Download } from '@element-plus/icons-vue'
 import { displayKey, type Task } from '../desk/model'
 import CopyEditor from './CopyEditor.vue'
 import CheckReport from './CheckReport.vue'
+import CutoverPanel from './CutoverPanel.vue'
 import DisplayDesk from './DisplayDesk.vue'
-import { actorName, copy, fields, positions, same, targets, validLine, when, type Change, type Delivery,
-  type Draft, type Field, type Run, type State } from './content'
+import { actorName, copy, CopySession, fields, openShop, positions, same, targets, validLine, when, type Edit, type Change, type Delivery,
+  type Checklist, type Draft, type Field, type Run, type ShopRead, type State } from './content'
 import './content.css'
 
 const props = defineProps<{
   task: Task, editable: boolean, busy: boolean, returnUrl: string, reviewUrl?: string,
-  load: (mapping?: string, change?: Change) => Promise<State | undefined>,
+  load: (mapping?: string, change?: Change) => Promise<ShopRead<State>>,
+  checklist?: () => Promise<Checklist | undefined>,
+  session?: CopySession,
+  observationUrl?: string,
   download: (mapping: string, id: string, name: string) => Promise<boolean>,
 }>()
 
-// Keep unsaved edits in this task only. Never store a working copy or a download URL in browser storage.
-interface Edit {
-  base: Draft
-  version: number
-  draft: Draft
-  selection?: { id: string, keys: Field[] }
-}
-const edits = reactive(new Map<string, Edit>())
+const session = reactive(props.session ?? new CopySession())
+const edits = session.edits
 const state = shallowRef<State>()
 const display = inject(displayKey, null)
 const inspecting = ref(false)
+const comparing = ref(false)
 const inspectedShop = ref('')
-let returnShop: string | undefined
 const edit = computed(() => state.value && edits.get(state.value.mapping))
 const dirty = computed(() => !!edit.value && !same(edit.value.base, edit.value.draft))
 const stale = computed(() => !!edit.value && edit.value.version !== state.value?.draftVersion)
@@ -38,10 +36,12 @@ const error = ref('')
 function name(id: string) {
   return state.value ? actorName(state.value, id) : '经授权人员'
 }
-const historyLink = computed(() => props.reviewUrl && state.value
-  ? props.reviewUrl + '&mapping=' + encodeURIComponent(inspecting.value && inspectedShop.value
-    ? inspectedShop.value : state.value.mapping) + '&history=1'
-  : props.reviewUrl)
+const historyLink = computed(() => {
+  const mapping = inspecting.value && inspectedShop.value ? inspectedShop.value : session.mapping
+  return props.reviewUrl && mapping
+    ? props.reviewUrl + '&mapping=' + encodeURIComponent(mapping) + '&history=1'
+    : props.reviewUrl
+})
 const confirmation = ref<HTMLDialogElement>()
 const eligible = computed(() => !!state.value?.draft && !!state.value.report && !state.value.report.blocked
   && !state.value.report.lines.some(line => line.status === 'BLOCK'))
@@ -57,9 +57,7 @@ function reset(next: State) {
 }
 
 function accept(next: State, saved = false) {
-  for (const mapping of edits.keys()) {
-    if (!next.listings.some(listing => listing.mapping === mapping)) edits.delete(mapping)
-  }
+  session.limitTo(next.listings.map(l => l.mapping))
   if (!next.listings.some(listing => listing.mapping === next.mapping)) {
     state.value = undefined
     error.value = '当前店铺不可见，请联系管理员核对授权。'
@@ -67,6 +65,7 @@ function accept(next: State, saved = false) {
   }
   const local = edits.get(next.mapping)
   if (saved || !props.editable || !local || same(local.base, local.draft) || same(local.draft, copy(next.draft))) reset(next)
+  session.mapping = next.mapping
   state.value = next
 }
 
@@ -101,20 +100,24 @@ function adoption(snapshot: State, local: Edit) {
   return source && selected.keys.some(key => source[key] && source[key] === local.draft[key]) ? selected.id : null
 }
 
-async function read(mapping?: string) {
+async function read(mapping?: string, mode: 'resume' | 'exact' = 'resume') {
   const request = ++turn
   pending.value = true
   error.value = ''
   notice.value = ''
   confirmation.value?.close()
+  // Remember the user's choice before the read. Display only a confirmed response.
+  if (mapping) session.mapping = mapping
   if (mapping !== state.value?.mapping) state.value = undefined
   try {
-    const result = await props.load(mapping)
+    const result = mode === 'exact' ? await props.load(mapping)
+      : await openShop(props.load, mapping, () => request === turn)
     if (request !== turn) return
-    if (result && (!mapping || result.mapping === mapping)) accept(result)
-    else {
+    if (result && (mode === 'resume' || result.mapping === mapping)) {
+      accept(result)
+      if (mapping && mapping !== result.mapping) notice.value = '原店铺已不可用，已返回' + targets[result.mapping] + '。'
+    } else {
       state.value = undefined
-      edits.clear()
       error.value = '未能读取文案，请刷新并核对当前权限。'
     }
   } finally {
@@ -122,42 +125,49 @@ async function read(mapping?: string) {
   }
 }
 
+function returnToDraft(mapping?: string) {
+  comparing.value = false
+  inspecting.value = false
+  state.value = undefined
+  void read(mapping)
+}
+
 function toggleInspection() {
   if (busy.value) return
   if (!inspecting.value) {
-    returnShop = state.value?.mapping
     inspecting.value = true
     return
   }
-  inspecting.value = false
-  state.value = undefined
-  void read(returnShop)
+  returnToDraft(session.mapping)
 }
 
 function limitShops(visible: string[]) {
-  for (const mapping of edits.keys()) if (!visible.includes(mapping)) edits.delete(mapping)
-  if (returnShop && !visible.includes(returnShop)) returnShop = undefined
+  session.limitTo(visible)
+  if (comparing.value && !session.mapping) {
+    state.value = undefined
+    session.mapping = visible[0]
+  }
 }
 
 watch([() => props.task, () => props.busy, () => props.editable], ([task, isBusy, editable], [, , wasEditable]) => {
   if (loaded && (loaded.id !== task.id || loaded.owner !== task.owner || editable !== wasEditable)) {
     ++turn
-    edits.clear()
+    session.limitTo([])
     confirmation.value?.close()
     state.value = undefined
     loaded = undefined
   }
   if (isBusy || loaded === task) return
-  const mapping = inspecting.value ? returnShop : state.value?.mapping
-  if (inspecting.value) state.value = undefined
+  state.value = undefined
   inspecting.value = false
+  comparing.value = false
   loaded = task
-  void read(mapping)
+  void read(session.mapping)
 }, { immediate: true })
 onUnmounted(() => { ++turn })
 
 function switchStore(event: Event) {
-  if (!busy.value) void read((event.target as HTMLSelectElement).value)
+  if (!busy.value) void read((event.target as HTMLSelectElement).value, 'exact')
 }
 function review() {
   if (canReview.value && current.value && !busy.value) confirmation.value?.showModal()
@@ -216,7 +226,7 @@ async function downloadFile(item: Delivery) {
     const ok = await props.download(snapshot.mapping, item.id, item.name)
     if (request !== turn) return
     // Reload the server's delivery record. A browser download request alone does not prove receipt.
-    await read(snapshot.mapping)
+    await read(snapshot.mapping, 'exact')
     if (turn !== request + 1 || !state.value) return
     if (ok) notice.value = '已请求下载。文件需人工转录，请检查浏览器的下载记录。'
     else error.value = '本次无法下载，请核对最新稿件、依据和授权。'
@@ -232,12 +242,19 @@ async function downloadFile(item: Delivery) {
       <header class="group">
         <a :href="returnUrl"><ArrowLeft />返回原事项</a>
         <a v-if="historyLink" :href="historyLink">审定与供货<ArrowRight /></a>
-        <button v-if="display && reviewUrl && state" class="outline" :disabled="busy" @click="toggleInspection">
+        <button v-if="checklist && reviewUrl && (state || comparing) && !inspecting" class="outline" :disabled="busy"
+                @click="comparing ? returnToDraft(session.mapping) : comparing = true">
+          {{ comparing ? '返回文案与交付' : '换批清单' }}
+        </button>
+        <button v-if="display && reviewUrl && state && !comparing" class="outline" :disabled="busy" @click="toggleInspection">
           {{ inspecting ? '返回文案与交付' : '页面与素材核验' }}
         </button>
         <span>{{ task.id }} · {{ task.title }}</span>
       </header>
-      <DisplayDesk v-if="inspecting && display && reviewUrl && state" :task="task" :editable="editable"
+      <CutoverPanel v-if="comparing && checklist && reviewUrl" :busy="busy" :load="checklist" :review-url="reviewUrl"
+                    @open="returnToDraft" @visible="limitShops" />
+      <DisplayDesk v-else-if="inspecting && display && reviewUrl && state" :task="task" :editable="editable"
+                   :observation-url="observationUrl"
                    :busy="busy" :initial="state.mapping" :load="display" @shop="inspectedShop = $event" @visible="limitShops" />
       <template v-else>
       <div class="heading group">

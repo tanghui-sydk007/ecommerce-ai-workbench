@@ -2,7 +2,7 @@ import { createApp, h, nextTick, shallowRef } from 'vue'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { displayKey, type Task } from '../desk/model'
 import ContentDesk from './ContentDesk.vue'
-import { parseDraft, type Change, type Draft, type Run, type State } from './content'
+import { parseDraft, type Change, type Checklist, type Draft, type Run, type State } from './content'
 
 const original: Task = {
   id: 'US-103', workspace: 'goods', shop: 'us', owner: 'op', kind: '规格差异',
@@ -44,6 +44,7 @@ function snapshot(overrides: Partial<State> = {}): State {
 const task = shallowRef(original)
 const load = vi.fn<(mapping?: string, change?: Change) => Promise<State | undefined>>()
 const download = vi.fn<(mapping: string, id: string, name: string) => Promise<boolean>>()
+const checklist = vi.fn<() => Promise<Checklist | undefined>>()
 const command = () => load.mock.lastCall![1]!
 const find = <T extends HTMLElement = HTMLElement>(selector: string) => document.querySelector<T>(selector)!
 const button = (label: string) => [...document.querySelectorAll('button')].find(b => b.textContent.trim() === label)
@@ -59,7 +60,7 @@ beforeEach(() => {
     close(this: HTMLDialogElement) { this.open = false },
   })
   app = createApp(() => h(ContentDesk, {
-    task: task.value, editable: task.value.owner === 'op', busy: false, load, download,
+    task: task.value, editable: task.value.owner === 'op', busy: false, load, download, checklist,
     returnUrl: '#/goods/US-103', reviewUrl: '#/goods/US-103?panel=review',
   }))
 })
@@ -68,6 +69,7 @@ afterEach(() => {
   document.body.replaceChildren()
   load.mockReset()
   download.mockReset()
+  checklist.mockReset()
 })
 
 async function mount(data = snapshot()) {
@@ -88,6 +90,72 @@ async function switchTo(data: State) {
   selector.dispatchEvent(new Event('change'))
   await settle()
 }
+
+it('换批只查已保存稿，返回后未保存的编辑仍在，失权清空清单', async () => {
+  const current = { lot: 'LOT-2', value: '[15,32]', unit: 'mm', sourceVersion: 2, evidenceRevision: 4,
+    decisionId: 'approval', rowId: 'guide', mapping: 'L-US', attribute: 'thickness' }
+  const snapshotData: Checklist = {
+    checkedAt: at, shops: [{
+      listing: snapshot().listings[0]!, draftVersion: 1,
+      supply: { version: 2, lots: ['LOT-2'], from: at, until: null, reason: '实物换批', evidenceId: 'guide', active: true },
+      rows: [
+        { field: 'spec', text: english.spec, action: 'CHANGE', reason: '核对厚度', saved: [], current: [current] },
+        { field: 'feature', text: english.feature, action: 'KEEP', reason: '颜色一致', saved: [], current: [] },
+      ],
+    }, {
+      listing: snapshot().listings[1]!, draftVersion: 0, supply: null,
+      rows: [{ field: 'spec', text: '', action: 'NEEDS_EVIDENCE', reason: '待核底稿', saved: [], current: [] }],
+    }],
+  }
+  checklist.mockResolvedValueOnce(snapshotData).mockResolvedValueOnce(snapshotData)
+  await mount()
+  await type('参数', 'pending changes')
+  click('换批清单')
+  await settle()
+  expect(find('[data-action=CHANGE]').textContent).toContain('15–32 mm')
+  expect(find('[data-action=NEEDS_EVIDENCE]').textContent).toContain('待核底稿')
+  expect(document.body.textContent).not.toContain('pending changes')
+  load.mockResolvedValueOnce(snapshot())
+  click('核对本站稿')
+  await settle()
+  expect(load).toHaveBeenLastCalledWith()
+  expect(textarea('参数').value).toBe('pending changes')
+  click('换批清单')
+  await settle()
+  click('重新核对')
+  await settle()
+  expect(document.body.textContent).not.toContain('15–32 mm')
+  expect(find('[role=alert]').textContent).toContain('未读到清单')
+})
+
+it('清单撤销原店后顶部返回只读仍获权的店铺，保留本站编辑并丢弃已撤权编辑', async () => {
+  const us = snapshot({ listings: snapshot().listings.slice(0, 1) })
+  const jp = snapshot({ mapping: 'L-JP', draft: japanese })
+  await mount()
+  await type('标题', 'US unsaved')
+  await switchTo(jp)
+  await type('标题', 'JP unsaved')
+  const shops = jp.listings.map(listing => ({ listing, supply: null, draftVersion: 1, rows: [] }))
+  checklist.mockResolvedValueOnce({ checkedAt: at, shops })
+    .mockResolvedValueOnce({ checkedAt: at, shops: shops.slice(0, 1) })
+  click('换批清单')
+  await settle()
+  click('重新核对')
+  await settle()
+  expect(document.querySelector('[data-shop=L-JP]')).toBeNull()
+  const history = find<HTMLAnchorElement>('header a:last-of-type').href
+  load.mockResolvedValueOnce(us)
+  click('返回文案与交付')
+  await settle()
+  expect(load).toHaveBeenLastCalledWith()
+  expect(history).toContain('mapping=L-US')
+  expect(textarea('标题').value).toBe('US unsaved')
+  load.mockResolvedValueOnce(snapshot())
+  task.value = { ...original }
+  await settle()
+  await switchTo(jp)
+  expect(textarea('标题').value).toBe(japanese.title)
+})
 
 it('返回文案前按当前授权读取，不显示已撤权店铺的旧文案或交付详情', async () => {
   const original = snapshot({ mapping: 'L-JP', draft: japanese, deliveries: [delivery] })

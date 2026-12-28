@@ -5,12 +5,12 @@ import { activeDecisions, period, purposes, time, uses, type Lookup, type Purpos
 import DecisionRecord from './DecisionRecord.vue'
 import OffsetInput from './OffsetInput.vue'
 
-const props = defineProps<Scope & { lookup: (input: Lookup) => Promise<Result | undefined> }>()
+const props = defineProps<Scope & { lookup: (input: Lookup) => Promise<Result | undefined>, owned?: boolean }>()
 const historical = props.listing.market === 'HISTORY'
 const purpose = ref<Purpose>(historical ? 'INTERNAL' : 'ANSWER')
-const use = ref<Lookup['use']>(historical ? 'HISTORY' : 'CURRENT')
+const use = ref<Lookup['use']>(historical ? 'HISTORY' : props.owned ? 'OWNED' : 'CURRENT')
 const attribute = ref(props.listing.variant === '盒装' ? 'quantity' : 'thickness')
-const at = ref('2026-12-20T09:05:30+08:00')
+const at = ref(props.owned ? '' : '2026-12-20T09:05:30+08:00')
 const proofId = ref('')
 const proofs = computed(() => props.state.proofs.filter(p => p.mapping === props.state.mapping))
 const results = shallowRef<Result[]>([])
