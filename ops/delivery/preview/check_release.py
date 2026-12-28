@@ -1,6 +1,7 @@
 """Read-only checks for a candidate JAR and a previously approved rollback inventory."""
 import argparse
 from hashlib import file_digest
+import os
 from pathlib import Path, PurePosixPath
 import re
 from zipfile import BadZipFile, ZipFile
@@ -34,34 +35,47 @@ def checked_path(root, name):
     return path
 
 
-def verify_rollback(root, approved, nested=()):
-    """Follow only explicitly named inventories covered by the approved outer inventory."""
+def verify_rollback(root, approved, nested=(), *, executable=()):
+    """Only follow files pinned by a trusted parent, including all its checksum lists."""
     root = root.resolve(strict=True)
     expected = inventory(approved.read_text(encoding="utf-8").splitlines())
     if not set(nested).issubset(expected):
         raise ValueError("Unapproved nested inventory")
-    for name, checksum in expected.items():
-        with checked_path(root, name).open("rb") as source:
+    required = set(executable)
+    pending = list(expected.items())
+    while pending:
+        name, checksum = pending.pop()
+        path = checked_path(root, name)
+        with path.open("rb") as source:
             if digest(source) != checksum:
                 raise ValueError("Rollback file changed")
-            if name not in nested:
-                continue
-            source.seek(0)
-            items = inventory(source.read().decode("utf-8").splitlines())
-        for item, required in items.items():
-            # Resolve relative to the logical manifest location, including shared runtime links.
-            relative = PurePosixPath(name).parent / item
-            with checked_path(root, relative).open("rb") as source:
-                if digest(source) != required:
-                    raise ValueError("Rollback dependency changed")
+            if name.endswith(".sha256") or name in nested:
+                source.seek(0)
+                items = inventory(source.read().decode("utf-8").splitlines())
+                # Child names follow the logical inventory location, even with a shared runtime.
+                parent = PurePosixPath(name).parent
+                pending.extend(((parent / item).as_posix(), value) for item, value in items.items())
+            elif name in required:
+                if not os.access(path, os.X_OK):
+                    raise ValueError("Rollback program cannot run")
+                required.remove(name)
+    if required:
+        raise ValueError("Unlisted rollback program")
 
 
-def verify_schema(resources, jar, approved):
-    """Check migration AND demo permission scripts, without touching a database."""
-    root = resources.resolve(strict=True)
+def schema_inventory(approved):
     expected = inventory(approved.read_text(encoding="utf-8").splitlines())
     if not all(any(name.startswith(part + "/") for name in expected) for part in ("db/migration", "demo")):
         raise ValueError("Missing migration or permission inventory")
+    return expected
+
+
+def verify_schema(resources, jar, approved, *, previous=None):
+    """Check migration AND demo permission scripts, without touching a database."""
+    root = resources.resolve(strict=True)
+    expected = schema_inventory(approved)
+    if previous is not None and not schema_inventory(previous).items() <= expected.items():
+        raise ValueError("Previous SQL removed or changed")
     paths = {file.relative_to(root).as_posix() for file in root.rglob("*.sql")}
     if paths != expected.keys():
         raise ValueError("SQL source set changed")
@@ -93,16 +107,18 @@ def main():
     schema.add_argument("resources", type=Path)
     schema.add_argument("jar", type=Path)
     schema.add_argument("approved", type=Path)
+    schema.add_argument("--previous", type=Path, help="Also require every previous SQL file unchanged")
     rollback = checks.add_parser("rollback")
     rollback.add_argument("root", type=Path)
     rollback.add_argument("approved", type=Path)
     rollback.add_argument("--nested", action="append", default=[])
+    rollback.add_argument("--executable", action="append", default=[], help="Required program relative to root")
     args = parser.parse_args()
     try:
         if args.mode == "schema":
-            verify_schema(args.resources, args.jar, args.approved)
+            verify_schema(args.resources, args.jar, args.approved, previous=args.previous)
         else:
-            verify_rollback(args.root, args.approved, args.nested)
+            verify_rollback(args.root, args.approved, args.nested, executable=args.executable)
     except (OSError, ValueError, RuntimeError, BadZipFile) as exc:
         parser.exit(1, f"{args.mode} check failed ({type(exc).__name__})\n")
     print(f"{args.mode} inventory verified")
