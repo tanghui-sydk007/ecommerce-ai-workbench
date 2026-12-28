@@ -7,7 +7,7 @@ from time import monotonic
 from uuid import UUID, uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from us_cases import CASES, CS, ROOT, TARGET, command, demo, dev, display, evidence, provision, read, services, smoke, toolchain
+from us_cases import supply_fixture, CASES, CS, ROOT, TARGET, command, demo, dev, display, evidence, provision, read, services, smoke, toolchain
 from us_cases_review import OP, STORE, TASK, permission
 
 
@@ -18,6 +18,7 @@ class Trial:
         self.op = settings["WORKBENCH_DEMO_EASTOP"]
         self.tenant = settings["SPRING_FLYWAY_PLACEHOLDERS_EAST"]
         self.ledger = {"version": 0, "items": []}
+        supply_fixture(port, self.op)
         demo.request(port, self.cs, CASES + "/sync", {})
         self.paths = {k: CASES + "/" + r["item"]["id"] for k, r in self.rows().items()}
 

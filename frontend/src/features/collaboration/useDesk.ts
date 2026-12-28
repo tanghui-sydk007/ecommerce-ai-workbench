@@ -46,12 +46,15 @@ export interface Ticket extends Task {
   }
 }
 
-export interface Desk {
+export interface Desk<ImageTarget = unknown> {
   merchant: string
   actor: Operator
   tasks: Ticket[]
   hasCaseInbox?: boolean
   hasUsCases?: boolean
+  productMappings?: string[]
+  imageTarget?: ImageTarget | null
+  usTotals?: { total: number, ended: number, closed: number, reopened: number } | null
 }
 
 export type Command =
@@ -73,9 +76,9 @@ function payload(task: Ticket, command: Command) {
 
 const sessionKey = 'workbench.collaboration'
 
-export function useDesk() {
+export function useDesk<ImageTarget = unknown>() {
   const enabled = new URLSearchParams(location.search).get('demo') === '1'
-  const desk = shallowRef<Desk>()
+  const desk = shallowRef<Desk<ImageTarget>>()
   const busy = ref(false)
   const notice = ref('')
   let credential = ''
@@ -189,7 +192,7 @@ export function useDesk() {
     }
   }
 
-  function acceptDesk(result: Desk) {
+  function acceptDesk(result: Desk<ImageTarget>) {
     if (!['op', 'cs'].includes(result.actor) || !result.merchant || !Array.isArray(result.tasks)) throw new Error()
     desk.value = result
   }

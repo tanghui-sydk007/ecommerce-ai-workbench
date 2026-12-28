@@ -14,7 +14,6 @@ import org.springframework.security.access.AccessDeniedException;
 /** Synthetic inbound originals only. A buyer quoting the old picture is not a page observation. */
 final class UsInbox implements CaseFeed {
     static final UUID SHOP = new UUID(0, 3);
-    static final OffsetDateTime SWITCH = OffsetDateTime.parse("2026-12-20T09:06:00+08:00");
     private static final OffsetDateTime PURCHASE = OffsetDateTime.parse("2026-12-21T10:00:00-08:00");
     private static final OffsetDateTime CONTACT = PURCHASE.plusDays(2);
 

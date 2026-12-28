@@ -14,6 +14,7 @@ import static io.github.aiops.workbench.demo.UsDisplay.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class UsDisplayTest {
+    private static final Instant START = Instant.parse("2026-12-20T01:06:00Z");
     private static final String AT = "2026-12-24T10:00:00-08:00";
 
     private static DisplayDesk.Item item(Position place, String locale, String at, String value) {
@@ -29,7 +30,26 @@ class UsDisplayTest {
     }
 
     private static Observation projectItems(DisplayDesk.Item... items) {
-        return project(new DisplayDesk.State(MAPPING, 12, List.of(), List.of(items), false));
+        return project(new DisplayDesk.State(MAPPING, 12, List.of(), List.of(items), false), "32 mm", START);
+    }
+
+    @Test
+    void sameReadingUsesTheActualSupplyLimitAndWindow() {
+        var actual = item(POSITION, LOCALE, AT, "35 mm");
+        var page = new DisplayDesk.State(MAPPING, 7, List.of(), List.of(actual), false);
+        var supply = new Supply("LOT-1", "35 mm", START, 1, null);
+        assertTrue(supply.matches(supply.key(), "LOT-1", "35 mm", START));
+        assertFalse(supply.matches(supply.key(), "LOT-2", "35 mm", START));
+        assertFalse(supply.matches(supply.key(), "LOT-1", "35 mm", START.plusSeconds(1)));
+        assertEquals("35 mm", supply.suggestion().expected());
+        assertNull(new Supply(null, null, START, 2, "混供").suggestion());
+        var active = project(page, supply.expected(), supply.since());
+        assertEquals(actual.id(), active.locationId());
+        assertTrue(active.status().currentVerified());
+        assertEquals(DisplayState.MISMATCH, project(page, "31 mm", START).status().currentDisplay());
+        var later = project(page, "35 mm", Instant.parse("2026-12-25T00:00:00Z"));
+        assertNull(later.reference());
+        assertFalse(later.status().currentVerified());
     }
 
     @Test
@@ -43,7 +63,7 @@ class UsDisplayTest {
                 history);
         assertFalse(ignored.status().currentVerified());
         assertNull(ignored.reference());
-        assertFalse(project(new DisplayDesk.State("L-JP", 5, List.of(), List.of(other), false)).status().currentVerified());
+        assertFalse(project(new DisplayDesk.State("L-JP", 5, List.of(), List.of(other), false), "32 mm", START).status().currentVerified());
     }
 
     @Test

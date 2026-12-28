@@ -19,6 +19,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
@@ -1062,19 +1063,19 @@ public class CorrectionDesk {
     }
 
     /** Called by the product ledger under its listing lock. Never returns dependent ticket identifiers. */
-    public void recheckDisplay(UUID store, ObjectKey material, String mapping, String slot, String goal,
-                               long version, List<Long> invalidated) {
-        if (invalidated.isEmpty()) return;
-        Identity actor = requireStoreAccess(store, Action.EDIT);
-        UUID merchant = actor.merchantId();
+    public void recheckDisplay(UUID store, ObjectKey material, String mapping, String slot, long version,
+                               Function<TargetSpec, List<Long>> invalidations) {
+        var merchant = requireStoreAccess(store, Action.EDIT).merchantId();
         if (!store.equals(material.storeId()) || !merchant.equals(material.merchantId())
                 || material.workspace() != Workspace.PRODUCT) throw denied();
         var ids = jdbc.sql("""
                 select correction_id from case_correction
-                where merchant_id = ? and store_id = ? and mapping = ? and slot_key = ? and goal_key = ?
+                where merchant_id = ? and store_id = ? and mapping = ? and slot_key = ?
                 order by correction_id
-                """).params(merchant, store, mapping, slot, goal).query(UUID.class).list();
+                """).params(merchant, store, mapping, slot).query(UUID.class).list();
         for (UUID id : ids) {
+            var invalidated = invalidations.apply(loadCorrectionRow(merchant, store, id).spec());
+            if (invalidated.isEmpty()) continue;
             lockCorrection(merchant, store, id);
             access.require(material, Field.ORIGINAL, Action.READ);
             access.require(material, Field.ORIGINAL, Action.EDIT);

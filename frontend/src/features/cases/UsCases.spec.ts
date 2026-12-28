@@ -5,9 +5,11 @@ import UsCases from './UsCases.vue'
 const first = {
   item: { id: 'one', ticket: 'T1', order: 'O1', mine: true, due: '2026-12-24T14:00Z', ended: true },
   line: 'O1-1', excerpt: 'First complaint', label: 'physical label', result: 'T1/result',
+  labelLot: 'LOT-2', supply: { lot: 'LOT-2', expected: '32 mm', version: 2 }, canLink: true,
   version: 2, assignment: 1, editable: true, history: [], reopened: 0, canClose: false,
 }
 const page = {
+  task: 'US-103', locationId: 'image-id', observationRef: 'read-id',
   version: 4, reference: 'image/ref', readable: true, slot: 'image-2', region: '40,80,310,90', owner: 'op',
   state: 'MATCH', value: '32 mm', asOf: '2026-12-24T13:30Z', expected: '32 mm', due: first.item.due, linked: 1,
 }
@@ -32,7 +34,7 @@ async function mount(rows: object[], permission = true) {
   }
   await nextTick()
   await nextTick()
-  return { app, load, text, button, click }
+  return { app, load, text, button, click, host }
 }
 
 it('uses the original line and the observation version for a separate manual decision', async () => {
@@ -175,4 +177,24 @@ it('re-reads the destination after a switch while the previous write is pending'
   await vi.waitFor(() => expect(host.textContent).toContain(other.excerpt))
   expect(host.textContent).not.toContain(first.excerpt)
   app.unmount()
+})
+
+it('distinguishes the physical label from a changing supply window and links only authorized evidence', async () => {
+  const missing = await mount([{ ...first, canLink: false, supply: { gap: '待核供货' } }])
+  expect(missing.text()).toContain('待核供货')
+  expect(missing.text()).not.toContain('32 mm')
+  expect(missing.button('关联图二核验')).toBeUndefined()
+  missing.app.unmount()
+  const linked = await mount([{ ...first, picture: page, supply: { lot: 'LOT-3', expected: '30 mm', version: 3 },
+    targetChanged: true }])
+  expect(linked.text()).toContain('现售 LOT-3')
+  expect(linked.text()).toContain('已核 B / LOT-2')
+  expect(linked.text()).toContain('暂不能结案')
+  const urls = [...linked.host.querySelectorAll('.proof-links a')].map(a => a.getAttribute('href'))
+  expect(urls[0]).toContain('ticket=one&panel=display&place=image-id')
+  expect(urls[1]).toContain('ticket=one&panel=observation&observation=read-id')
+  linked.app.unmount()
+  const denied = await mount([{ ...first, picture: { ...page, readable: false } }])
+  expect(denied.host.querySelector('.proof-links')).toBeNull()
+  denied.app.unmount()
 })
