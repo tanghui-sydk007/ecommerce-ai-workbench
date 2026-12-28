@@ -87,6 +87,36 @@ class PreviewTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     verify()
 
+    def plain_zip(self):
+        resources = self.root / "resources"
+        jar = self.root / "candidate.jar"
+        base = ["db/migration/V1__base.sql", "demo/V10__grant.sql"]
+        with ZipFile(jar, "w") as archive:
+            for name in base:
+                path = resources / name
+                path.parent.mkdir(parents=True)
+                path.write_bytes(b"SELECT 1;")
+                archive.writestr("BOOT-INF/classes/" + name, path.read_bytes())
+        self.approved.write_text("".join(row(n, b"SELECT 1;") for n in base))
+        return resources, jar
+
+    def test_resource_link_cannot_hide_an_addition_from_a_stale_jar(self):
+        resources, jar = self.plain_zip()
+        actual = resources / "elsewhere"
+        actual.mkdir()
+        (actual / "V2__next.sql").write_bytes(b"SELECT 2;")
+        try:
+            (resources / "demo/linked").symlink_to(actual, target_is_directory=True)
+        except OSError:
+            self.skipTest("Directory symlinks unavailable")
+        with self.assertRaises(ValueError):
+            check_release.verify_schema(resources, jar, self.approved)
+
+    def test_regular_files_alone_cannot_prove_boot_discovery(self):
+        resources, jar = self.plain_zip()
+        with self.assertRaises(ValueError):
+            check_release.verify_schema(resources, jar, self.approved)
+
     def test_schema_checks_both_flyway_locations_on_the_boot_classpath(self):
         resources = self.root / "resources"
         jar = self.root / "candidate.jar"
