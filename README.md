@@ -195,7 +195,7 @@ python3 -I -B -X utf8 tools/dev.py build
 python3 -I -B -X utf8 validation/display.py --load
 ```
 
-[浏览器专项](./validation/display.py)可加 `--chromium` 指向已安装的浏览器。用 `--baseline --jar 路径` 对照 #31 的成品。截图仅存于 `.local/validation/display-*`。可选[读取负载](./validation/display_load.py)使用另一个临时商家，1,000 个位置各一份观察，预热 3 轮，连续 30 轮取第 29 个有序值，分别测浏览器定位和重新读取整页。200 个问题的联合负载与问题重开交由阶段验收。
+[浏览器专项](./validation/display.py)可加 `--chromium` 指向已安装的浏览器。普通 `--jar 路径` 核对当前源码。用 `--baseline --jar 路径` 对照 [#31 指定版本的成品](./ops/delivery/preview/README.md#增量编译与成品复用)。截图仅存于 `.local/validation/display-*`。可选[读取负载](./validation/display_load.py)使用另一个临时商家，1,000 个位置各一份观察，预热 3 轮，连续 30 轮取第 29 个有序值，分别测浏览器定位和重新读取整页。200 个问题的联合负载与问题重开交由阶段验收。
 
 [服务规则](./backend/src/main/java/io/github/aiops/workbench/content/DisplayReview.java)按观察时刻选择同一位置的可信证据，收件时间用于解释迟到。[集成测试](./backend/src/test/java/io/github/aiops/workbench/DisplayDeskIT.java)将原题与补充对照分开。F12 未明示此前结案，F34 缺可识别修订的证据，见[原题前提](./docs/核心业务模型.md#review)。本地通过不能证明真实页面已改。
 

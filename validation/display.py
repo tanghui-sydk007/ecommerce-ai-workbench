@@ -345,7 +345,7 @@ def run(args):
     env = toolchain.environment()
     toolchain.check(env, docker=True, runtime_only=True)
     jar = args.jar.resolve()
-    dev.check_jar(jar)
+    dev.check_jar(jar, display_baseline=args.baseline)
     expect.set_options(timeout=20000)
     settings = demo.settings()
     users = {key: settings["WORKBENCH_DEMO_" + key] for key in demo.USERS}
@@ -357,7 +357,7 @@ def run(args):
         runtime = env | db | settings
         browser = pw.chromium.launch(executable_path=args.chromium, headless=True)
         try:
-            with smoke.running(jar, toolchain.java(env), runtime) as port:
+            with smoke.running(jar, toolchain.java(env), runtime, display_baseline=args.baseline) as port:
                 if args.baseline:
                     return baseline(browser, port, users["EASTOP"])
                 saved = exercise(browser, port, users)
