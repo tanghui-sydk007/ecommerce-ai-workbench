@@ -15,7 +15,7 @@ const props = defineProps<{
   load: (mapping?: string, change?: Change) => Promise<ShopRead<State>>,
   checklist?: () => Promise<Checklist | undefined>,
   session?: CopySession,
-  observationUrl?: string,
+  observationUrl?: string, initialMapping?: string, imageUrl?: string,
   download: (mapping: string, id: string, name: string) => Promise<boolean>,
 }>()
 
@@ -162,7 +162,7 @@ watch([() => props.task, () => props.busy, () => props.editable], ([task, isBusy
   inspecting.value = false
   comparing.value = false
   loaded = task
-  void read(session.mapping)
+  void read(session.mapping ?? props.initialMapping)
 }, { immediate: true })
 onUnmounted(() => { ++turn })
 
@@ -251,7 +251,7 @@ async function downloadFile(item: Delivery) {
         </button>
         <span>{{ task.id }} · {{ task.title }}</span>
       </header>
-      <CutoverPanel v-if="comparing && checklist && reviewUrl" :busy="busy" :load="checklist" :review-url="reviewUrl"
+      <CutoverPanel :image-url="imageUrl" v-if="comparing && checklist && reviewUrl" :busy="busy" :load="checklist" :review-url="reviewUrl"
                     @open="returnToDraft" @visible="limitShops" />
       <DisplayDesk v-else-if="inspecting && display && reviewUrl && state" :task="task" :editable="editable"
                    :observation-url="observationUrl"

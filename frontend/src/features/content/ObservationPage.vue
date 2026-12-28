@@ -6,7 +6,7 @@ import { methods, place, purposes, ranges, statuses, type Observation } from './
 import './content.css'
 
 const props = defineProps<{
-  task: Task, mapping?: string, reference?: string, busy: boolean, returnUrl: string,
+  task: Task, mapping?: string, reference?: string, busy: boolean, returnUrl: string, caseUrl?: string,
   load: (mapping: string, reference: string) => Promise<Observation | undefined>,
 }>()
 const record = shallowRef<Observation>()
@@ -54,6 +54,7 @@ onUnmounted(() => {
   <main class="content-desk">
     <div class="bounds citation">
       <header class="group">
+        <a v-if="caseUrl" :href="caseUrl"><ArrowLeft />返回原工单</a>
         <a :href="returnUrl"><ArrowLeft />返回商品事项</a>
         <span>{{ task.id }} · 售后引用</span>
       </header>

@@ -3,7 +3,7 @@ import { computed, onMounted, onUnmounted, ref, shallowRef } from 'vue'
 import { fields, targets, when, type Checklist, type Reference } from './content'
 
 const props = defineProps<{
-  busy: boolean, reviewUrl: string, load: () => Promise<Checklist | undefined>,
+  busy: boolean, reviewUrl: string, imageUrl?: string, load: () => Promise<Checklist | undefined>,
 }>()
 const emit = defineEmits<{ open: [mapping: string], visible: [mappings: string[]] }>()
 const snapshot = shallowRef<Checklist>()
@@ -69,6 +69,7 @@ onUnmounted(() => { active = false })
               <div class="group">
                 <a :href="reviewUrl + '&mapping=' + encodeURIComponent(shop.listing.mapping) + '&history=1'">审定与供货</a>
                 <a :href="reviewUrl + '&mapping=' + encodeURIComponent(shop.listing.mapping) + '&use=OWNED'">查旧单</a>
+                <a v-if="imageUrl && shop.listing.mapping === 'L-US'" :href="imageUrl">核对图二</a>
               </div>
             </div>
             <details v-if="shop.supply">

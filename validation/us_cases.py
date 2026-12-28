@@ -20,6 +20,17 @@ TARGET = dict(location=POSITION, locale="en-US", revision="B2", expected="32 mm"
               changedAt="2026-12-24T08:00:00-08:00")
 
 
+def supply_fixture(port, op):
+    """Use the real approval and supply APIs even in a cases-only replay."""
+    ledger = demo.request(port, op, demo.PRODUCT + "imports", dict(
+        requestId=str(uuid4()), version=0, fileName="cases.csv", format="CSV", retryOf=None,
+        content="record,sku,variant,lot,attribute,value,unit,level,qualifiers\n"
+                "manual,CABLE-01,B,LOT-2,厚度,15–32,mm,商品,含两端"))
+    row = ledger["candidates"][0]
+    demo.request(port, op, demo.PRODUCT + "decisions", demo.approval(ledger, row, 0, "L-US", demo.SWITCH))
+    demo.request(port, op, demo.PRODUCT + "supply", demo.window(row, 0, "L-US", demo.SWITCH))
+
+
 def evidence(event, minute, value=None):
     at = f"2026-12-24T09:{minute:02}:00-08:00"
     data = dict(sourceRevision="1", mapping="L-US", market="US", locale="en-US", sku="CABLE-01", variant="B",
@@ -172,6 +183,8 @@ def main():
         runtime = env | db | settings
         with sync_playwright() as pw, pw.chromium.launch(executable_path=args.chromium, headless=True) as browser:
             with smoke.running(jar, toolchain.java(env), runtime) as port:
+                if not args.before:
+                    supply_fixture(port, op)
                 rows = exercise(browser, port, cs, op, west, args.before)
                 if args.before:
                     return
