@@ -6,8 +6,12 @@ from pathlib import Path, PurePosixPath
 import re
 import stat
 import subprocess
+import sys
 import tempfile
 from zipfile import BadZipFile, ZIP_STORED, ZipFile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools"))
+import toolchain
 
 
 # Classpath locations used by the application and tools/demo.py, including subdirectories.
@@ -19,6 +23,14 @@ LIB = "BOOT-INF/lib/"
 CONFIG = ("application.properties", "application-demo.properties")
 CONFIG_PATHS = ("application.", "application-", "config/", "loader.properties", "flyway.conf")
 ROLE = "spring.flyway.placeholders.runtimeRole"
+# services.connection owns the endpoint and credentials. The application files can
+# tune timeouts only. Pass these exact keys to the isolated reader, never DB values.
+DATASOURCE_TIMEOUTS = (
+    "spring.datasource.hikari.connection-timeout",
+    "spring.datasource.hikari.validation-timeout",
+    "spring.datasource.hikari.data-source-properties[connectTimeout]",
+    "spring.datasource.hikari.data-source-properties[socketTimeout]",
+)
 
 
 def is_script(name):
@@ -149,10 +161,9 @@ def check_settings(name, data):
             raise ValueError("Unsupported application configuration syntax")
         key, value = entry.groups()
         normalized = re.sub("[^a-z0-9]", "", key.lower())
-        # Spring SQL initialization and Hikari connection initialization run independently
-        # of Flyway. Auto-configuration exclusions can silently remove Flyway.
-        if (normalized.startswith(("springconfig", "springprofiles", "springsqlinit", "springautoconfigureexclude"))
-                or normalized == "springdatasourcehikariconnectioninitsql"):
+        if normalized.startswith("springdatasource") and key not in DATASOURCE_TIMEOUTS:
+            raise ValueError("Data source must come from the launcher")
+        if normalized.startswith(("springconfig", "springprofiles", "springsqlinit", "springautoconfigureexclude")):
             raise ValueError("Unsupported configuration override")
         if not normalized.startswith("springflyway"):
             continue
@@ -285,6 +296,13 @@ def check_layout(archive):
         raise ValueError("Unconfirmed Boot classpath")
 
 
+def jdk_tools(java=None):
+    """Respect the project JDK even when delivery tests run outside tools/dev.py."""
+    if java is None:
+        java = toolchain.java(toolchain.environment())
+    return java, Path(java).with_name("javac.exe" if os.name == "nt" else "javac")
+
+
 def check_runtime(tmp, target, expected, java, *, packaged, guests=None):
     # Only the verified libraries in tmp enter the reader classpath, never application code.
     reader = Path(__file__).resolve().with_name("MigrationInventory.java")
@@ -293,17 +311,13 @@ def check_runtime(tmp, target, expected, java, *, packaged, guests=None):
         sources.append(reader.with_name("BootInventory.java"))
     env = {k: v for k, v in os.environ.items() if k.upper() in
            {"PATH", "SYSTEMROOT", "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL"}}
-    # Project launchers pass their selected JVM. Standalone checks share one fallback.
-    suffix = ".exe" if os.name == "nt" else ""
-    if java is None:
-        home = os.environ.get("JAVA_HOME")
-        java = Path(home) / "bin" / ("java" + suffix) if home else "java" + suffix
-    compiler = Path(java).with_name("javac" + suffix)
+    java, compiler = jdk_tools(java)
     compiled = subprocess.run([compiler, "-proc:none", "-cp", "*", "-d", ".", *sources],
                               cwd=tmp, env=env, capture_output=True, timeout=45)
     if compiled.returncode:
         raise ValueError("Cannot compile offline inventory reader with JDK 21")
-    args = [java, "-cp", "." + os.pathsep + "*", sources[-1].stem, target.absolute(),
+    args = [java, "-Dpreview.datasourceTimeouts=" + ",".join(DATASOURCE_TIMEOUTS),
+            "-cp", "." + os.pathsep + "*", sources[-1].stem, target.absolute(),
             *("classpath:" + loc.rstrip("/") for loc in SQL_LOCATIONS)]
     if guests is not None:
         args.append(guests.absolute())

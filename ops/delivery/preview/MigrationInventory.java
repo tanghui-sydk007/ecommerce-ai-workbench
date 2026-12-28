@@ -7,6 +7,7 @@ import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.Optional;
 import java.util.Properties;
+import java.util.Set;
 import java.util.TreeSet;
 
 import org.flywaydb.core.api.MigrationVersion;
@@ -23,6 +24,10 @@ import org.flywaydb.database.postgresql.PostgreSQLDatabaseType;
 
 /** Inspect only. Both directory and nested JAR launches use the same Flyway resolver. */
 class MigrationInventory {
+    // Same exact keys as the source check. Without its input no datasource setting is accepted.
+    private static final Set<String> DATASOURCE_TIMEOUTS =
+            Set.of(System.getProperty("preview.datasourceTimeouts", "").split(","));
+
     private static void require(boolean ok) {
         if (!ok) throw new IllegalArgumentException("Unconfirmed migration inventory");
     }
@@ -62,9 +67,9 @@ class MigrationInventory {
                         || (file.equals("application-demo.properties")
                         && key.equals("spring.flyway.out-of-order") && value.equals("true")));
             }
+            if (normalized.startsWith("springdatasource")) require(DATASOURCE_TIMEOUTS.contains(key));
             require(!normalized.startsWith("springconfig") && !normalized.startsWith("springprofiles")
-                    && !normalized.startsWith("springsqlinit") && !normalized.startsWith("springautoconfigureexclude")
-                    && !normalized.equals("springdatasourcehikariconnectioninitsql"));
+                    && !normalized.startsWith("springsqlinit") && !normalized.startsWith("springautoconfigureexclude"));
         }
     }
 

@@ -15,8 +15,6 @@ from zipfile import ZipFile
 from preview import check_release
 
 HERE = Path(__file__).resolve().parent / "preview"
-sys.path.insert(0, str(HERE.parents[2] / "tools"))
-import toolchain
 
 
 def row(name, data):
@@ -105,7 +103,7 @@ class PreviewTest(unittest.TestCase):
                 binary.touch()
                 binary.chmod(0o755)
         (local / "java-home").write_text(str(project), encoding="utf-8-sig")
-        with patch.object(toolchain, "ROOT", self.root), \
+        with patch.object(check_release.toolchain, "ROOT", self.root), \
                 patch.dict(os.environ, JAVA_HOME=str(host), JAVA_HOME_21_X64=str(host)), \
                 patch.object(subprocess, "run") as run:
             self.run_component()
@@ -113,19 +111,11 @@ class PreviewTest(unittest.TestCase):
                          [project / "bin" / (name + suffix) for name in ("javac", "java")])
 
     def run_component(self):
-        # Delivery tests also run before setup-java on hosted runners.
-        local = HERE.parents[2] / ".local/dev/java-home"
-        candidates = [os.environ.get("JAVA_HOME_21_X64"), os.environ.get("JAVA_HOME")]
-        if local.is_file():
-            candidates.append(local.read_text(encoding="utf-8-sig").strip())
-        bins = [str(Path(home) / "bin") for home in candidates if home and Path(home).is_absolute()]
-        javac = shutil.which("javac", path=os.pathsep.join([*bins, os.environ.get("PATH", "")]))
-        if not javac:
+        java, javac = check_release.jdk_tools()
+        if not shutil.which(str(javac)):
             if os.environ.get("GITHUB_ACTIONS"):
                 self.fail("Preview checks require a JDK")
             self.skipTest("Preview checks require a JDK")
-        java = shutil.which("java", path=str(Path(javac).resolve().parent))
-        self.assertIsNotNone(java)
         subprocess.run([javac, "--release", "17", "-encoding", "UTF-8", "-proc:none",
                         "-d", self.root, HERE / "PreviewContinuity.java", HERE / "PreviewContinuityTest.java"],
                        check=True)

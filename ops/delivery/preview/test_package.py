@@ -106,7 +106,7 @@ class PackageTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "PR #31"):
             check_release.verify_display_baseline(JAR)
 
-    def test_configuration_cannot_start_a_second_initializer_or_disable_flyway(self):
+    def test_configuration_cannot_redirect_connections_or_change_initialization(self):
         for name, override in [
                 ("application.properties", b"spring.datasource.hikari.jdbc-url=${spring.datasource.url}_other"),
                 ("application-demo.properties", b"spring.datasource.hikari.username=other"),
@@ -121,6 +121,11 @@ class PackageTest(unittest.TestCase):
                 self.rebuild(add={PREFIX + name: config.read_bytes()}, omit={PREFIX + name})
                 try:
                     self.check(False)
+                    # Exercise the loaded properties independently of Python's early rejection.
+                    if override.startswith(b"spring.datasource."):
+                        with ZipFile(self.jar) as archive, self.assertRaisesRegex(ValueError, "Cannot resolve"):
+                            check_release.verify_contents(archive, self.jar, check_release.source_inventory(self.resources),
+                                                          java=None, guests=None)
                 finally:
                     config.write_bytes(before)
 
