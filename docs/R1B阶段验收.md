@@ -17,25 +17,29 @@
 
 ## 2. 复跑入口
 
-在仓库根目录备好 Java 21、Node 24.15+、Docker 与 Chromium 后执行：
+这份报告记录 #17 当时的结果。复跑新版本时先按[工程要求](../README.md#run)和[浏览器说明](./本机运行与验证.md#browser)准备环境。在仓库根目录选用下列命令。已安装 Playwright 自带的 Chromium 时，可省略 `--chromium` 及其路径。
+
+**离线核对。** 以下命令检查样例、映射、局部回放和工具。通过不代表跑完 62 项软件验收。
 
 ```sh
-# 1. 离线核对（校验验收包 14 项完整性、62 项 R1A+R1B 一一映射、三方案局部逻辑回放）
 python3 -I -B -X utf8 validation/check.py
 python3 -I -B -X utf8 -m unittest discover -s tools
+```
 
-# 2. 全量构建与隔离集成测试（含 46 项 R1A + 16 项 R1B + 前端覆盖率 + 后端 JaCoCo）
-python3 -I -B -X utf8 tools/dev.py verify
+**完整复跑。** [阶段脚本](../validation/r1b.py)先在隔离目录调用 `verify`，再运行 R1A 浏览器回归、共享纠正与重开、冷交接及读取基准。结果写入 `.local/validation/r1b-*/results.json`，不入库。
 
-# 3. 隔离合包 + Chrome/Playwright E2E（PRD 5.4 共享纠正、分别结案与双反证单次重开）
-python3 -I -B -X utf8 tools/dev.py build
-python3 -I -B -X utf8 validation/case_corrections.py --chromium /usr/bin/google-chrome
-
-# 4. 冷交接 + 1,000 条内容 / 200 个问题规模读取基准（预热 3 轮 + 连续 30 轮）
-python3 -I -B -X utf8 validation/r1b.py --benchmark-only --chromium /usr/bin/google-chrome
-
-# 5. 一键串联全量 62 项 R1B 验收与结果汇总（落盘 .local/validation/r1b-*/results.json，不入库）
+```sh
 python3 -I -B -X utf8 validation/r1b.py --chromium /usr/bin/google-chrome
+```
+
+**单独定位问题。** 已跑过同版本的完整验收时，无需依次重复以下步骤。
+
+- `python3 -I -B -X utf8 tools/dev.py verify` 用于构建、集成测试与成品检查。它不单独完成阶段浏览器回归和基准。
+- 只查共享纠正或基准时，先用 `python3 -I -B -X utf8 tools/dev.py build` 在本地生成 JAR。已有同版本合包可复用。按需选一条命令。
+
+```sh
+python3 -I -B -X utf8 validation/case_corrections.py --chromium /usr/bin/google-chrome
+python3 -I -B -X utf8 validation/r1b.py --benchmark-only --chromium /usr/bin/google-chrome
 ```
 
 ---
