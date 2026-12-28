@@ -119,12 +119,20 @@ class WorkbenchSkillsTest(unittest.TestCase):
             self.assertIn(ROOT / required, sources)
         poteto_targets = set()
         for source in sources:
-            for link in re.findall(r"\]\((<[^>\n]*>|[^)\s]+)(?:\s+[^)\n]*)?\)", markdown(source)):
+            for link in inline_links(markdown(source)):
                 with self.subTest(source=source.relative_to(ROOT), link=link):
                     target = local_target(ROOT, source, link.strip("<>"))
                     if source == SKILLS / "workbench-poteto" / "SKILL.md":
                         poteto_targets.add(target)
         self.assertIn(SKILLS / "product-discovery" / "SKILL.md", poteto_targets)
+
+    def test_inline_examples_and_balanced_link_destinations(self):
+        for example in ("`[a](missing.md)`", "`` `[a](missing.md)` ``"):
+            with self.subTest(example=example):
+                self.assertEqual(list(inline_links(example + " ![a](missing.png)")), ["missing.png"])
+        for target in ("docs/plan(v2).md", "docs/plan(v2(a)).md#intro", "docs/topic.md#missing"):
+            with self.subTest(target=target):
+                self.assertEqual(list(inline_links(f'[a]({target} "title")')), [target])
 
     def test_local_targets(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -145,6 +153,10 @@ def markdown(path):
     # Ignore examples inside fenced blocks and HTML comments.
     body = re.sub(r"(?ms)^ {0,3}(```|~~~).*?^ {0,3}\1[ \t]*$", "", path.read_text(encoding="utf-8"))
     return re.sub(r"(?s)<!--.*?-->", "", body)
+
+
+def inline_links(text):
+    return re.findall(r"\]\((<[^>\n]*>|[^)\s]+)(?:\s+[^)\n]*)?\)", text)
 
 
 def local_target(root, source, link):

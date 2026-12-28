@@ -5,6 +5,8 @@ from itertools import product
 from pathlib import Path
 import re
 import runpy
+import shutil
+import subprocess
 import sys
 import tempfile
 from textwrap import dedent
@@ -157,6 +159,36 @@ class CiCdWorkflowSecurityTest(unittest.TestCase):
             self.assertIn(f"{field.upper()}: ${{{{ needs.offline.outputs.{field} }}}}", jobs["result"])
         for name, job in (("OFFLINE", "offline"), ("LINUX", "verify-linux"), ("WINDOWS", "build-windows")):
             self.assertIn(f"{name}: ${{{{ needs.{job}.result }}}}", jobs["result"])
+
+    @unittest.skipUnless(shutil.which("node"), "Prototype execution requires Node")
+    def test_prototype_step_requires_the_actual_cases(self):
+        _, jobs = self._split_jobs((WORKFLOWS_DIR / "ci.yml").read_text(encoding="utf-8"))
+        step, = (s for s in self._split_steps(jobs["offline"]) if "id: prototype\n" in s)
+        install, check = dedent(step.split("run: |", 1)[1]).strip().split("\n", 1)
+        self.assertIn("npm ci", install)
+        bash = Path(shutil.which("git")).parents[1] / "bin/bash.exe" if sys.platform == "win32" else "bash"
+        entry = Path("prototype/fit.test.cjs")
+        names = re.findall(r"^test\('([^']+)'", (ROOT / entry).read_text(encoding="utf-8"), re.MULTILINE)
+        self.assertGreaterEqual(len(names), 6)
+        cases = [f"test('{name}', () => require('node:assert').ok(true));" for name in names]
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / entry
+            target.parent.mkdir()
+            for label, lines, expected in (
+                ("completed", cases, True),
+                ("comments", ["// no tests"], False),
+                ("skipped", [line.replace("test(", "test.skip(") for line in cases], False),
+                ("one skipped", [cases[0].replace("test(", "test.skip("), *cases[1:]], False),
+                ("todo", [cases[0].replace("test(", "test.todo("), *cases[1:]], False),
+                ("unrelated replacement", ["test('other', () => {});", *cases[1:]], False),
+                ("failure", [cases[0].replace("ok(true)", "ok(false)"), *cases[1:]], False),
+            ):
+                with self.subTest(label=label):
+                    header = "" if label == "comments" else "const test = require('node:test');\n"
+                    target.write_text(header + "\n".join(lines), encoding="utf-8")
+                    proc = subprocess.run([bash, "--noprofile", "--norc", "-eo", "pipefail", "-c", check],
+                                          cwd=directory, capture_output=True)
+                    self.assertEqual(proc.returncode == 0, expected, proc.stderr.decode("utf-8", "replace"))
 
     def test_actual_result_step_accepts_only_the_selected_successes(self):
         # Execute exactly what Actions runs, including its exit status.
