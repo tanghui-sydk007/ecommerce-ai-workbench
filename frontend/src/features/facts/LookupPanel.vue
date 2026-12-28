@@ -1,18 +1,17 @@
 <script setup lang="ts">
-import { computed, ref, shallowRef, watch } from 'vue'
+import { computed, ref, shallowRef, toRef, toRefs, watch } from 'vue'
+import type { ReviewSelection } from './lookup'
 import { attributes } from './imports'
 import { activeDecisions, period, purposes, time, uses, type Lookup, type Purpose, type Result, type Scope } from './review'
 import DecisionRecord from './DecisionRecord.vue'
 import OffsetInput from './OffsetInput.vue'
 
-const props = defineProps<Scope & { lookup: (input: Lookup) => Promise<Result | undefined> }>()
-const selection = defineModel<Lookup['use']>('use', { required: true })
-const proofId = defineModel<string>('proofId', { required: true })
+const props = defineProps<Scope & { choice: ReviewSelection, lookup: (input: Lookup) => Promise<Result | undefined> }>()
+const { at, attribute, proofId } = toRefs(props.choice)
 const historical = props.listing.market === 'HISTORY'
-const purpose = ref<Purpose>(historical ? 'INTERNAL' : 'ANSWER')
-const use = historical ? ref<Lookup['use']>('HISTORY') : selection
-const attribute = ref(props.listing.variant === '盒装' ? 'quantity' : 'thickness')
-const at = ref(use.value === 'OWNED' ? '' : '2026-12-20T09:05:30+08:00')
+const purpose = historical ? ref<Purpose>('INTERNAL') : toRef(props.choice, 'purpose')
+const use = historical ? ref<Lookup['use']>('HISTORY') : toRef(props.choice, 'use')
+const disabled = computed(() => !at.value || props.busy || !!props.choice.warning)
 const proofs = computed(() => props.state.proofs.filter(p => p.mapping === props.state.mapping))
 const results = shallowRef<Result[]>([])
 watch(use, () => {
@@ -30,7 +29,7 @@ function otherLots(result: Result) {
 }
 
 async function search() {
-  if (!at.value || props.busy) return
+  if (disabled.value) return
   const result = await props.lookup({
     mapping: props.state.mapping, attribute: attribute.value, purpose: purpose.value, at: at.value, use: use.value,
     proofId: use.value === 'OWNED' ? proofId.value || null : null,
@@ -75,7 +74,7 @@ async function search() {
         <button v-for="point in ['09:05:30', '09:06:00']" :key="point" type="button"
                 @click="at = '2026-12-20T' + point + '+08:00'">{{ point }}</button>
       </div>
-      <button class="primary" :disabled="!at || busy">查询依据</button>
+      <button class="primary" :disabled="disabled">查询依据</button>
     </fieldset>
   </form>
   <section aria-live="polite">

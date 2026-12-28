@@ -50,11 +50,14 @@ export class CopySession {
     }
   }
 
-  discard(mapping?: string) {
-    if (!mapping) return this.limitTo([])
-    this.excluded.add(mapping)
-    this.edits.delete(mapping)
-    if (this.mapping === mapping) this.mapping = undefined
+  discard(mapping: string | undefined, scope: 'directory' | 'materials') {
+    // A denied material read need not revoke copy review. Retain only the
+    // preference until the next live directory confirms which shops remain.
+    if (scope === 'directory' && (!mapping || mapping === this.mapping)) this.mapping = undefined
+    for (const key of mapping ? [mapping] : Object.keys(targets)) {
+      this.excluded.add(key)
+      this.edits.delete(key)
+    }
   }
 
   limitTo(visible: string[]) {

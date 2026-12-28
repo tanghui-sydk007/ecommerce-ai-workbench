@@ -13,6 +13,7 @@ import CaseDesk from './features/cases/CaseDesk.vue'
 import DemoLogin from './features/collaboration/DemoLogin.vue'
 import TaskCollaboration from './features/collaboration/TaskCollaboration.vue'
 import { useDesk, type Ticket } from './features/collaboration/useDesk'
+import { ReviewHistory } from './features/facts/lookup'
 import ReviewDesk from './features/facts/ReviewDesk.vue'
 import type { ReviewState, Change, Lookup, Result } from './features/facts/review'
 import FactReview from './features/facts/FactReview.vue'
@@ -87,6 +88,8 @@ const productKey = computed(() => assignmentKey.value + productRoute.value)
 // Review preferences belong to this viewer and route. The panels still reload on each new ticket.
 const reviewKey = computed(() => viewerKey.value + productRoute.value)
 const materials = computed(() => product.value?.canReadMaterials ? product.value : undefined)
+const reviewHistory = new ReviewHistory()
+watch([viewerKey, () => !!materials.value], () => reviewHistory.clear())
 const shopsInTask = ref(new CopySession())
 watch([viewerKey, assignmentKey], ([viewer], [previous]) => {
   // A new assignment starts without drafts or grants. Only the same viewer on the
@@ -124,7 +127,7 @@ async function shopPage<T extends ShopDirectory & { assignmentRevision?: number 
     },
     denied: () => {
       if (change) return settleSave?.(null)
-      shops.discard(mapping)
+      shops.discard(mapping, name === 'copies' || name === 'questions' ? 'directory' : 'materials')
       denied = true
     },
   })
@@ -407,7 +410,7 @@ onUnmounted(() => {
                 :key="productKey" :task="product" :busy="busy" :return-url="recordLink(product, route)"
                 :review-url="reviewLink" :load="directory" :ask="ask" />
 
-    <ReviewDesk v-else-if="desk && product && importsLink && route.panel === 'review'" :key="reviewKey"
+    <ReviewDesk v-else-if="desk && product && importsLink && route.panel === 'review'" :key="reviewKey" :entries="reviewHistory"
                 :checking="checking" :excluded="shopsInTask.excluded"
                 :task="product" :editable="product.owner === desk.actor" :busy="busy" :load="review" :lookup="resolve"
                 :initial-mapping="route.mapping" :show-history="route.history" :owned="route.owned"
