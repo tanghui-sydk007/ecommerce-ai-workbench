@@ -1,5 +1,5 @@
-import { onMounted, onUnmounted, provide, ref, shallowRef } from 'vue'
-import { displayKey, type Task } from '../desk/model'
+import { onMounted, onUnmounted, ref, shallowRef } from 'vue'
+import type { Task } from '../desk/model'
 
 type Operator = 'op' | 'cs'
 type Reason = 'HANDOFF' | 'CORRECTION' | 'ABSENCE' | 'REASSIGNED'
@@ -35,6 +35,7 @@ export interface Ticket extends Task {
   evidenceRevision: number
   canClaim: boolean
   canReadMaterials: boolean
+  editableShops?: string[]
   recipient: Operator | null
   history: Assignment[]
   generation: {
@@ -79,7 +80,9 @@ export function useDesk() {
   const notice = ref('')
   let credential = ''
   const controllers = new Map<string, AbortController>()
-  let activeCount = 0
+  const checking = ref(false)
+  let recheckAfterWrite = false
+  let productRead = false
   let writing = false
 
   function abortAll() {
@@ -97,7 +100,8 @@ export function useDesk() {
 
   function signOut(message = '') {
     abortAll()
-    activeCount = 0
+    checking.value = false
+    recheckAfterWrite = productRead = false
     writing = false
     busy.value = false
     desk.value = undefined
@@ -107,13 +111,16 @@ export function useDesk() {
 
   // Reads may supersede reads within their own scope. A pending write must settle before another request.
   async function request<T>(path: string, accept: (data: T) => void, body?: object,
-                            readFile?: (response: Response) => Promise<T>,
-                            scope: 'main' | 'corrections' = 'main'): Promise<boolean> {
+                            readArtifact?: (response: Response) => Promise<T>,
+                            scope: 'main' | 'corrections' = 'main', onDenied?: () => void): Promise<boolean> {
     if (!enabled || !credential || writing || (body && busy.value)) return false
     controllers.get(scope)?.abort()
     const controller = new AbortController()
     controllers.set(scope, controller)
-    activeCount++
+    if (scope === 'main') {
+      checking.value = path === '/api/demo/desk'
+      productRead = !body && !!onDenied
+    }
     busy.value = true
     writing = !!body
     const timeout = window.setTimeout(() => controller.abort(), 15000)
@@ -132,9 +139,12 @@ export function useDesk() {
         signOut('临时口令无效或已过期，请重新输入。')
         return false
       }
-      // A denied or expired file does not invalidate the session. ContentDesk rechecks the
-      // listing after each download attempt. Its ordinary read still clears the view on denial.
-      if (readFile && [403, 409].includes(response.status)) return false
+      // A denied shop or artifact does not invalidate the session. Never replay a write.
+      if (response.status === 403 && onDenied) {
+        onDenied()
+        if (!body) return false
+      }
+      if (readArtifact && [403, 409].includes(response.status)) return false
       if (!body && response.status === 400) {
         notice.value = '查询参数无效，请检查输入。'
         return false
@@ -152,12 +162,18 @@ export function useDesk() {
         return false
       }
       if (!response.ok) throw new Error()
-      const result: T = readFile ? await readFile(response) : await response.json()
+      const result: T = readArtifact ? await readArtifact(response) : await response.json()
       if (controllers.get(scope) !== controller) return false
       accept(result)
       return true
-    } catch {
+    } catch (error) {
       if (controllers.get(scope) === controller) {
+        const interrupted = controller.signal.aborted ||
+          (error instanceof DOMException || error instanceof Error) && error.name === 'AbortError'
+        if (scope === 'main' && productRead && interrupted) {
+          notice.value = '商品读取已中断，请刷新核对当前权限。'
+          return false
+        }
         signOut(body ? '本次提交结果未知。请重新进入并核对记录，勿重复提交。' : '无法读取协作记录，请确认本机演示服务已启动。')
       }
       return false
@@ -165,10 +181,11 @@ export function useDesk() {
       clearTimeout(timeout)
       if (controllers.get(scope) === controller) {
         controllers.delete(scope)
+        if (scope === 'main') checking.value = productRead = false
+        if (body) writing = false
       }
-      activeCount = Math.max(0, activeCount - 1)
-      if (body) writing = false
-      busy.value = activeCount > 0 || writing
+      busy.value = controllers.size > 0 || writing
+      if (body && recheckAfterWrite && desk.value && !writing) void reload()
     }
   }
 
@@ -178,25 +195,39 @@ export function useDesk() {
   }
 
   function reload() {
+    if (!writing) recheckAfterWrite = false
     return request('/api/demo/desk', acceptDesk)
   }
 
   // Task-specific responses share the session, cancellation and write lock, but never replace the desk.
   async function resource<T>(task: Ticket,
-                             name: 'imports' | 'review' | 'decisions' | 'supply' | 'resolve' | 'copies' | 'questions' | 'display',
-                             body?: object, mapping?: string) {
+                             name: 'imports' | 'review' | 'decisions' | 'supply' | 'resolve' | 'copies' | 'questions' | 'display' | 'cutover',
+                             body?: object, mapping?: string,
+                             scope?: { accept: (page: T) => void, denied: () => void }) {
     if (!desk.value?.tasks.includes(task)) return
     if (body) notice.value = ''
     let result: T | undefined
     const path = '/api/demo/tasks/' + encodeURIComponent(task.id) + '/' + name
-    await request<T>(mapping ? path + '?mapping=' + encodeURIComponent(mapping) : path, data => { result = data }, body)
+    await request<T>(mapping ? path + '?mapping=' + encodeURIComponent(mapping) : path, data => {
+      // Reconcile an accepted response before releasing the write lock or rechecking on focus.
+      scope?.accept(data)
+      result = data
+    }, body, undefined, 'main', scope?.denied)
     return result
   }
 
-  provide(displayKey, async <T>(task: Task, mapping: string, body?: object) => {
-    const current = desk.value?.tasks.find(t => t === task && t.canReadMaterials)
-    if (current) return resource<T>(current, 'display', body, body ? undefined : mapping)
-  })
+  async function observation<T>(task: Ticket, mapping: string, reference: string) {
+    if (!desk.value?.tasks.includes(task) || !task.canReadMaterials || !mapping ||
+        !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(reference)) return
+    const path = '/api/demo/tasks/' + encodeURIComponent(task.id) + '/display/observations/' +
+      reference + '?mapping=' + encodeURIComponent(mapping)
+    // A citation can be stale even when the shop is still readable. Distinguish an explicit
+    // denial (null) from a superseded read (undefined) without treating either as a lost login.
+    let result: T | null | undefined
+    await request<T>(path, data => { result = data }, undefined, response => response.json(),
+      'main', () => { result = null })
+    return result
+  }
 
   // Authorization is sent only to the live endpoint, never put into a URL or saved alongside a file.
   async function downloadFile(task: Ticket, mapping: string, id: string, name: string) {
@@ -249,7 +280,11 @@ export function useDesk() {
   }
 
   function resume() {
-    if (desk.value && !busy.value) void reload()
+    if (!desk.value) return
+    // An old product read cannot confirm current grants. Supersede it even while busy.
+    // A write, however, must settle exactly once before we recheck.
+    if (writing) recheckAfterWrite = true
+    else if (!busy.value || productRead || checking.value) void reload()
   }
 
   if (enabled) {
@@ -263,5 +298,5 @@ export function useDesk() {
       abortAll()
     })
   }
-  return { enabled, desk, busy, notice, signIn, signOut, reload, submit, resource, downloadFile, caseResource, caseFile }
+  return { enabled, desk, busy, checking, notice, signIn, signOut, reload, submit, resource, observation, downloadFile, caseResource, caseFile }
 }

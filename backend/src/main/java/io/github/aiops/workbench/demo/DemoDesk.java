@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.UUID;
 
 import io.github.aiops.workbench.assignment.Assignments;
+import io.github.aiops.workbench.content.CopyDesk;
 import io.github.aiops.workbench.demo.DemoAccounts.Merchant;
 import io.github.aiops.workbench.evidence.Revisions;
 import io.github.aiops.workbench.generation.FixedCapability;
@@ -35,7 +36,7 @@ class DemoDesk {
     record Ticket(String id, String workspace, String shop, String owner, String kind, String title,
                   String summary, String due, String state, String next, List<Source> sources,
                   long revision, long evidenceRevision, boolean canClaim, boolean canReadMaterials, String recipient,
-                  List<Event> history, Generations.State generation) {}
+                  List<Event> history, Generations.State generation, List<String> editableShops) {}
     record Desk(String merchant, String actor, List<Ticket> tasks, boolean hasCaseInbox, boolean hasUsCases) {}
 
     private static final DateTimeFormatter DUE = DateTimeFormatter.ofPattern("MM月dd日 HH:mm")
@@ -52,14 +53,16 @@ class DemoDesk {
     private final Revisions revisions;
     private final Generations generations;
     private final AccessControl access;
+    private final CopyDesk copies;
 
     DemoDesk(DemoAccounts accounts, Assignments assignments, Revisions revisions, Generations generations,
-             AccessControl access) {
+             AccessControl access, CopyDesk copies) {
         this.accounts = accounts;
         this.assignments = assignments;
         this.revisions = revisions;
         this.generations = generations;
         this.access = access;
+        this.copies = copies;
     }
 
     @Transactional(isolation = Isolation.REPEATABLE_READ)
@@ -113,6 +116,6 @@ class DemoDesk {
                         : "请客户收货后提供包装上的批次标签。批次未知时不能承诺安装。",
                 product ? List.of(B2, B1) : manuals ? List.of(MAIL, B1, B2) : List.of(MAIL),
                 task.revision(), evidenceRevision, task.canClaim(), canReadMaterials, recipient, history,
-                generations.read(target));
+                generations.read(target), canReadMaterials && task.mine() ? copies.editableShops(merchant.materials()) : List.of());
     }
 }

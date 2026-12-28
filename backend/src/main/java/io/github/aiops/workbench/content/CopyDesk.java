@@ -106,17 +106,48 @@ public class CopyDesk {
                 "object", target.objectId(), "mapping", mapping);
     }
 
+    private static boolean supported(Listing l) {
+        return l.sku().equals("CABLE-01") && l.variant().equals("B")
+                && (l.mapping().equals("L-US") && l.market().equals("US")
+                || l.mapping().equals("L-JP") && l.market().equals("JP"));
+    }
+
+    /** A read-only projection of the SAVE requirements. The caller checks current assignment ownership. */
+    public List<String> editableShops(ObjectKey target) {
+        var editable = access.visible(target.workspace(), Field.SUMMARY, Action.EDIT);
+        if (!editable.contains(target)
+                || !access.visible(target.workspace(), Field.SUMMARY, Action.READ).contains(target)
+                || !access.visible(target.workspace(), Field.ORIGINAL, Action.READ).contains(target)) return List.of();
+        return catalog.visible(target).stream().filter(CopyDesk::supported).map(Listing::mapping)
+                .filter(mapping -> editable.contains(catalog.scope(target, mapping, Action.READ))).toList();
+    }
+
     private List<Listing> listings(ObjectKey target, boolean limited) {
         var visible = (limited ? evidence.listings(target) : catalog.visible(target)).stream()
-                .filter(l -> l.sku().equals("CABLE-01") && l.variant().equals("B")
-                        && (l.mapping().equals("L-US") && l.market().equals("US")
-                        || l.mapping().equals("L-JP") && l.market().equals("JP"))).toList();
+                .filter(CopyDesk::supported).toList();
         if (visible.isEmpty()) throw new AccessDeniedException("Unavailable");
         return visible;
     }
 
     private static void requireListing(List<Listing> visible, String mapping) {
         if (visible.stream().noneMatch(l -> l.mapping().equals(mapping))) throw new AccessDeniedException("Unavailable");
+    }
+
+    public CutoverChecklist cutover(ObjectKey target) {
+        revisions.lockForRead(target);
+        var visible = listings(target, false);
+        var now = OffsetDateTime.now(clock);
+        return new CutoverChecklist(now, visible.stream().map(listing -> {
+            var mapping = listing.mapping();
+            var basis = rules.basis(target, mapping, now);
+            var events = history(target, mapping);
+            var latest = events.stream().filter(e -> e.operation() == Operation.SAVE)
+                    .findFirst().orElse(null);
+            if (latest == null) return CutoverChecklist.project(basis, 0, null, null, null, false);
+            var report = rules.assess(basis, latest.draft(), latest.stated());
+            var confirmed = confirmation(events, latest.draftVersion(), report) != null;
+            return CutoverChecklist.project(basis, latest.draftVersion(), latest.draft(), latest.report(), report, confirmed);
+        }).toList());
     }
 
     public State read(ObjectKey target, String mapping) {
@@ -173,6 +204,15 @@ public class CopyDesk {
         return value == null ? null : json.readValue(value, type);
     }
 
+    // A report contains the rule version and the precise decisions actually used by each sentence.
+    // It excludes lookup time and unrelated future changes to supply or approvals.
+    private static UUID confirmation(List<Event> events, long saved, Report current) {
+        if (current == null || current.blocked()) return null;
+        return events.stream()
+                .filter(e -> e.operation() == Operation.CONFIRM && e.draftVersion() == saved && current.equals(e.report()))
+                .map(Event::id).findFirst().orElse(null);
+    }
+
     private View view(ObjectKey target, String mapping, List<Listing> visible, Basis basis) {
         var events = history(target, mapping);
         long version = events.isEmpty() ? 0 : events.getFirst().version();
@@ -183,11 +223,7 @@ public class CopyDesk {
         var savedReport = saved == 0 ? null : drafts.get(saved).report();
         var current = draft == null ? null : rules.assess(basis, draft, drafts.get(saved).stated());
 
-        // A report contains the rule version and the precise decisions actually used by each sentence.
-        // It excludes lookup time and unrelated future changes to supply or approvals.
-        var confirmation = current == null || current.blocked() ? null : events.stream()
-                .filter(e -> e.operation() == Operation.CONFIRM && e.draftVersion() == saved && current.equals(e.report()))
-                .map(Event::id).findFirst().orElse(null);
+        var confirmation = confirmation(events, saved, current);
         boolean hasFiles = events.stream().anyMatch(e -> e.operation() == Operation.EXPORT);
         var readers = hasFiles ? readers(target, mapping) : Map.<UUID, List<UUID>>of();
         boolean requiresReview = requiresReview(target, current);

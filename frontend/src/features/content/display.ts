@@ -1,3 +1,4 @@
+import type { InjectionKey } from 'vue'
 import type { Task } from '../desk/model'
 
 export const media = { FIELD: '页面字段', IMAGE: '图片区域', SUBTITLE: '字幕时段', QA: '问答条目' }
@@ -29,7 +30,13 @@ export type Finding = {
 export type Step = {
   version: number, actor: string, recordedAt: string, evidence: Evidence | null, note: string, after: Finding,
 }
-export type Item = { id: string, target: Target, finding: Finding, until: string | null, history: Step[] }
+export type Item = {
+  id: string, target: Target, finding: Finding, until: string | null, history: Step[], observationRef?: string | null,
+}
+export type Observation = Pick<Target, 'location' | 'goal' | 'locale' | 'expected'> & Pick<Finding, 'display' | 'current'> & {
+  reference: string, version: number, listing: Listing, targetRevision: string, observedRevision?: string | null,
+  method: keyof typeof methods, sourceRevision: string, observedAt: string, receivedAt: string, value: string, coverage: 'CLEAR',
+}
 export type Coverage = { listing: Listing, missing: number, match: number, mismatch: number, pending: number }
 export type DisplayState = {
   caseReviewTargets?: string[]
@@ -39,6 +46,7 @@ export type Input = { action: 'CREATE', target: Target } | { action: 'CLOSE', ta
   | { action: 'RECORD', targetId: string, evidence: Evidence }
 export type DisplayChange = Input & { version: number, requestId: string, mapping: string }
 export type DisplayResource = (task: Task, mapping: string, body?: DisplayChange) => Promise<DisplayState | undefined>
+export const displayKey: InjectionKey<DisplayResource> = Symbol('task.display')
 
 export function place(p: Position) {
   return [media[p.kind], p.slot, p.region && (p.region + (p.kind === 'IMAGE' ? ' px' : ' ms'))].filter(Boolean).join(' · ')

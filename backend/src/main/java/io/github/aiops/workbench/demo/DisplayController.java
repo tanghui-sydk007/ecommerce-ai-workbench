@@ -55,6 +55,12 @@ class DisplayController {
         return page(material, desk.read(material, mapping));
     }
 
+    @GetMapping("/observations/{reference}")
+    DisplayDesk.Observation observation(@AuthenticationPrincipal Identity user, @PathVariable String id,
+                                        @PathVariable UUID reference, @RequestParam String mapping) {
+        return desk.observation(tasks.read(user, id), mapping, reference);
+    }
+
     @PostMapping
     Page update(@AuthenticationPrincipal Identity user, @PathVariable String id, @RequestBody DisplayDesk.Change change) {
         var material = tasks.materialEdit(user, id, false);

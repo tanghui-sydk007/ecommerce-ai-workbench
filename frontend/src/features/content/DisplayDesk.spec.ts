@@ -1,8 +1,9 @@
-import { createApp, h } from 'vue'
+import { createApp, h, shallowRef } from 'vue'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { Task } from '../desk/model'
 import DisplayDesk from './DisplayDesk.vue'
-import { blank, fromFile, manual, type DisplayResource, type DisplayState, type Evidence } from './display'
+import ObservationPage from './ObservationPage.vue'
+import { blank, fromFile, manual, type DisplayResource, type DisplayState, type Evidence, type Observation } from './display'
 
 const task: Task = {
   id: 'US-103', workspace: 'goods', shop: 'us', owner: 'op', kind: '规格差异',
@@ -32,7 +33,8 @@ const load = vi.fn<DisplayResource>()
 let app: ReturnType<typeof createApp> | undefined
 async function mount(editable = true) {
   load.mockResolvedValueOnce(state)
-  app = createApp(() => h(DisplayDesk, { task, editable, busy: false, initial: shop.mapping, load }))
+  app = createApp(() => h(DisplayDesk, { task, editable, busy: false, initial: shop.mapping, load,
+    observationUrl: '#/goods/US-103?panel=observation' }))
   app.mount(document.body)
   await settle()
 }
@@ -46,6 +48,7 @@ afterEach(() => {
 
 it('separates receipt, display and history and does not enable close on a receipt alone', async () => {
   await mount()
+  expect(button('复制售后链接')).toBeUndefined()
   expect(document.querySelector('[data-testid=receipt]')?.textContent).toBe('渠道已接收')
   expect(document.querySelector('[data-testid=display]')?.textContent).toBe('未核实')
   expect(document.querySelector('details')?.textContent).toContain('林夏')
@@ -58,6 +61,52 @@ it('separates receipt, display and history and does not enable close on a receip
   expect(button('保存证据')?.disabled).toBe(true)
   expect(document.querySelector('input[placeholder=无法识别请留空]')?.getAttribute('value')).toBeNull()
   expect(load).toHaveBeenCalledTimes(1)
+})
+
+it('shares the locator only and keeps a usable link when the clipboard is unavailable', async () => {
+  await mount(false)
+  load.mockResolvedValueOnce({ ...state, items: [{ ...state.items[0]!, observationRef: 'ref' }] })
+  button('重新读取')!.click()
+  await settle()
+  button('复制售后链接')!.click()
+  await settle()
+  const url = new URL(document.querySelector('a')!.href)
+  expect(url.search).toBe('?demo=1')
+  expect(url.hash).toBe('#/goods/US-103?panel=observation&mapping=L-JP&observation=ref')
+  expect(document.body.textContent).toContain('未能自动复制')
+})
+
+it('waits for the desk, ignores a superseded response and removes the old value on denial', async () => {
+  const shown: Observation = {
+    reference: 'A', version: 3, listing: shop, location: target.location, goal: 'BOTH', locale: 'ja-JP',
+    targetRevision: 'V2', expected: '33 mm', method: 'FILE', sourceRevision: 'B', observedAt: '2026-12-12T11:00:00+09:00',
+    receivedAt: sample.receivedAt, value: '35 mm', coverage: 'CLEAR', display: 'UNVERIFIED', current: 'MATCH',
+  }
+  const reference = shallowRef('A')
+  const busy = shallowRef(true)
+  let resolve!: (record: Observation) => void
+  const read = vi.fn<() => Promise<Observation | undefined>>()
+    .mockImplementationOnce(() => new Promise<Observation>(ok => { resolve = ok }))
+    .mockResolvedValueOnce({ ...shown, reference: 'B', value: '32 mm', current: 'MISMATCH' })
+    .mockResolvedValueOnce(undefined)
+  app = createApp(() => h(ObservationPage, { task, mapping: shop.mapping, reference: reference.value,
+    busy: busy.value, load: read, returnUrl: '#/goods/US-103' }))
+  app.mount(document.body)
+  expect(read).not.toHaveBeenCalled()
+  busy.value = false
+  await settle()
+  expect(read).toHaveBeenCalledWith(shop.mapping, 'A')
+  reference.value = 'B'
+  await settle()
+  resolve(shown)
+  await settle()
+  expect(document.body.textContent).not.toContain('35 mm')
+  expect(document.body.textContent).toContain('32 mm')
+  expect(document.body.textContent).toContain('未核实')
+  button('重新核对')!.click()
+  await settle()
+  expect(document.body.textContent).not.toContain('32 mm')
+  expect(document.body.textContent).toContain('引用不可用')
 })
 
 it('clears protected details after a denied read and hides edits for a peer', async () => {

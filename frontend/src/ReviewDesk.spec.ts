@@ -82,6 +82,47 @@ async function fill(selector: string, value: string) {
   await nextTick()
 }
 
+it.each(['denied', 'removed', 'allowed'])('同店第二条文案引用返回 %s 时，已展开的详情服从最新授权', async mode => {
+  const records = state()
+  records.reviews.decisions = [old, current]
+  await mount(records)
+  const traces = () => [...document.querySelectorAll('button')].filter(b => b.textContent === '查看文案引用')
+  const copy = { mapping: 'L-US', listings: records.listings, deliveries: [], draft: null }
+  api.mockResolvedValueOnce(Response.json(copy))
+  traces()[0]!.click()
+  await settle()
+  expect(document.body.textContent).toContain('已核对当前保存稿')
+  api.mockResolvedValueOnce(mode === 'denied' ? new Response(null, { status: 403 }) :
+    Response.json({ ...copy, listings: mode === 'removed' ? records.listings.slice(1) : records.listings }))
+  traces()[1]!.click()
+  await settle()
+  expect(sessionStorage.getItem('workbench.collaboration')).toBe('synthetic-session')
+  if (mode === 'allowed') {
+    expect(document.body.textContent!.match(/已核对当前保存稿/g)).toHaveLength(2)
+    expect(document.body.textContent).toContain('原供货')
+  } else {
+    expect(document.body.textContent).not.toContain('已核对当前保存稿')
+    expect(document.body.textContent).not.toContain('原供货')
+    expect(document.body.textContent).not.toContain('核对旧版')
+    expect(find('.fact-review [role=alert]')).toBeTruthy()
+  }
+})
+
+it('审定重新核对期间不沿用旧供货、决定和引用，确实失权后保持登录', async () => {
+  await mount()
+  let release!: (value: Response) => void
+  api.mockImplementationOnce(() => new Promise<Response>(ok => { release = ok }))
+    .mockResolvedValueOnce(new Response(null, { status: 403 }))
+  window.dispatchEvent(new Event('focus'))
+  await nextTick()
+  expect(find('.records')).toBeNull()
+  release(desk())
+  await settle()
+  expect(find('.records')).toBeNull()
+  expect(find('.fact-review [role=alert]')).toBeTruthy()
+  expect(sessionStorage.getItem('workbench.collaboration')).toBe('synthetic-session')
+})
+
 it('区分本地时间和偏移，按实际时刻检查顺序', () => {
   expect(stamp('2026-12-20T09:06', '+08:00')).toBe(switchAt)
   expect(stamp('2026-12-20T09:05:30', '+08:00')).toBe(early)
@@ -180,11 +221,16 @@ it('试查保留旧批与新批对比，实物查询不自报批次，切店后�
   await settle()
   expect(payload()).toEqual({ mapping: 'L-US', attribute: 'thickness', purpose: 'ANSWER', at: switchAt,
     use: 'OWNED', proofId: 'label1' })
-  api.mockResolvedValueOnce(Response.json({ ...state(), mapping: 'L-JP' }))
+  api.mockResolvedValueOnce(Response.json(state()))
+    .mockResolvedValueOnce(Response.json({ ...state(), mapping: 'L-JP' }))
   await fill('[aria-label=店铺映射]', 'L-JP')
   await settle()
-  expect(api.mock.lastCall![0]).toBe('/api/demo/tasks/US-103/review?mapping=L-JP')
+  expect(api.mock.calls.slice(-2).map(([path]) => path)).toEqual([
+    '/api/demo/tasks/US-103/review', '/api/demo/tasks/US-103/review?mapping=L-JP',
+  ])
+  expect(find<HTMLSelectElement>('[aria-label=店铺映射]').value).toBe('L-JP')
   expect(find('.lookup-result')).toBeNull()
+  expect(find<HTMLSelectElement>('[aria-label=实物证明]')?.value).toBeFalsy()
 })
 
 it('追溯纠错绑定原决定和旧批，另一个批次仅提供修订证据', async () => {
