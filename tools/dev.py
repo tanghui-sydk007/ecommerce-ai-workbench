@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from zipfile import BadZipFile, ZipFile
+from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))  # python -I 不会把脚本目录加入搜索路径。
@@ -18,6 +18,7 @@ import demo
 import foundation
 import services
 import smoke
+from smoke import RESOURCES, check_release
 import toolchain
 
 HOST = "127.0.0.1"
@@ -75,25 +76,33 @@ def copy_sources(src, dest):
 
 
 def build(root, env, db=None):
+    # Local launchers run from root. Verification runs Maven in backend/ and the JAR beside itself.
+    check_release.check_working_directory(root if db is None else root / "backend")
+    scripts = check_release.check_sources(root / RESOURCES)
     toolchain.install(env, root, clean=True)
     for task in ("check", "build"):
         execute([toolchain.npm(), "run", task], env, root / "frontend")
     profile = "-Pweb,integration" if db is not None else "-Pweb"
     execute([*toolchain.maven(env, root), profile, "clean", "verify"], env | (db or {}), root / "backend")
     jar = root / JAR
-    check_jar(jar)
+    check_jar(jar, root=root, cwd=root if db is None else None, env=env, before=scripts)
+    if db is not None:
+        # Use verify's own artifact and a clean environment without the service settings.
+        execute([sys.executable, "-I", "-B", "-X", "utf8",
+                 ROOT / "ops/delivery/preview/test_package.py", "-v"], env, root)
     return jar
 
 
-def check_jar(jar):
-    required = {"static/index.html", "application.properties", "db/migration/V1__enable_btree_gist.sql"}
-    try:
-        with ZipFile(jar) as archive:
-            if {f"BOOT-INF/classes/{item}" for item in required}.issubset(archive.namelist()):
-                return
-    except (BadZipFile, FileNotFoundError):
-        pass
-    raise RuntimeError("找不到完整的同源 JAR，请先运行 python tools/dev.py build")
+def check_jar(jar, *, root=None, cwd=None, env=None, before=None, display_baseline=False):
+    """Acceptance defaults to smoke.running's cwd. Project launchers specify their actual cwd."""
+    java = toolchain.java(toolchain.environment() if env is None else env)
+    smoke.check_launch(jar, java, cwd or smoke.working_directory(jar), root=root or ROOT,
+                       before=before, display_baseline=display_baseline)
+
+
+def start_jar(jar, runtime, cwd):
+    check_jar(jar, cwd=cwd, env=runtime)
+    return child([toolchain.java(runtime), "-jar", str(jar)], runtime, cwd)
 
 
 def compile_backend(env):
@@ -102,6 +111,19 @@ def compile_backend(env):
              "-DincludeScope=runtime", "-Dmdep.outputFile=target/dev-classpath.txt"], env, backend)
     libs = (backend / "target/dev-classpath.txt").read_text(encoding="utf-8").strip()
     return os.pathsep.join((str(backend / "target/classes"), libs))
+
+
+def check_classpath(env, classpath, before):
+    check_release.verify_compiled(ROOT / RESOURCES, ROOT / "backend/target/classes",
+                                  classpath, before, toolchain.java(env))
+
+
+def checked_compile(env):
+    before = check_release.check_sources(ROOT / RESOURCES)
+    toolchain.install(env, ROOT, clean=False)
+    classpath = compile_backend(env)
+    check_classpath(env, classpath, before)
+    return classpath, before
 
 
 @contextmanager
@@ -133,7 +155,7 @@ def wait_for_exit(*children):
 
 def launch(jar, runtime):
     print(f"应用启动后访问 http://{HOST}:{runtime['SERVER_PORT']}/，按 Ctrl+C 退出", flush=True)
-    with child([toolchain.java(runtime), "-jar", str(jar)], runtime, ROOT) as app:
+    with start_jar(jar, runtime, ROOT) as app:
         wait_for_exit(("应用", app))
 
 
@@ -145,7 +167,9 @@ def require_free(name, port):
         raise RuntimeError(f"端口 {port} 不可用，请调整 {name}") from error
 
 
-def develop(env, runtime, classpath, web):
+def develop(env, runtime, classpath, before, web):
+    check_release.check_working_directory(ROOT)
+    check_classpath(env, classpath, before)
     http = runtime["SERVER_PORT"]
     java = [toolchain.java(env), "-cp", classpath, "io.github.aiops.workbench.WorkbenchApplication"]
     vite = ["node", "node_modules/vite/bin/vite.js", "--host", HOST, "--port", web, "--strictPort"]
@@ -182,6 +206,11 @@ def export_coverage_reports(root, report_dir):
 
 def verify(root, env, *, external=False, report_dir=None):
     """Build into a fresh directory, leaving this exact JAR and its test reports for the caller."""
+    # copytree dereferences links, so check before copying or starting temporary services.
+    check_release.check_sources(ROOT / RESOURCES)
+    for cwd in (root / "backend", smoke.working_directory(root / JAR)):
+        if cwd.exists():
+            check_release.check_working_directory(cwd)
     with services.connection(env, verify=True, external=external) as db:
         copy_sources(ROOT, root)
         jar = build(root, env, db)
@@ -201,8 +230,7 @@ def main(argv=None):
     env = toolchain.environment()
     if args.command == "setup":
         toolchain.check(env, docker=not args.no_docker)
-        toolchain.install(env, ROOT, clean=False)
-        compile_backend(env)
+        checked_compile(env)
         print("开发依赖已就绪")
         return
     if args.command == "build":
@@ -227,26 +255,26 @@ def main(argv=None):
             raise ValueError("前端和 Java 服务不能使用相同端口")
         for name, selected in (("SERVER_PORT", port), ("WORKBENCH_WEB_PORT", web)):
             require_free(name, selected)
-        toolchain.install(env, ROOT, clean=False)
-        classpath = compile_backend(env)
+        check_release.check_working_directory(ROOT)
+        classpath, before = checked_compile(env)
     elif skip:
-        check_jar(ROOT / JAR)
+        check_jar(ROOT / JAR, cwd=ROOT, env=env)
     else:
         build(ROOT, env)
     with services.connection(env, verify=args.command in ("demo", "foundation"), external=args.external) as db:
         runtime = env | db | {"SERVER_ADDRESS": HOST, "SERVER_PORT": port}
         if args.command == "dev":
-            develop(env, runtime, classpath, web)
+            develop(env, runtime, classpath, before, web)
         elif args.command == "demo":
             runtime.update(demo.settings())
-            with child([toolchain.java(env), "-jar", str(ROOT / JAR)], runtime, ROOT) as app:
+            with start_jar(ROOT / JAR, runtime, ROOT) as app:
                 smoke._wait_for_readiness(app, int(port))
                 smoke._get(int(port), "/api/demo/desk", expected=401)
                 demo.instructions(runtime)
                 wait_for_exit(("应用", app))
         elif args.command == "foundation":
             runtime.update(foundation.settings())
-            with child([toolchain.java(env), "-jar", str(ROOT / JAR)], runtime, ROOT) as app:
+            with start_jar(ROOT / JAR, runtime, ROOT) as app:
                 smoke._wait_for_readiness(app, int(port))
                 smoke._get(int(port), "/api/v1/auth/me", expected=401)
                 foundation.instructions(runtime)
