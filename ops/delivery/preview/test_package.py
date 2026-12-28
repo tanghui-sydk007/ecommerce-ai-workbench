@@ -8,6 +8,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 from zipfile import ZipFile
 
 HERE = Path(__file__).resolve().parent
@@ -85,7 +86,11 @@ class PackageTest(unittest.TestCase):
             check_release.verify_compiled(self.resources, classes, os.pathsep.join(map(str, paths)),
                                           check_release.check_sources(self.resources), "java")
 
-        verify()
+        # A configured JDK must suffice even when PATH provides no Java tools.
+        with patch.dict(os.environ):
+            if os.environ.get("JAVA_HOME"):
+                os.environ["PATH"] = str(work)
+            verify()
         extra = classes / "db/migration/V900__previous.sql"
         extra.write_bytes(b"SELECT 1;")
         with self.assertRaisesRegex(ValueError, "Incremental resources"):
@@ -104,9 +109,10 @@ class PackageTest(unittest.TestCase):
     def test_configuration_cannot_start_a_second_initializer_or_disable_flyway(self):
         for name, override in [
                 ("application-demo.properties", b"spring.sql.init.mode=always"),
+                ("application-demo.properties", b"spring.datasource.hikari.connection-init-sql=SELECT 1 / 0"),
                 ("application.properties",
                  b"spring.autoconfigure.exclude=org.springframework.boot.flyway.autoconfigure.FlywayAutoConfiguration")]:
-            with self.subTest(name=name):
+            with self.subTest(name=name, override=override):
                 config = self.resources / name
                 before = config.read_bytes()
                 config.write_bytes(before + b"\n" + override + b"\n")
@@ -165,6 +171,11 @@ class PackageTest(unittest.TestCase):
         settings.write_text("spring.flyway.locations=classpath:demo\n")
         self.check(False, stage=stage)
         settings.unlink()
+        xml = stage / "application-demo.xml"
+        xml.write_text('<!DOCTYPE properties SYSTEM "http://java.sun.com/dtd/properties.dtd">\n'
+                       '<properties><entry key="spring.flyway.target">1</entry></properties>\n')
+        self.check(False, stage=stage)
+        xml.unlink()
         with ZipFile(target, "a") as changed:
             changed.writestr(PREFIX + "static/changed.txt", b"changed")
         self.check(False, stage=stage)

@@ -40,7 +40,8 @@ class PreviewTest(unittest.TestCase):
         for name in ("application.jar", "application-demo.jar", "application.log", "application-demo.log"):
             (self.root / name).touch()
         check_release.check_working_directory(self.root)
-        for name in ("application.properties", "application-demo.yaml", "application.yml", "loader.properties"):
+        for name in ("application.properties", "application-demo.yaml", "application.yml",
+                     "application.xml", "application-demo.xml", "loader.properties"):
             overlay = self.root / name
             overlay.touch()
             with self.subTest(name=name), self.assertRaises(ValueError):
@@ -50,6 +51,8 @@ class PreviewTest(unittest.TestCase):
     def test_no_alternative_initialization_or_flyway_exclusion(self):
         role = b"spring.flyway.placeholders.runtimeRole=${spring.datasource.username}\n"
         for entry in (b"spring.sql.init.mode=always", b"spring.sql.init.schema-locations=classpath:example.sql",
+                      b"spring.datasource.hikari.connection-init-sql=SELECT 1",
+                      b"spring.datasource.hikari.connectionInitSql=SELECT 1",
                       b"spring.autoconfigure.exclude=org.springframework.boot.flyway.autoconfigure.FlywayAutoConfiguration"):
             with self.subTest(setting=entry), self.assertRaises(ValueError):
                 check_release.check_settings("application.properties", role + entry)
