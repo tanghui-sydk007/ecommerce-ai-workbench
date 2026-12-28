@@ -86,14 +86,19 @@ const tabModule = computed(() => {
 })
 const ticket = computed(() => desk.value?.tasks.find(t => t === current.value))
 const product = computed(() => ticket.value?.workspace === 'goods' ? ticket.value : undefined)
-const assignmentKey = computed(() => JSON.stringify([desk.value?.merchant, member.value, product.value?.id,
-  product.value?.owner, product.value?.revision]))
+const viewerKey = computed(() => JSON.stringify([desk.value?.merchant, member.value, product.value?.id, !!route.value.target]))
+const assignmentKey = computed(() => JSON.stringify([viewerKey.value, product.value?.owner, product.value?.revision]))
 const productKey = computed(() => [assignmentKey.value, product.value?.canReadMaterials,
   route.value.mapping, route.value.place, route.value.ticket, route.value.observation, route.value.history, route.value.owned].join('-'))
 const materials = computed(() => product.value?.canReadMaterials ? product.value : undefined)
-// Listing visibility belongs to the assignment. Only its editor carries drafts between panels.
 const shopsInTask = ref(new CopySession())
-watch([assignmentKey, () => !!route.value.target], () => { shopsInTask.value = new CopySession() })
+watch([viewerKey, assignmentKey], ([viewer], [previous]) => {
+  // A new assignment starts without drafts or grants. Only the same viewer on the
+  // same item can request their preferred shop again, subject to the live directory.
+  const next = new CopySession()
+  if (viewer === previous) next.mapping = shopsInTask.value.mapping
+  shopsInTask.value = next
+})
 watch(product, task => {
   // A material grant can change while the same reviewer still has both copy shops.
   if (task) shopsInTask.value.limitEdits(task.canReadMaterials && task.owner === desk.value?.actor
@@ -417,7 +422,7 @@ onUnmounted(() => {
                  :return-url="productReturn" :review-url="reviewLink"
                  :initial-mapping="route.mapping" :image-url="imageLink"
                  :load="loadCopies" :download="download" :checklist="loadChecklist" :session="shopsInTask"
-                 :observation-url="recordLink(product) + '?panel=observation'" />
+                 :observation-url="recordLink(product) + '?panel=observation'" @recheck="reload" />
 
     <AnswerDesk v-else-if="desk && product && reviewLink && route.panel === 'advice'"
                 :key="productKey" :task="product" :busy="busy" :return-url="productReturn"
