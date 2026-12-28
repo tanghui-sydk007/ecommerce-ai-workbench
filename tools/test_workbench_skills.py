@@ -3,7 +3,9 @@
 import json
 from pathlib import Path
 import re
+import tempfile
 import unittest
+from urllib.parse import unquote, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 SKILLS = ROOT / ".agents" / "skills"
@@ -110,29 +112,57 @@ class WorkbenchSkillsTest(unittest.TestCase):
                 fields = skill_fields(f'"name": demo\n{line}')
                 self.assertEqual(fields, {"name": "demo", "description": expected})
 
-    def test_local_skill_links(self):
-        # Check relative file targets in inline Markdown links without fetching URLs.
-        entries = [
-            ROOT / "AGENTS.md", ROOT / "README.md", ROOT / "docs" / "团队协作与Git工作流.md",
-            *ENTRIES,
-        ]
+    def test_local_links(self):
+        # Check incoming links too: a heading can change without touching its callers.
+        sources = [*ROOT.glob("*.md"), *(ROOT / "docs").rglob("*.md"), *SKILLS.rglob("*.md")]
+        for required in ("README.md", "AGENTS.md", "docs/团队协作与Git工作流.md"):
+            self.assertIn(ROOT / required, sources)
         poteto_targets = set()
-        for source in entries:
-            text = source.read_text(encoding="utf-8")
-            for link in re.findall(r"\]\(([^:\s)]+)\)", text):
-                path, _, anchor = link.partition("#")
-                if source.name != "SKILL.md" and ".agents/skills/" not in path:
-                    continue
+        for source in sources:
+            for link in re.findall(r"\]\((<[^>\n]*>|[^)\s]+)(?:\s+[^)\n]*)?\)", markdown(source)):
                 with self.subTest(source=source.relative_to(ROOT), link=link):
-                    target = (source.parent / path).resolve() if path else source
-                    self.assertTrue(target.is_relative_to(ROOT) and target.is_file(), path)
+                    target = local_target(ROOT, source, link.strip("<>"))
                     if source == SKILLS / "workbench-poteto" / "SKILL.md":
                         poteto_targets.add(target)
-                    if anchor:
-                        # Project links use explicit IDs or simple, unique Markdown headings.
-                        body = target.read_text(encoding="utf-8")
-                        ids = set(re.findall(r"""<a\s+id=["']([^"']+)["']""", body))
-                        titles = re.findall(r"^#{1,6} +(.+)$", body, re.MULTILINE)
-                        ids.update(title.strip().lower().replace(" ", "-") for title in titles)
-                        self.assertIn(anchor, ids, link)
         self.assertIn(SKILLS / "product-discovery" / "SKILL.md", poteto_targets)
+
+    def test_local_targets(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            source = root / "交 接.md"
+            source.write_text('## First 标题！\n<a id="done"></a>\n~~~\n## Fake\n~~~\n', encoding="utf-8")
+            for link in ("#first-标题", "交%20接.md#done"):
+                self.assertEqual(local_target(root, source, link), source)
+            self.assertIsNone(local_target(root, source, "https://example.org/#other"))
+            with self.assertRaises(ValueError):
+                local_target(root, root / "SKILL.md", "./")
+            for link in ("missing.md", "#fake", "#gone", "%2e%2e/"):
+                with self.subTest(link=link), self.assertRaises(ValueError):
+                    local_target(root, source, link)
+
+
+def markdown(path):
+    # Ignore examples inside fenced blocks and HTML comments.
+    body = re.sub(r"(?ms)^ {0,3}(```|~~~).*?^ {0,3}\1[ \t]*$", "", path.read_text(encoding="utf-8"))
+    return re.sub(r"(?s)<!--.*?-->", "", body)
+
+
+def local_target(root, source, link):
+    url = urlsplit(link)
+    if url.scheme or url.netloc:
+        return None
+    path = unquote(url.path)
+    target = (source.parent / path).resolve() if path else source
+    if not target.is_relative_to(root) or not target.exists():
+        raise ValueError(f"Missing or out-of-tree target: {link}")
+    if source.name == "SKILL.md" and not target.is_file():
+        raise ValueError(f"Expected a file target in a skill: {link}")
+    if url.fragment:
+        body = markdown(target)
+        ids = set(re.findall(r"""<a\s+id=["']([^"']+)["']""", body))
+        for title in re.findall(r"^#{1,6} +(.+)$", body, re.MULTILINE):
+            slug = re.sub(r"[^\w -]", "", title.strip().lower()).replace(" ", "-")
+            ids.add(slug)
+        if unquote(url.fragment) not in ids:
+            raise ValueError(f"Missing anchor: {link}")
+    return target
