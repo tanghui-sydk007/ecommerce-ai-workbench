@@ -11,6 +11,27 @@ import dev
 
 
 class LauncherTest(unittest.TestCase):
+    def test_incremental_output_must_match_sources_before_services(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / dev.RESOURCES
+            compiled = root / "backend/target/classes"
+            shutil.copytree(dev.ROOT / dev.RESOURCES, source)
+            shutil.copytree(source, compiled)
+            old = compiled / "db/migration/V900__previous.sql"
+            old.write_text("SELECT 1;")
+            with patch.object(dev, "ROOT", root), patch.object(dev.toolchain, "install"), \
+                    patch.object(dev.toolchain, "check"), patch.object(dev, "require_free"), \
+                    patch.object(dev, "compile_backend", return_value=str(compiled)), \
+                    patch.object(dev.services, "connection", side_effect=AssertionError("services reached")) as db:
+                with self.assertRaises(ValueError):
+                    dev.main(["dev"])
+                old.unlink()
+                (compiled / "application-demo.properties").write_text("spring.flyway.out-of-order=true\n")
+                with self.assertRaises(ValueError):
+                    dev.main(["dev"])
+                db.assert_not_called()
+
     def test_missing_runtime_role_stops_before_build_or_service_access(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

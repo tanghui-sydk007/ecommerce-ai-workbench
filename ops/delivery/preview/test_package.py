@@ -66,6 +66,21 @@ class PackageTest(unittest.TestCase):
     def test_standard(self):
         self.check(True, JAR)
 
+    def test_configuration_cannot_start_a_second_initializer_or_disable_flyway(self):
+        for name, override in [
+                ("application-demo.properties", b"spring.sql.init.mode=always"),
+                ("application.properties",
+                 b"spring.autoconfigure.exclude=org.springframework.boot.flyway.autoconfigure.FlywayAutoConfiguration")]:
+            with self.subTest(name=name):
+                config = self.resources / name
+                before = config.read_bytes()
+                config.write_bytes(before + b"\n" + override + b"\n")
+                self.rebuild(add={PREFIX + name: config.read_bytes()}, omit={PREFIX + name})
+                try:
+                    self.check(False)
+                finally:
+                    config.write_bytes(before)
+
     def test_matching_source_and_jar_still_need_the_base_runtime_role(self):
         base = self.resources / "application.properties"
         demo = self.resources / "application-demo.properties"
