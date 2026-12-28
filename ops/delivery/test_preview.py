@@ -1,5 +1,6 @@
 """Offline preview checks under the existing delivery test discovery entry point."""
 import hashlib
+from io import BytesIO
 import os
 from pathlib import Path
 import shutil
@@ -17,6 +18,14 @@ HERE = Path(__file__).resolve().parent / "preview"
 
 def row(name, data):
     return f"{hashlib.sha256(data).hexdigest()}  {name}\n"
+
+
+def library(name):
+    data = BytesIO()
+    with ZipFile(data, "w") as archive:
+        archive.writestr(name.rsplit("/", 1)[0] + "/", b"")
+        archive.writestr(name, b"SELECT 1;")
+    return data.getvalue()
 
 
 class PreviewTest(unittest.TestCase):
@@ -77,6 +86,49 @@ class PreviewTest(unittest.TestCase):
                 pack(entries)
                 with self.assertRaises(ValueError):
                     verify()
+
+    def test_schema_checks_both_flyway_locations_on_the_boot_classpath(self):
+        resources = self.root / "resources"
+        jar = self.root / "candidate.jar"
+        base = ["db/migration/V1__base.sql", "demo/V10__grant.sql"]
+        for name in base:
+            path = resources / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"SELECT 1;")
+        self.approved.write_text("".join(row(n, b"SELECT 1;") for n in base))
+
+        def check(extra):
+            with ZipFile(jar, "w") as archive:
+                for name in base:
+                    archive.writestr("BOOT-INF/classes/" + name, b"SELECT 1;")
+                # Real framework libraries include unrelated SQL resources.
+                archive.writestr("BOOT-INF/lib/framework.jar", library("org/example/schema.sql"))
+                for name, data in extra.items():
+                    archive.writestr(name, data)
+            check_release.verify_schema(resources, jar, self.approved)
+
+        check({})
+        mixed = {"BOOT-INF/classes/db/migration/V2__next.SQL": b"SELECT 2;"}
+        dependency = {"BOOT-INF/lib/extra.jar": library("demo/V11__next.sql")}
+        for index, extra in enumerate([
+            mixed | dependency, mixed, dependency,
+            {"BOOT-INF/classes/demo/V11__grant.sQl": b"SELECT 2;"},
+            {"BOOT-INF/lib/extra.jar": library("db/migration/sub/V2__next.SQL")},
+            {"BOOT-INF/lib/extra.jar": library(base[0])},
+            {"db/migration/V2__outside.sql": b"SELECT 2;"},
+            {"demo/V11__outside.SQL": b"SELECT 2;"},
+            {"BOOT-INF/lib/broken.jar": b"not an archive"},
+        ]):
+            with self.subTest(index=index, entry=list(extra)), self.assertRaises(ValueError):
+                check(extra)
+
+        # An extra source alone is a mismatch even when the JAR still matches the old list.
+        (resources / "demo/V11__grant.sQl").write_bytes(b"SELECT 2;")
+        with self.assertRaises(ValueError):
+            check({})
+        (resources / "demo/V11__grant.sQl").unlink()
+        (resources / "example.sql").write_bytes(b"unrelated")
+        check({"BOOT-INF/classes/example.sql": b"unrelated"})
 
     def test_rollback_detects_changed_or_missing_dependency(self):
         root = self.root / "releases"
@@ -167,6 +219,8 @@ class PreviewTest(unittest.TestCase):
             check_release.verify_schema(resources, jar, self.approved, previous=previous)
 
         candidate = {**old, "db/migration/V2__next.sql": b"next"}
+        check(candidate)
+        candidate["demo/V11__grant.sQl"] = b"more"
         check(candidate)
         for name in old:
             with self.subTest(script=name), self.assertRaises(ValueError):

@@ -69,6 +69,12 @@ public final class PreviewContinuityTest {
         rejects(() -> restore(rows, 1, 10));
         rejects(() -> restore(List.of(old, new Binding<>(peer.tag(), old.slot(), 30)), 2, 20));
         rejects(() -> restore(List.of(old, new Binding<>(old.tag(), peer.slot(), 30)), 2, 10));
+        // The adapter reads each tag as a separate String, including equal database values.
+        var tag = UUID.randomUUID().toString();
+        var first = new Binding<>(tag, 1, 15);
+        var second = new Binding<>(new String(tag), 2, 30);
+        rejects(() -> restore(List.of(first, second), 2, 20));
+        check(restore(List.of(first), 2, 10).get(second.tag()).equals(first));
         rejects(() -> new Binding<>(old.tag(), 0, 20));
     }
 
