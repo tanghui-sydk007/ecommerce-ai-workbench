@@ -1,5 +1,8 @@
 package io.github.aiops.workbench;
 
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -75,6 +78,63 @@ class ConnectorIngestIT {
                 on conflict do nothing
                 """).params(target.merchantId(), subjectId, target.storeId(), target.workspace().name(),
                 target.objectId()).update());
+    }
+
+    @Test
+    void rawAndTypedBatchesShareTheLedgerAndPreserveOrderedRejections() {
+        var scope = new ObjectKey(UUID.randomUUID(), UUID.randomUUID(), Workspace.PRODUCT, UUID.randomUUID());
+        grantManage(scope, actor);
+        loginAs(scope.merchantId(), actor);
+        connector.registerConnection(scope, "conn-mixed", "odoo-sandbox", AdapterKind.ODOO_SANDBOX);
+        var typed = new ConnectorEnvelope("1.0", "fulfillment.return_refund", "odoo-sandbox", "conn-mixed",
+                "refund:1", "1", "2024-02-02T02:00:00Z", "2024-02-02T02:00:10Z", "TEST", "odoo://refund/1",
+                Map.of("orderRef", "O1", "eventKind", "REFUND", "amount", "108", "currency", "JPY"));
+        var raw = new LinkedHashMap<String, Object>();
+        raw.put("contractVersion", "1.0");
+        raw.put("recordType", typed.recordType());
+        raw.put("sourceSystem", typed.sourceSystem());
+        raw.put("connectionId", typed.connectionId());
+        raw.put("sourceEventId", typed.sourceEventId());
+        raw.put("sourceRevision", "1");
+        raw.put("observedAt", "2024-02-02T11:00:00+09:00");
+        raw.put("receivedAt", typed.receivedAt());
+        raw.put("dataClass", "TEST");
+        raw.put("locator", typed.locator());
+        raw.put("payload", typed.payload());
+        var bad = new LinkedHashMap<>(raw);
+        bad.put("storeId", "forged");
+        bad.put("apiToken", "forged");
+        bad.put("extra", true);
+        bad.put("sourceRevision", 1);
+        bad.put("payload", Map.of("orderRef", "O1", "eventKind", "REFUND", "amount", "108.00",
+                "currency", "JPY", "detail", List.of(Map.of("merchantId", "forged"))));
+
+        var report = connector.ingestRawBatch(scope, Arrays.asList(null, bad, raw));
+        assertEquals(List.of(IngestStatus.REJECTED, IngestStatus.REJECTED, IngestStatus.ACCEPTED),
+                report.results().stream().map(ConnectorEnvelope.IngestResult::status).toList());
+        assertEquals("INVALID_ENVELOPE", report.results().getFirst().errors().getFirst().code());
+        assertEquals(List.of("FORBIDDEN_TENANT_OVERRIDE:storeId", "SENSITIVE_FIELD:apiToken",
+                        "UNKNOWN_FIELD:extra", "MISSING_FIELD:sourceRevision",
+                        "FORBIDDEN_TENANT_OVERRIDE:payload.detail[0].merchantId", "INVALID_AMOUNT:payload.amount"),
+                report.results().get(1).errors().stream().map(e -> e.code() + ":" + e.field()).toList());
+        var accepted = report.results().getLast();
+        var replay = connector.ingestBatch(scope, Arrays.asList(typed, null));
+        assertEquals(IngestStatus.DEDUPLICATED, replay.results().getFirst().status());
+        assertEquals(accepted.envelopeId(), replay.results().getFirst().envelopeId());
+        assertEquals(accepted.contentDigest(), replay.results().getFirst().contentDigest());
+        assertEquals("INVALID_ENVELOPE", replay.results().getLast().errors().getFirst().code());
+
+        raw.put("dataClass", "SANDBOX");
+        var conflict = connector.ingestRawBatch(scope, List.of(raw)).results().getFirst();
+        assertEquals(IngestStatus.CONFLICTED, conflict.status());
+        assertEquals(accepted.envelopeId(), conflict.envelopeId());
+        assertEquals(conflict.conflictId(), connector.listConflicts(scope, "conn-mixed").getFirst().id());
+        var stored = connector.listEnvelopes(scope, "conn-mixed");
+        assertEquals(1, stored.size());
+        assertEquals("TEST", stored.getFirst().dataClass());
+        assertEquals(accepted.contentDigest(), stored.getFirst().contentDigest());
+        assertThrows(IllegalArgumentException.class, () -> connector.ingestBatch(scope, Collections.nCopies(501, typed)));
+        assertThrows(IllegalArgumentException.class, () -> connector.ingestRawBatch(scope, Collections.nCopies(501, raw)));
     }
 
     @Test
