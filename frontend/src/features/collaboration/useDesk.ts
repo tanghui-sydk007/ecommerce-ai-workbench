@@ -213,7 +213,8 @@ export function useDesk<ImageTarget = unknown>() {
   }
 
   function reload() {
-    if (!writing) recheckAfterWrite = false
+    // Navigation and focus share one deferred check. Never replay the write.
+    recheckAfterWrite = writing
     return request('/api/demo/desk', acceptDesk)
   }
 
@@ -257,14 +258,17 @@ export function useDesk<ImageTarget = unknown>() {
   }
 
   async function caseResource<T>(parts: string[], body?: object, query?: Record<string, string>) {
-    if (!desk.value) return
+    // The active case panel reads again when the new desk arrives.
+    if (!desk.value || checking.value) return
     if (body) notice.value = ''
     let result: T | undefined
     const base = ['/api/demo/cases', ...parts.map(encodeURIComponent)].join('/')
     const search = query ? new URLSearchParams(query).toString() : ''
     const path = search ? base + '?' + search : base
     const scope = parts[0] === 'corrections' ? 'corrections' : 'main'
-    await request<T>(path, data => { result = data }, body, undefined, scope)
+    await request<T>(path, data => {
+      if (!recheckAfterWrite) result = data
+    }, body, undefined, scope)
     return result
   }
 
@@ -301,8 +305,7 @@ export function useDesk<ImageTarget = unknown>() {
     if (!desk.value) return
     // An old product read cannot confirm current grants. Supersede it even while busy.
     // A write, however, must settle exactly once before we recheck.
-    if (writing) recheckAfterWrite = true
-    else if (!busy.value || productRead || checking.value) void reload()
+    if (writing || !busy.value || productRead || checking.value) void reload()
   }
 
   if (enabled) {
