@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from textwrap import dedent
 import unittest
@@ -102,6 +103,7 @@ docker() {
                 self.assertEqual(result.returncode == 0, case == "ok", result.stderr)
                 self.assertEqual((root / "image.jar").exists(), case in ("ok", "wrong_image"))
                 exported = (root / "env").read_text()
+                self.assertIn("SHOULD_PUBLISH=false", exported.splitlines())
                 self.assertEqual("IMAGE_ID=" in exported, case == "ok")
                 manifest = root / "dist-release/SHA256SUMS.txt"
                 if case in rejected_at_handoff:
@@ -112,3 +114,100 @@ docker() {
                     self.assertEqual(manifest.read_text(), f"{expected}  workbench-v1.2.3.jar\n")
                     self.assertEqual(b"verified", (root / "image.jar").read_bytes())
                     self.assertEqual(b"verified", (root / "dist-release/workbench-v1.2.3.jar").read_bytes())
+
+    @unittest.skipUnless(BASH and Path(BASH).is_file(), "Needs Bash for the Linux release steps")
+    def test_publish_requires_a_complete_release_lookup_before_any_write(self):
+        source = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        step = source.rsplit("      - name: ", 1)[1]
+        self.assertIn("if: env.SHOULD_PUBLISH == 'true'", step)
+        publish = dedent(step.split("        run: |\n", 1)[1])
+        # Only shell doubles can reach gh or docker. Use real checksum tools and Python.
+        setup = r"""
+PATH="$PWD"
+export GITHUB_STEP_SUMMARY="$PWD/summary"
+sha256sum() { /usr/bin/sha256sum "$@"; }
+tee() { /usr/bin/tee "$@"; }
+python() { "$PYTHON_EXE" "$@"; }
+timeout() {
+    [[ "$1" == 60s ]] || return 2
+    shift
+    "$@"
+}
+gh() {
+    case "$1 $2" in
+        "api --paginate")
+            [[ "$*" == "api --paginate --slurp repos/example/app/releases?per_page=100" ]] || return 2
+            echo lookup >> calls
+            printf '%s' "$RESPONSE"
+            if [[ -n "$ERROR" ]]; then echo "$ERROR" >&2; fi
+            return "$STATUS" ;;
+        "release create") echo create >> calls ;;
+        *) echo unexpected >> calls; return 2 ;;
+    esac
+}
+docker() {
+    echo "$1" >> calls
+    case "$1" in
+        login) /usr/bin/cat >/dev/null ;;
+        inspect) echo example/app@sha256:synthetic ;;
+    esac
+}
+"""
+        empty = "[[]]"
+        other = '[[{"tag_name":"v1.2.30"}]]'
+        existing = '[[{"tag_name":"v1.2.30"}],[{"tag_name":"v1.2.3"}]]'
+        cases = [
+            ("empty repository", empty, 0, ""),
+            ("other version", other, 0, ""),
+            ("tag push", '[[{"tag_name":"v1.2.2"}],[{"tag_name":"v1.2.1"}]]', 0, ""),
+            ("existing on later page", existing, 0, "already exists"),
+            ("existing draft", '[[{"tag_name":"v1.2.3","draft":true}]]', 0, "already exists"),
+            ("no response", "", 0, "Invalid"),
+            ("empty envelope", "[]", 0, "Invalid"),
+            ("truncated", "[[", 0, "Invalid"),
+            ("error object", '[{"message":"Not Found"}]', 0, "Invalid"),
+            ("missing tag", "[[{}]]", 0, "Invalid"),
+            ("null tag", '[[{"tag_name":null}]]', 0, "Invalid"),
+            ("blank tag", '[[{"tag_name":" "}]]', 0, "Invalid"),
+            ("non-string tag", '[[{"tag_name":123}]]', 0, "Invalid"),
+            ("incomplete page", '[[],null]', 0, "Invalid"),
+            ("timeout", "", 124, "timeout"),
+            ("rate limit", "", 1, "HTTP 429"),
+            ("bad credentials", "", 1, "HTTP 401"),
+            ("forbidden", "", 1, "HTTP 403"),
+            ("repository hidden", "", 1, "HTTP 404"),
+            ("server error", "", 1, "HTTP 503"),
+            ("partial success", other, 1, "connection reset"),
+            ("missing token", empty, 0, "Missing release token"),
+            ("wrong branch", empty, 0, "restricted to main"),
+            ("changed jar", empty, 0, "FAILED"),
+        ]
+        digest = hashlib.sha256(b"verified").hexdigest()
+        for case, body, status, error in cases:
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                dist = root / "dist-release"
+                dist.mkdir()
+                jar = dist / "workbench-v1.2.3.jar"
+                jar.write_bytes(b"other" if case == "changed jar" else b"verified")
+                (dist / "SHA256SUMS.txt").write_text(f"{digest}  {jar.name}\n", encoding="ascii", newline="\n")
+                (root / "calls").touch()
+                env = dict(SYSTEMROOT=os.environ.get("SYSTEMROOT", ""), PYTHON_EXE=sys.executable,
+                           EVENT_NAME="workflow_dispatch", REF_NAME="develop" if case == "wrong branch" else "main",
+                           RELEASE_VERSION="v1.2.3", GITHUB_REPOSITORY="example/app", GH_TOKEN="synthetic",
+                           IMAGE_ID="local-image", IMAGE_REPO="example/app", COMMIT_SHA="0123456789abcdef",
+                           REGISTRY_ACTOR="example", VERIFIED_SHA256=digest, STATUS=str(status),
+                           RESPONSE=body, ERROR=error if status == 1 else "")
+                if case == "missing token":
+                    env.pop("GH_TOKEN")
+                if case == "tag push":
+                    env.update(EVENT_NAME="push", REF_NAME="v1.2.3")
+                result = subprocess.run([BASH, "--noprofile", "--norc"], cwd=tmp, input=setup + publish,
+                                        env=env, text=True, capture_output=True, timeout=15)
+                calls = (root / "calls").read_text().splitlines()
+                expected = [] if case in ("wrong branch", "missing token") else ["lookup"]
+                if not error:
+                    expected.extend(["tag", "tag", "login", "push", "push", "inspect", "create"])
+                self.assertEqual(calls, expected, result.stderr)
+                self.assertEqual(result.returncode == 0, not error, result.stderr)
+                self.assertIn(error, result.stderr + result.stdout)
