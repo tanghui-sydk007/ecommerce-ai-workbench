@@ -1,5 +1,6 @@
 """Exercise the pre-publication shell locally without a registry, Docker or a toolchain."""
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -138,7 +139,7 @@ gh() {
         "api --paginate")
             [[ "$*" == "api --paginate --slurp repos/example/app/releases?per_page=100" ]] || return 2
             echo lookup >> calls
-            printf '%s' "$RESPONSE"
+            /usr/bin/cat response
             if [[ -n "$ERROR" ]]; then echo "$ERROR" >&2; fi
             return "$STATUS" ;;
         "release create") echo create >> calls ;;
@@ -156,9 +157,12 @@ docker() {
         empty = "[[]]"
         other = '[[{"tag_name":"v1.2.30"}]]'
         existing = '[[{"tag_name":"v1.2.30"}],[{"tag_name":"v1.2.3"}]]'
+        full = [{"tag_name": f"v2.0.{i}"} for i in range(100)]
+        last = [{"tag_name": "v1.2.30"}]
         cases = [
             ("empty repository", empty, 0, ""),
             ("other version", other, 0, ""),
+            ("full page then other", json.dumps([full, last]), 0, ""),
             ("tag push", '[[{"tag_name":"v1.2.2"}],[{"tag_name":"v1.2.1"}]]', 0, ""),
             ("existing on later page", existing, 0, "already exists"),
             ("existing draft", '[[{"tag_name":"v1.2.3","draft":true}]]', 0, "already exists"),
@@ -169,6 +173,13 @@ docker() {
             ("missing tag", "[[{}]]", 0, "Invalid"),
             ("null tag", '[[{"tag_name":null}]]', 0, "Invalid"),
             ("blank tag", '[[{"tag_name":" "}]]', 0, "Invalid"),
+            ("leading space", '[[{"tag_name":" v1.2.3"}]]', 0, "Invalid"),
+            ("trailing space", '[[{"tag_name":"v1.2.3 "}]]', 0, "Invalid"),
+            ("conflicting tags", '[[{"tag_name":"v1.2.3","tag_name":"v1.2.30"}]]', 0, "Invalid"),
+            ("raw NUL", "[[\x00]]", 0, "Invalid"),
+            ("escaped NUL in tag", r'[[{"tag_name":"v1.2.3\u0000"}]]', 0, "Invalid"),
+            ("empty middle page", json.dumps([full, [], last]), 0, "Invalid"),
+            ("empty first page", json.dumps([[], last]), 0, "Invalid"),
             ("non-string tag", '[[{"tag_name":123}]]', 0, "Invalid"),
             ("incomplete page", '[[],null]', 0, "Invalid"),
             ("timeout", "", 124, "timeout"),
@@ -192,12 +203,13 @@ docker() {
                 jar.write_bytes(b"other" if case == "changed jar" else b"verified")
                 (dist / "SHA256SUMS.txt").write_text(f"{digest}  {jar.name}\n", encoding="ascii", newline="\n")
                 (root / "calls").touch()
+                (root / "response").write_bytes(body.encode("utf-8"))
                 env = dict(SYSTEMROOT=os.environ.get("SYSTEMROOT", ""), PYTHON_EXE=sys.executable,
                            EVENT_NAME="workflow_dispatch", REF_NAME="develop" if case == "wrong branch" else "main",
                            RELEASE_VERSION="v1.2.3", GITHUB_REPOSITORY="example/app", GH_TOKEN="synthetic",
                            IMAGE_ID="local-image", IMAGE_REPO="example/app", COMMIT_SHA="0123456789abcdef",
                            REGISTRY_ACTOR="example", VERIFIED_SHA256=digest, STATUS=str(status),
-                           RESPONSE=body, ERROR=error if status == 1 else "")
+                           ERROR=error if status == 1 else "")
                 if case == "missing token":
                     env.pop("GH_TOKEN")
                 if case == "tag push":
