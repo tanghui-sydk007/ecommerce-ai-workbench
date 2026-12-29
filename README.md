@@ -14,7 +14,7 @@
 
 ## 现在做到哪一步
 
-[项目总览](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/2)记录进度。选版本时查看[变更记录](./CHANGELOG.md)。日常开发看 [develop](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/tree/develop)，阶段交付看 [main](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/tree/main)，正式产物看 [Releases](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/releases)。
+GitHub 默认分支 [main](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/tree/main) 用于阶段交付，日常开发用 [develop](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/tree/develop)。进度见[项目总览](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/issues/2)，版本差异见[变更记录](./CHANGELOG.md)，正式产物见 [Releases](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/releases)。
 
 [商品路径](./docs/商品路径验收.md)和[问题处理](./docs/R1B阶段验收.md)记录了当时版本的本地合成验收。真实模型质量与计费、生产身份源、外部系统同步、云端部署、渠道结果和[商家收益](./AI运营工作台-PRD.md#value)各需单独验证。
 
@@ -32,9 +32,18 @@
 
 ## 启动工程
 
-从 GitHub 的「Code → Download ZIP」下载所选分支并解压，或用 Git 克隆。以下命令从仓库根目录开始。
+**用 ZIP 体验**时，先在 GitHub 文件列表上方[选择分支](#now)，想试开发版就选 `develop`。再点「Code → Download ZIP」，解压后进入包含 `tools/` 的根目录。
 
-运行 `dev` 或 `demo` 前，准备 Python 3.12、JDK 21、Node.js 24.15 及以上的 24.x、npm、Docker 和 Compose 2.17 以上。Linux 还需 `unzip`。启动 Docker。Linux 可将 `python` 换成 `python3`。
+**首次接手开发**时，安装 Git 后直接克隆开发分支。
+
+```sh
+git clone --branch develop https://github.com/tanghui-sydk007/ecommerce-ai-workbench.git
+cd ecommerce-ai-workbench
+```
+
+以下命令从仓库根目录运行。Linux 可将 `python` 换成 `python3`。
+
+运行 `dev` 或 `demo` 前，准备 Python 3.12、JDK 21、Node.js 24.15 及以上的 24.x、npm、Docker 和 Compose 2.17 以上。Linux 还需 `unzip`。启动 Docker。多份工程并行时先[分配独立端口](./docs/本机运行与验证.md#ports)。
 
 ### 日常预览
 
@@ -69,7 +78,9 @@ python -I -B -X utf8 tools/dev.py demo
 
 ### 纯静态演示
 
-只需上面的 Node.js、npm 和 Python。已有最新 `frontend/dist` 时可跳过前四行。
+**4173 静态页不能协作。** 即使已启动 `demo`，右上角「进入协作演示」仍会向 4173 请求数据。要试交接，请[启动 `demo`](#demo)，再另开浏览器标签页，访问终端打印的协作地址（默认端口 18080）。
+
+只需[上述版本](#run)的 Node.js、npm 和 Python。已有最新 `frontend/dist` 时可跳过前四行。
 
 ```sh
 cd frontend
@@ -80,8 +91,6 @@ python -m http.server 4173 --bind 127.0.0.1 --directory frontend/dist
 ```
 
 打开[静态首页](http://127.0.0.1:4173/)，按[日常预览](#run)的前两步查看原文、搜索来信。静态服务不转发后端请求，服务检查返回 404 属于预期。要检查服务，请用 [`dev`](#run)。
-
-**4173 静态页不能协作。** 即使已启动 `demo`，右上角「进入协作演示」仍会向 4173 请求数据。要试交接，请[启动 `demo`](#demo)，再另开浏览器标签页，访问终端打印的协作地址（默认端口 18080）。
 
 <a id="prototype"></a>
 <a id="继续打磨-ai-能力中心"></a>
@@ -109,7 +118,9 @@ python -m http.server 4173 --bind 127.0.0.1 --directory frontend/dist
 
 ### 多个对话如何一起做一件事
 
-按[仓库约定](./AGENTS.md#接手与收尾)确认授权、暂停项和停止点。先查[在审 PR](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/pulls)、[分工](./AGENTS.md#对话与子智能体)与[团队手册](./docs/团队协作与Git工作流.md)中的[交接示例](./docs/团队协作与Git工作流.md#roles)。续做沿用原 PR，保留本地改动。用 `git status --short --branch` 和 `git rev-parse HEAD` 核对本地分支、提交与改动。禁止执行代码时只查文件、Git 和已有记录。
+按[仓库约定](./AGENTS.md#接手与收尾)确认授权、暂停项和停止点。先查[在审 PR](https://github.com/tanghui-sydk007/ecommerce-ai-workbench/pulls)、[分工](./AGENTS.md#对话与子智能体)与[团队手册](./docs/团队协作与Git工作流.md)中的[交接示例](./docs/团队协作与Git工作流.md#roles)。续做沿用原 PR，保留本地改动。禁止执行代码时只查文件、Git 和已有记录。
+
+ZIP 不含提交历史。核对版本时，在 [Git 克隆目录](#run)运行 `git status --short --branch` 和 `git rev-parse HEAD`，对照待验分支和完整提交号，确认本地改动。
 
 需要补全需求时看[产品与需求分析](./.agents/skills/product-discovery/SKILL.md)。按[工作流程](./.agents/skills/workbench-poteto/SKILL.md)选择任务入口。代码见[前端](./frontend/src/)、[后端](./backend/src/main/)和[启动脚本](./tools/dev.py)。
 
@@ -125,8 +136,8 @@ python -I -B -X utf8 validation/check.py
 
 它核对核心文件、[验收包](./AI运营工作台-验收样例.zip)、模型题、局部回放和阶段检查入口。阶段通过须按 [PRD 第 8 章](./AI运营工作台-PRD.md#acceptance)另行实测。
 
-- 按[改动范围](./AGENTS.md#哪些检查要重复做)和[业务风险](./docs/核心业务模型.md#iteration)补测。查[构建、集成、端口与无 Docker 配置](./docs/本机运行与验证.md)、[浏览器准备](./docs/本机运行与验证.md#browser)及 [AI 评测记录](./docs/技术架构与选型.md#ai)。
-- 启动工具和技能入口测试用 `python -I -B -X utf8 -m unittest discover -s tools`。技能加载见[团队手册](./docs/团队协作与Git工作流.md#skills)。
+- 按[改动范围](./AGENTS.md#哪些检查要重复做)和[业务风险](./docs/核心业务模型.md#iteration)补测。查[构建、集成与无 Docker 配置](./docs/本机运行与验证.md)及 [AI 评测记录](./docs/技术架构与选型.md#ai)。跑浏览器专项前先[准备 Playwright 和 Chromium](./docs/本机运行与验证.md#browser)。
+- 启动工具和技能入口测试需要 Git。先用 `git --version` 确认可用，再运行 `python -I -B -X utf8 -m unittest discover -s tools`。技能加载见[团队手册](./docs/团队协作与Git工作流.md#skills)。
 
 <a id="us-cases"></a><a id="美店换批后的两单投诉"></a>
 
