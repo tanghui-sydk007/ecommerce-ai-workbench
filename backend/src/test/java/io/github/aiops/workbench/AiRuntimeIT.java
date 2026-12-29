@@ -55,6 +55,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class AiRuntimeIT {
     @Autowired AiCapabilityCatalog catalog;
     @Autowired AiRuntimeService runtime;
+    @Autowired Generations jobs;
     @Autowired Revisions revisions;
     @Autowired AccessControl access;
     @Autowired Flyway flyway;
@@ -308,6 +309,45 @@ class AiRuntimeIT {
     }
 
     @Test
+    void fixedAndRuntimeShareOnlyTheSameMerchantsUtcBudget() {
+        var first = newTarget(Workspace.PRODUCT);
+        var other = new ObjectKey(UUID.randomUUID(), store, first.workspace(), first.objectId());
+        for (var product : List.of(first, other)) {
+            prepareWithCitedEvidence(product);
+            provision(product, admin -> admin.sql("""
+                    insert into generation_budget (merchant_id, budget_day, daily_limit)
+                    values (?, (clock_timestamp() at time zone 'UTC')::date, 2)
+                    """).param(product.merchantId()).update());
+            catalog.registerDraft(product, "spec.budget", "v1", Purpose.SPEC_REVIEW,
+                    Set.of(Field.SUMMARY), ModelTier.STANDARD, ProviderMode.FIXED_OFFLINE, 5);
+        }
+
+        login(first);
+        var pending = jobs.start(first, 2, 0, UUID.randomUUID(), Generations.Mode.TIMEOUT).runs().getFirst();
+        assertEquals(Generations.Status.UNKNOWN, pending.status());
+        var request = UUID.randomUUID();
+        Map<Field, Map<String, Object>> input = Map.of(Field.SUMMARY, Map.of("title", "Clamp"));
+        var denied = runtime.trial(first, request, "spec.budget", "v1", 2, input);
+        assertEquals(ExecutionStatus.BUDGET_EXCEEDED, denied.status());
+        assertEquals(0, denied.unitsCharged());
+        assertBudget(first, 1, 0);
+
+        login(other);
+        var accepted = runtime.trial(other, request, "spec.budget", "v1", 2, input);
+        assertEquals(ExecutionStatus.SUCCEEDED, accepted.status());
+        assertEquals(2, accepted.unitsCharged());
+        assertBudget(other, 0, 2);
+
+        login(first);
+        assertEquals(denied.auditId(), runtime.trial(first, request, "spec.budget", "v1", 2, input).auditId());
+        jobs.late(first, pending.id());
+        assertBudget(first, 0, 1);
+        var last = jobs.start(first, 2, 0, UUID.randomUUID(), Generations.Mode.NORMAL).runs().getFirst();
+        assertEquals(Generations.Status.READY, last.status());
+        assertBudget(first, 0, 2);
+    }
+
+    @Test
     void midCallRevocationReleasesBudgetAndConcurrentDuplicateNeverPoisonsAudit() throws Exception {
         var product = newTarget(Workspace.PRODUCT);
         prepareWithCitedEvidence(product);
@@ -364,6 +404,11 @@ class AiRuntimeIT {
             assertThrows(Generations.Conflict.class, () -> runtime.execute(
                     product, dupReqId, "spec.guard", "v1", 2L,
                     Map.of(Field.SUMMARY, Map.of("title", "Concurrent"))));
+            assertBudget(product, 2, 2);
+            var blocked = jobs.start(product, 2, 0, UUID.randomUUID(), Generations.Mode.NORMAL).runs().getFirst();
+            assertEquals(Generations.Status.NO_BUDGET, blocked.status());
+            assertEquals(0, blocked.cost());
+            assertBudget(product, 2, 2);
             releaseProvider.countDown();
             var res1 = future1.get(10, TimeUnit.SECONDS);
             assertEquals(ExecutionStatus.SUCCEEDED, res1.status());
