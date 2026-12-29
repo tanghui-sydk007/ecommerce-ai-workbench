@@ -102,7 +102,8 @@ export function useDesk<ImageTarget = unknown>() {
   const controllers = new Map<string, AbortController>()
   const checking = ref(false)
   let recheckAfterWrite = false
-  let productRead = false
+  let mainRead: 'product' | 'case' | undefined
+  let handlingCaseFocus = false
   let writing = false
 
   function abortAll() {
@@ -121,7 +122,8 @@ export function useDesk<ImageTarget = unknown>() {
   function signOut(message = '') {
     abortAll()
     checking.value = false
-    recheckAfterWrite = productRead = false
+    mainRead = undefined
+    recheckAfterWrite = false
     writing = false
     busy.value = false
     desk.value = undefined
@@ -132,14 +134,17 @@ export function useDesk<ImageTarget = unknown>() {
   // Reads may supersede reads within their own scope. A pending write must settle before another request.
   async function request<T>(path: string, accept: (data: T) => void, body?: object,
                             readArtifact?: (response: Response) => Promise<T>,
-                            scope: 'main' | 'corrections' = 'main', onDenied?: () => void): Promise<boolean> {
+                            source: 'main' | 'case' | 'corrections' = 'main', onDenied?: () => void): Promise<boolean> {
     if (!enabled || !credential || writing || (body && busy.value)) return false
+    const scope = source === 'corrections' ? source : 'main'
     controllers.get(scope)?.abort()
     const controller = new AbortController()
     controllers.set(scope, controller)
     if (scope === 'main') {
       checking.value = path === '/api/demo/desk'
-      productRead = !body && !!onDenied
+      if (body) mainRead = undefined
+      else if (source === 'case') mainRead = 'case'
+      else mainRead = onDenied ? 'product' : undefined
     }
     busy.value = true
     writing = !!body
@@ -188,7 +193,7 @@ export function useDesk<ImageTarget = unknown>() {
       if (controllers.get(scope) === controller) {
         const interrupted = controller.signal.aborted ||
           (error instanceof DOMException || error instanceof Error) && error.name === 'AbortError'
-        if (scope === 'main' && productRead && interrupted) {
+        if (scope === 'main' && mainRead === 'product' && interrupted) {
           notice.value = '商品读取已中断，请刷新核对当前权限。'
           return false
         }
@@ -199,7 +204,10 @@ export function useDesk<ImageTarget = unknown>() {
       clearTimeout(timeout)
       if (controllers.get(scope) === controller) {
         controllers.delete(scope)
-        if (scope === 'main') checking.value = productRead = false
+        if (scope === 'main') {
+          checking.value = false
+          mainRead = undefined
+        }
         if (body) writing = false
       }
       busy.value = controllers.size > 0 || writing
@@ -265,10 +273,10 @@ export function useDesk<ImageTarget = unknown>() {
     const base = ['/api/demo/cases', ...parts.map(encodeURIComponent)].join('/')
     const search = query ? new URLSearchParams(query).toString() : ''
     const path = search ? base + '?' + search : base
-    const scope = parts[0] === 'corrections' ? 'corrections' : 'main'
+    const source = parts[0] === 'corrections' ? 'corrections' : 'case'
     await request<T>(path, data => {
       if (!recheckAfterWrite) result = data
-    }, body, undefined, scope)
+    }, body, undefined, source)
     return result
   }
 
@@ -302,10 +310,19 @@ export function useDesk<ImageTarget = unknown>() {
   }
 
   function resume() {
-    if (!desk.value) return
-    // An old product read cannot confirm current grants. Supersede it even while busy.
-    // A write, however, must settle exactly once before we recheck.
-    if (writing || !busy.value || productRead || checking.value) void reload()
+    if (!desk.value || handlingCaseFocus) return
+    if (writing || !busy.value || mainRead === 'product' || checking.value) {
+      void reload()
+      return
+    }
+    const boardOnly = !controllers.has('main') && controllers.has('corrections')
+    if (mainRead !== 'case' && !boardOnly) return
+
+    // Retire the queue/detail and corrections together. Only coalesce synchronous focus events.
+    abortAll()
+    handlingCaseFocus = true
+    queueMicrotask(() => { handlingCaseFocus = false })
+    void reload()
   }
 
   if (enabled) {
