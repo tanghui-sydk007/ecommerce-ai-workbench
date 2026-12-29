@@ -25,8 +25,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @ContextConfiguration(initializers = InfrastructureIT.LocalServices.class)
-class InfrastructureIT extends HttpContract {
-    static class LocalServices implements ApplicationContextInitializer<ConfigurableApplicationContext> {
+public class InfrastructureIT extends HttpContract {
+    public static class LocalServices implements ApplicationContextInitializer<ConfigurableApplicationContext> {
         private static final Pattern POSTGRES = Pattern.compile(
                 "jdbc:postgresql://127\\.0\\.0\\.1:([1-9][0-9]{0,4})/[a-zA-Z0-9_-]+");
 
