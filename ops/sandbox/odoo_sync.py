@@ -718,6 +718,7 @@ def sync_readonly(
 UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE)
 ALLOWED_WORKSPACES = frozenset({"PRODUCT", "CASE"})
 MAX_PUSH_BATCH = 500
+_INGEST_STATUSES = ("ACCEPTED", "DEDUPLICATED", "CONFLICTED", "REJECTED")
 
 
 def _default_workbench_push_transport(
@@ -807,6 +808,64 @@ def push_envelopes(
         ) from None
 
 
+def _check_push_report(report: dict[str, Any], size: int) -> None:
+    results = report.get("results") if isinstance(report, dict) else None
+    if not isinstance(results, list) or len(results) != size:
+        raise OdooTransportError("Missing or incomplete ingest results")
+    counts = dict.fromkeys(_INGEST_STATUSES, 0)
+    for item in results:
+        status = item.get("status") if isinstance(item, dict) else None
+        if not isinstance(status, str) or status not in counts:
+            raise OdooTransportError("Invalid ingest status")
+        counts[status] += 1
+    for status, count in counts.items():
+        reported = report.get(status.lower())
+        if type(reported) is not int or reported != count:
+            raise OdooTransportError("Ingest counts do not match item results")
+
+
+def _push_from_cli(envelopes: tuple[dict[str, Any], ...], args: argparse.Namespace, token: str) -> int:
+    totals = {status.lower(): 0 for status in _INGEST_STATUSES}
+    results: list[dict[str, Any]] = []
+    # Even an empty request must pass the server's scope check.
+    for start in range(0, max(1, len(envelopes)), MAX_PUSH_BATCH):
+        batch = envelopes[start:start + MAX_PUSH_BATCH]
+        try:
+            report = push_envelopes(
+                batch,
+                push_url=args.push_url,
+                api_token=token,
+                store_id=args.store_id,
+                workspace=args.workspace,
+                object_id=args.object_id,
+                timeout_seconds=args.timeout,
+                allow_remote_https=args.allow_remote_https,
+            )
+            _check_push_report(report, len(batch))
+        except ValueError as exc:
+            print(f"Push failed: {exc}", file=sys.stderr)
+            return 2
+        except OdooTransportError as exc:
+            remaining = len(envelopes) - start - len(batch)
+            print(
+                f"Push failed: {exc}. confirmed={start} unknown={len(batch)} not_sent={remaining}. "
+                "Reconcile with the workbench before retrying.",
+                file=sys.stderr,
+            )
+            if start:
+                print(json.dumps({
+                    "complete": False, "confirmed": {**totals, "results": results},
+                    "unknown": len(batch), "notSent": remaining,
+                }, indent=2, ensure_ascii=False, allow_nan=False))
+            return 2
+        for key in totals:
+            totals[key] += report[key]
+        results.extend(report["results"])
+
+    print(json.dumps({**totals, "results": results}, indent=2, ensure_ascii=False, allow_nan=False))
+    return 1 if totals["rejected"] or totals["conflicted"] else 0
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="Read-only Odoo Community sandbox JSON-RPC envelope sync")
     parser.add_argument("--url", default="http://127.0.0.1:18069", help="Loopback Odoo URL (default http://127.0.0.1:18069)")
@@ -814,11 +873,11 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--user", required=True, help="Odoo read-only username")
     parser.add_argument("--connection-id", required=True, help="Registered connector connectionId")
     parser.add_argument("--data-class", default="SANDBOX", choices=sorted(SANDBOX_SYNC_DATA_CLASSES))
-    parser.add_argument("--limit", type=int, default=200, help="Max rows per model (1..1000)")
+    parser.add_argument("--limit", type=int, default=200, help=f"Max rows per model (1..{MAX_LIMIT}, default %(default)s)")
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_SECONDS, help="RPC timeout seconds")
     parser.add_argument("--allow-remote-https", action="store_true", help="Allow remote HTTPS endpoint")
     parser.add_argument("--output", help="Optional output JSON file path (prints to stdout when omitted)")
-    parser.add_argument("--push-url", help="Optional workbench base URL to POST /api/v1/connectors/ingest")
+    parser.add_argument("--push-url", help=f"Workbench base URL for /api/v1/connectors/ingest (up to {MAX_PUSH_BATCH} per POST)")
     parser.add_argument("--store-id", help="Target store UUID (required with --push-url)")
     parser.add_argument("--workspace", default="PRODUCT", choices=sorted(ALLOWED_WORKSPACES))
     parser.add_argument("--object-id", help="Target scope object UUID (required with --push-url)")
@@ -880,27 +939,13 @@ def main(argv: list[str]) -> int:
         file=sys.stderr,
     )
 
-    push_failed = False
     if args.push_url:
-        try:
-            push_report = push_envelopes(
-                result.envelopes,
-                push_url=args.push_url,
-                api_token=push_token,
-                store_id=args.store_id,
-                workspace=args.workspace,
-                object_id=args.object_id,
-                timeout_seconds=args.timeout,
-                allow_remote_https=args.allow_remote_https,
-            )
-        except (ValueError, OdooTransportError) as exc:
-            print(f"Push failed: {exc}", file=sys.stderr)
-            return 2
-        print(json.dumps(push_report, indent=2, ensure_ascii=False, allow_nan=False))
-        push_failed = bool(push_report.get("rejected", 0) or push_report.get("conflicted", 0))
+        push_code = _push_from_cli(result.envelopes, args, push_token)
+        if push_code:
+            return push_code
 
     has_sync_errors = bool(result.normalization_errors or result.report.rejected or result.report.conflicted)
-    return 0 if (not has_sync_errors and not push_failed) else 1
+    return 1 if has_sync_errors else 0
 
 
 if __name__ == "__main__":
