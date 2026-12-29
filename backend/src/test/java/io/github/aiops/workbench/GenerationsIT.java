@@ -271,6 +271,23 @@ class GenerationsIT {
     }
 
     @Test
+    void lastSingleUnitAtIntegerLimitSettlesThenRejectsWithoutOverflow() {
+        var product = target(UUID.randomUUID(), Workspace.PRODUCT);
+        prepare(product);
+        provision(product, admin -> admin.sql("""
+                insert into generation_budget (merchant_id, budget_day, daily_limit, spent)
+                values (?, (clock_timestamp() at time zone 'UTC')::date, ?, ?)
+                """).params(product.merchantId(), Integer.MAX_VALUE, Integer.MAX_VALUE - 1).update());
+        var last = jobs.start(product, 2, 0, UUID.randomUUID(), Mode.NORMAL).runs().getFirst();
+        assertEquals(Status.READY, last.status());
+        assertEquals(1, last.cost());
+        var refused = jobs.start(product, 2, 0, UUID.randomUUID(), Mode.NORMAL).runs().getFirst();
+        assertEquals(Status.NO_BUDGET, refused.status());
+        assertEquals(0, refused.cost());
+        assertBudget(product, 0, Integer.MAX_VALUE);
+    }
+
+    @Test
     void concurrentWritersClaimTheLastUnitAndDuplicateOnlyOnce() throws Exception {
         var first = target(UUID.randomUUID(), Workspace.CASE);
         var second = target(first.merchantId(), Workspace.PRODUCT);
