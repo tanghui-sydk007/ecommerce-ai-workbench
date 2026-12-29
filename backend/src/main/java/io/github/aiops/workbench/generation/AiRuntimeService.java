@@ -464,9 +464,7 @@ public class AiRuntimeService {
     }
 
     private LocalDate reserveUnits(UUID merchantId, int units) {
-        var day = jdbc.sql("select (clock_timestamp() at time zone 'UTC')::date").query(LocalDate.class).single();
-        jdbc.sql("insert into generation_budget (merchant_id, budget_day) values (?, ?) on conflict do nothing")
-                .params(merchantId, day).update();
+        var day = GenerationBudget.ensureToday(jdbc, merchantId);
         int updated = jdbc.sql("""
                 update generation_budget set reserved = reserved + ?
                 where merchant_id = ? and budget_day = ? and spent + reserved + ? <= daily_limit
