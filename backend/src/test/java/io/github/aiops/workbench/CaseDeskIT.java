@@ -18,6 +18,7 @@ import io.github.aiops.workbench.cases.CaseDesk.Command;
 import io.github.aiops.workbench.cases.CaseDesk.Kind;
 import io.github.aiops.workbench.cases.CaseFeed;
 import io.github.aiops.workbench.cases.CaseFeed.*;
+import io.github.aiops.workbench.cases.CorrectionDesk;
 import io.github.aiops.workbench.cases.Policy;
 import io.github.aiops.workbench.facts.FactImports;
 import io.github.aiops.workbench.facts.FactParser;
@@ -59,6 +60,7 @@ class CaseDeskIT {
     private final OffsetDateTime at = OffsetDateTime.parse("2026-12-12T10:00:00+09:00");
     private final CaseFeed feed = mock(CaseFeed.class);
     @Autowired CaseDesk desk;
+    @Autowired CorrectionDesk corrections;
     @Autowired Assignments assignments;
     @Autowired FactImports imports;
     @Autowired FactReviews reviews;
@@ -596,6 +598,71 @@ class CaseDeskIT {
         assertEquals(3, after.handoffs().size());
     }
 
+    private void assertCommunicationEnded(ObjectKey key, boolean expected) {
+        var item = desk.queue(feed, merchant, key.storeId()).items().stream()
+                .filter(row -> row.id().equals(key.objectId())).findFirst().orElseThrow();
+        var closure = corrections.board(key.storeId(), null).cases().stream()
+                .filter(row -> row.caseId().equals(key.objectId())).findFirst().orElseThrow();
+        assertAll(() -> assertEquals(expected, item.ended(), "queue"),
+                () -> assertEquals(expected, closure.communicationEnded(), "closure board"));
+    }
+
+    @Test
+    void endCoversSimultaneousMailButNotTheNextMicrosecondInTheSameShop() {
+        var other = new ObjectKey(merchant, UUID.randomUUID(), Workspace.CASE, first.objectId());
+        provision(admin -> admin.sql("""
+                insert into object_access(merchant_id,subject_id,store_id,workspace,object_id,field_name,operation)
+                select merchant_id,subject_id,?,workspace,object_id,field_name,operation from object_access
+                where merchant_id=? and subject_id=? and store_id=? and workspace='CASE' and object_id=?
+                """).params(other.storeId(), merchant, staff, shop, first.objectId()).update());
+        when(feed.inbox(merchant)).thenReturn(List.of(first, other));
+        var original = mail("1", "m", 1, "a", 40);
+        for (var key : List.of(first, other)) {
+            when(feed.ticket(key)).thenReturn(ticket("A", "buyer", "a", original));
+            desk.sync(feed, merchant, key.storeId());
+        }
+        when(feed.outcome(first)).thenReturn(new Evidence("A", "end", at));
+        write(first, end(read(first)));
+        assertCommunicationEnded(first, true);
+        assertCommunicationEnded(other, false);
+
+        var later = new Mail("2", "n", 1, "追記", "a", at.plusNanos(1_000));
+        for (var key : List.of(other, first)) {
+            when(feed.ticket(key)).thenReturn(ticket("A", "buyer", "a", original, later));
+            desk.sync(feed, merchant, key.storeId());
+            assertCommunicationEnded(first, key.equals(other));
+        }
+    }
+
+    @Test
+    void bothViewsIgnorePrematureEndRecordsAndFutureMail() {
+        when(feed.inbox(merchant)).thenReturn(List.of(first));
+        when(feed.ticket(first)).thenReturn(ticket("A", "buyer", "a", mail("1", "m", 1, "a", 40)));
+        desk.sync(feed, merchant, shop);
+        var future = at.plusYears(100);
+        provision(admin -> {
+            // Separate the creation-time and statement-time limits on historical evidence.
+            admin.sql("""
+                    insert into case_activity(merchant_id,store_id,object_id,revision,actor_id,request_id,
+                        digest,kind,source_ref,observed_at,created_at)
+                    values(?,?,?,2,?,gen_random_uuid(),'early','END','early',?,?),
+                          (?,?,?,3,?,gen_random_uuid(),'future','END','future',?,?)
+                    """).params(merchant, shop, first.objectId(), staff, at.plusMinutes(1), at,
+                            merchant, shop, first.objectId(), staff, future, future).update();
+            admin.sql("update case_contact set revision=3 where merchant_id=? and store_id=? and object_id=?")
+                    .params(merchant, shop, first.objectId()).update();
+        });
+        assertCommunicationEnded(first, false);
+        when(feed.outcome(first)).thenReturn(new Evidence("A", "valid", at.plusMinutes(5)));
+        write(first, end(read(first)));
+        provision(admin -> admin.sql("""
+                insert into case_message(merchant_id,store_id,object_id,source,external_message,
+                    source_rev,excerpt,digest,received_at)
+                values(?,?,?,'local','m',2,'追記','future',?)
+                """).params(merchant, shop, first.objectId(), future).update());
+        assertCommunicationEnded(first, true);
+    }
+
     @Test
     void lateOutcomeCannotEndALaterQuestionOrAnotherTicket() {
         var firstMail = mail("1", "m", 1, "a", 40);
@@ -610,6 +677,7 @@ class CaseDeskIT {
         var request = end(read(first));
         var recorded = write(first, request);
         assertEquals("A/end1", recorded.history().getFirst().ref());
+        assertCommunicationEnded(first, false);
         assertAll(
                 () -> assertFalse(recorded.item().ended(), "10:15 does not cover 11:00"),
                 () -> assertFalse(write(first, request).item().ended(), "idempotent replay"),
@@ -618,6 +686,7 @@ class CaseDeskIT {
         when(feed.outcome(first)).thenReturn(new Evidence("A", "A/end2", at.plusMinutes(90)));
         var closed = write(first, end(read(first)));
         assertTrue(closed.item().ended());
+        assertCommunicationEnded(first, true);
         assertEquals(2, closed.history().size());
         assertEquals(closed, read(first));
         assertEquals(List.of(first.objectId()), desk.queue(feed, merchant, shop).items().stream()
