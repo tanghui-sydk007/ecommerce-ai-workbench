@@ -35,6 +35,8 @@ ODOO_API_KEY=<本地只读口令> WORKBENCH_API_TOKEN=<正式会话Bearer令牌>
 
 `--limit` 限制每个模型的读取条数，默认各 200 条。CLI 先对四类信封统一校验，再按原顺序串行推送，每批最多 500 条。800 条有效信封分为 500 和 300 两批。没有有效信封时仍提交一次空批，供工作台检查权限。可加 `--output <文件>` 保存本次通过本地校验的信封，便于按顺序核对。
 
+每条 `ACCEPTED` 回执须包含 UUID 格式的 `envelopeId`，在本次推送的所有新增记录中唯一，比较时忽略大小写。若缺失、格式错误或重复，CLI 将当前整批标为结果未知，停止推送并退出 2。`DEDUPLICATED` 和 `CONFLICTED` 可引用已有记录的 ID。
+
 标准错误中的 `synced` 和分类计数来自本地校验。启用 `--push-url` 后，请按退出码读取推送结果。
 
 - `0` 表示校验和推送通过。标准输出汇总工作台的 `accepted`、`deduplicated`、`conflicted`、`rejected` 和按输入顺序排列的 `results`。去重本身不算失败。

@@ -808,25 +808,37 @@ def push_envelopes(
         ) from None
 
 
-def _check_push_report(report: dict[str, Any], size: int) -> None:
+def _check_push_report(report: dict[str, Any], size: int, confirmed_ids: set[str]) -> set[str]:
     results = report.get("results") if isinstance(report, dict) else None
     if not isinstance(results, list) or len(results) != size:
         raise OdooTransportError("Missing or incomplete ingest results")
     counts = dict.fromkeys(_INGEST_STATUSES, 0)
+    batch_ids: set[str] = set()
     for item in results:
         status = item.get("status") if isinstance(item, dict) else None
         if not isinstance(status, str) or status not in counts:
             raise OdooTransportError("Invalid ingest status")
+        # Only ACCEPTED creates a new envelope. Deduplication and conflicts can refer to an existing one.
+        if status == "ACCEPTED":
+            envelope_id = item.get("envelopeId")
+            if not isinstance(envelope_id, str) or not UUID_RE.fullmatch(envelope_id):
+                raise OdooTransportError("Missing or invalid ACCEPTED envelopeId")
+            key = envelope_id.lower()
+            if key in batch_ids or key in confirmed_ids:
+                raise OdooTransportError("Repeated ACCEPTED envelopeId")
+            batch_ids.add(key)
         counts[status] += 1
     for status, count in counts.items():
         reported = report.get(status.lower())
         if type(reported) is not int or reported != count:
             raise OdooTransportError("Ingest counts do not match item results")
+    return batch_ids
 
 
 def _push_from_cli(envelopes: tuple[dict[str, Any], ...], args: argparse.Namespace, token: str) -> int:
     totals = {status.lower(): 0 for status in _INGEST_STATUSES}
     results: list[dict[str, Any]] = []
+    confirmed_ids: set[str] = set()
     # Even an empty request must pass the server's scope check.
     for start in range(0, max(1, len(envelopes)), MAX_PUSH_BATCH):
         batch = envelopes[start:start + MAX_PUSH_BATCH]
@@ -841,7 +853,7 @@ def _push_from_cli(envelopes: tuple[dict[str, Any], ...], args: argparse.Namespa
                 timeout_seconds=args.timeout,
                 allow_remote_https=args.allow_remote_https,
             )
-            _check_push_report(report, len(batch))
+            batch_ids = _check_push_report(report, len(batch), confirmed_ids)
         except ValueError as exc:
             print(f"Push failed: {exc}", file=sys.stderr)
             return 2
@@ -858,6 +870,7 @@ def _push_from_cli(envelopes: tuple[dict[str, Any], ...], args: argparse.Namespa
                     "unknown": len(batch), "notSent": remaining,
                 }, indent=2, ensure_ascii=False, allow_nan=False))
             return 2
+        confirmed_ids.update(batch_ids)
         for key in totals:
             totals[key] += report[key]
         results.extend(report["results"])
