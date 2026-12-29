@@ -513,12 +513,16 @@ class OdooSyncAdapterTest(unittest.TestCase):
         lines[100] = dict(lines[99])
         lines[101] = dict(lines[99], product_uom_qty=3)
         outcomes = {500: "DEDUPLICATED"}
-        rc, batches, report, err = self._push_cli(rows, [self._report(0, 500), self._report(500, 299, outcomes)])
+        first, last = self._report(0, 500), self._report(500, 299, outcomes)
+        expected = self._report(0, 799, outcomes)
+        last["results"][0]["envelopeId"] = first["results"][-1]["envelopeId"]
+        expected["results"][500]["envelopeId"] = expected["results"][499]["envelopeId"]
+        rc, batches, report, err = self._push_cli(rows, [first, last])
         self.assertEqual(rc, 1, err)
         self.assertIn("REVISION_CONFLICT", err)
         self.assertEqual(batches[0][-1], batches[1][0])
         self.assertEqual(batches[1][1], "sale.order.line:103")
-        self.assertEqual(report, self._report(0, 799, outcomes))
+        self.assertEqual(report, expected)
 
     def test_push_cli_aggregates_item_failures_and_keeps_valid_siblings(self):
         outcomes = {0: "REJECTED", 499: "DEDUPLICATED", 500: "CONFLICTED", 799: "REJECTED"}
@@ -528,19 +532,91 @@ class OdooSyncAdapterTest(unittest.TestCase):
         self.assertEqual(list(map(len, batches)), [500, 300])
         self.assertEqual(report, self._report(0, 800, outcomes))
 
-    def test_push_cli_allows_dedup_and_conflict_to_reference_an_accepted_id(self):
+    def test_push_cli_allows_repeated_references_for_the_same_event_revision(self):
         for status, expected_code in (("DEDUPLICATED", 0), ("CONFLICTED", 1)):
             with self.subTest(status=status):
-                overrides = {1: status, 500: status}
+                rows = self._rows(200, 200, 101, 0)
+                lines = rows["sale.order.line"]
+                overrides = {401: status, 500: status}
                 first = self._report(0, 500, overrides)
                 last = self._report(500, 1, overrides)
-                stored_id = first["results"][0]["envelopeId"]
-                first["results"][1]["envelopeId"] = last["results"][0]["envelopeId"] = stored_id
-                rc, batches, report, err = self._push_cli(self._rows(200, 200, 100, 1), [first, last])
+                if status == "DEDUPLICATED":
+                    lines[1] = dict(lines[0])
+                    first["results"][401]["envelopeId"] = first["results"][400]["envelopeId"]
+                lines[100] = dict(lines[1])
+                last["results"][0]["envelopeId"] = first["results"][401]["envelopeId"].upper()
+                rc, batches, report, err = self._push_cli(rows, [first, last])
                 self.assertEqual(rc, expected_code, err)
                 self.assertEqual(list(map(len, batches)), [500, 1])
+                self.assertEqual(batches[0][401], batches[1][0])
                 self.assertEqual(report[status.lower()], 2)
                 self.assertEqual(report["results"], first["results"] + last["results"])
+
+    def test_push_cli_stops_on_replayed_dedup_receipt_in_final_or_middle_batch(self):
+        for limit in (250, 300):
+            with self.subTest(limit=limit):
+                rows = self._rows(limit, limit, limit, limit)
+                rows["sale.order.line"][0]["product_uom_qty"] = 3
+                total = 4 * limit
+                statuses = dict.fromkeys(range(total), "DEDUPLICATED")
+                statuses[2 * limit] = "CONFLICTED"
+                first, second = self._report(0, 500, statuses), self._report(500, 500, statuses)
+                tail = [self._report(1000, 200, statuses)] if total > 1000 else []
+                rc, batches, report, err = self._push_cli(rows, [first, second, *tail], limit=limit)
+                self.assertEqual(rc, 1, err)
+                self.assertEqual(report, self._report(0, total, statuses))
+                self.assertEqual(list(map(len, batches)), [500, 500, 200] if tail else [500, 500])
+
+                rc, batches, report, err = self._push_cli(rows, [first, first, *tail], limit=limit)
+                self.assertEqual(rc, 2, err)
+                self.assertEqual(list(map(len, batches)), [500, 500])
+                self.assertEqual(report, {"complete": False, "confirmed": first, "unknown": 500, "notSent": total - 1000})
+                self.assertIn(f"confirmed=500 unknown=500 not_sent={total - 1000}", err)
+
+    def test_push_cli_distinguishes_revisions_and_statuses_within_a_batch(self):
+        rows = self._rows(2, 0, 0, 0)
+        products = rows["product.product"]
+        products[1] = dict(products[0], write_revision=3)
+        for left, right in (("DEDUPLICATED", "DEDUPLICATED"), ("CONFLICTED", "CONFLICTED"),
+                            ("DEDUPLICATED", "CONFLICTED"), ("CONFLICTED", "ACCEPTED"), ("ACCEPTED", "DEDUPLICATED")):
+            with self.subTest(left=left, right=right):
+                reply = self._report(0, 2, {0: left, 1: right})
+                rc, batches, report, err = self._push_cli(rows, [reply])
+                self.assertEqual(rc, 1 if "CONFLICTED" in (left, right) else 0, err)
+                self.assertEqual(report, reply)
+                self.assertEqual(batches[0][0], batches[0][1])
+                reply["results"][1]["envelopeId"] = reply["results"][0]["envelopeId"].upper()
+                rc, batches, report, err = self._push_cli(rows, [reply])
+                self.assertEqual(rc, 2, err)
+                self.assertIsNone(report)
+                self.assertIn("confirmed=0 unknown=2 not_sent=0", err)
+
+    def test_push_cli_rejects_changed_id_or_new_insert_for_known_event(self):
+        rows = self._rows(200, 200, 101, 0)
+        lines = rows["sale.order.line"]
+        lines[100] = dict(lines[99])
+        for left, right in (("DEDUPLICATED", "DEDUPLICATED"), ("CONFLICTED", "CONFLICTED"),
+                            ("ACCEPTED", "ACCEPTED"), ("DEDUPLICATED", "ACCEPTED")):
+            with self.subTest(left=left, right=right):
+                first = self._report(0, 500, {499: left})
+                last = self._report(500, 1, {500: right})
+                if left == "DEDUPLICATED" and right == "ACCEPTED":
+                    last["results"][0]["envelopeId"] = first["results"][-1]["envelopeId"]
+                rc, batches, report, err = self._push_cli(rows, [first, last])
+                self.assertEqual(rc, 2, err)
+                self.assertEqual(batches[0][-1], batches[1][0])
+                self.assertEqual(report, {"complete": False, "confirmed": first, "unknown": 1, "notSent": 0})
+
+    def test_push_cli_requires_valid_ids_for_existing_records(self):
+        for status in ("DEDUPLICATED", "CONFLICTED"):
+            for invalid in (None, "not-a-uuid"):
+                with self.subTest(status=status, invalid=invalid):
+                    reply = self._report(0, 1, {0: status})
+                    reply["results"][0]["envelopeId"] = invalid
+                    rc, batches, report, err = self._push_cli(self._rows(1, 0, 0, 0), [reply])
+                    self.assertEqual(rc, 2, err)
+                    self.assertIsNone(report)
+                    self.assertIn("confirmed=0 unknown=1 not_sent=0", err)
 
     def test_push_cli_rejects_missing_invalid_or_repeated_new_ids_in_one_batch(self):
         first_id = self._report(0, 1)["results"][0]["envelopeId"]
@@ -577,6 +653,8 @@ class OdooSyncAdapterTest(unittest.TestCase):
         first = self._report(0, 500, {1: "DEDUPLICATED"})
         reused = self._report(500, 500)
         reused["results"][-1]["envelopeId"] = first["results"][0]["envelopeId"].upper()
+        wrong_reference = self._report(500, 500, {999: "CONFLICTED"})
+        wrong_reference["results"][-1]["envelopeId"] = first["results"][1]["envelopeId"]
         missing = self._report(500, 500)
         del missing["results"][-1]["envelopeId"]
         for reason, second in (
@@ -584,6 +662,7 @@ class OdooSyncAdapterTest(unittest.TestCase):
             ("short", self._report(500, 499)),
             ("inconsistent", dict(self._report(500, 500), accepted=499, rejected=1)),
             ("one reused ID", reused),
+            ("conflict refers to a different deduplicated event", wrong_reference),
             ("one missing ID", missing),
         ):
             with self.subTest(reason=reason):
