@@ -161,7 +161,10 @@ jobs:
           # Pipe the response unchanged. Bash command substitution would silently drop NUL bytes.
           timeout 60s gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
           python -I -B -X utf8 -c '
-          import json, sys
+          import json, sys, unicodedata
+
+          def reject_constant(token):
+              raise ValueError(token)
 
           def unique_fields(pairs):
               fields = dict(pairs)
@@ -169,8 +172,22 @@ jobs:
                   raise ValueError
               return fields
 
+          # JSON escapes can introduce unpaired surrogates even in a valid UTF-8 byte stream.
+          def validate_unicode(value):
+              if isinstance(value, str):
+                  value.encode("utf-8")
+              elif isinstance(value, list):
+                  for item in value:
+                      validate_unicode(item)
+              elif isinstance(value, dict):
+                  for key, item in value.items():
+                      key.encode("utf-8")
+                      validate_unicode(item)
+
           try:
-              pages = json.load(sys.stdin, object_pairs_hook=unique_fields)
+              pages = json.loads(sys.stdin.buffer.read().decode("utf-8"),
+                                 object_pairs_hook=unique_fields, parse_constant=reject_constant)
+              validate_unicode(pages)
               if not isinstance(pages, list) or not pages:
                   raise ValueError
               for page in pages:
@@ -178,7 +195,9 @@ jobs:
                       raise ValueError
                   for release in page:
                       tag = release["tag_name"]
-                      if not isinstance(tag, str) or not tag or tag != tag.strip() or "\x00" in tag:
+                      if not isinstance(tag, str) or not tag or tag != tag.strip():
+                          raise ValueError
+                      if any(unicodedata.category(char) == "Cc" for char in tag):
                           raise ValueError
                       if tag == sys.argv[1]:
                           sys.exit(f"Release {tag} already exists; refusing to overwrite immutable tag")
