@@ -285,10 +285,7 @@ public class Generations {
     }
 
     private LocalDate reserve(ObjectKey target) {
-        var day = jdbc.sql("select (clock_timestamp() at time zone 'UTC')::date").query(LocalDate.class).single();
-        jdbc.sql("""
-                insert into generation_budget (merchant_id, budget_day) values (?, ?) on conflict do nothing
-                """).params(target.merchantId(), day).update();
+        var day = GenerationBudget.ensureToday(jdbc, target.merchantId());
         int updated = jdbc.sql("""
                 update generation_budget set reserved = reserved + 1
                 where merchant_id = ? and budget_day = ? and spent + reserved < daily_limit
