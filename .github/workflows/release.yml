@@ -156,10 +156,61 @@ jobs:
             echo "Manual publish is restricted to main branch (got $REF_NAME)" >&2
             exit 1
           fi
-          if gh release view "$RELEASE_VERSION" >/dev/null 2>&1; then
-            echo "Release ${RELEASE_VERSION} already exists; refusing to overwrite immutable tag" >&2
+          # A 404 can hide a private repository. Require a successful listing of every page.
+          : "${GH_TOKEN:?Missing release token}"
+          # Pipe the response unchanged. Bash command substitution would silently drop NUL bytes.
+          timeout 60s gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+          python -I -B -X utf8 -c '
+          import json, sys, unicodedata
+
+          def reject_constant(token):
+              raise ValueError(token)
+
+          def unique_fields(pairs):
+              fields = dict(pairs)
+              if len(fields) != len(pairs):
+                  raise ValueError
+              return fields
+
+          # JSON escapes can introduce unpaired surrogates even in a valid UTF-8 byte stream.
+          def validate_unicode(value):
+              if isinstance(value, str):
+                  value.encode("utf-8")
+              elif isinstance(value, list):
+                  for item in value:
+                      validate_unicode(item)
+              elif isinstance(value, dict):
+                  for key, item in value.items():
+                      key.encode("utf-8")
+                      validate_unicode(item)
+
+          try:
+              pages = json.loads(sys.stdin.buffer.read().decode("utf-8"),
+                                 object_pairs_hook=unique_fields, parse_constant=reject_constant)
+              validate_unicode(pages)
+              if not isinstance(pages, list) or not pages:
+                  raise ValueError
+              for page in pages:
+                  if not isinstance(page, list) or (not page and len(pages) != 1):
+                      raise ValueError
+                  for release in page:
+                      tag = release["tag_name"]
+                      if not isinstance(tag, str) or not tag or tag != tag.strip():
+                          raise ValueError
+                      if any(unicodedata.category(char) == "Cc" for char in tag):
+                          raise ValueError
+                      if tag == sys.argv[1]:
+                          sys.exit(f"Release {tag} already exists; refusing to overwrite immutable tag")
+          except (ValueError, KeyError, TypeError):
+              sys.exit("Invalid release listing; refusing to publish")
+          ' "$RELEASE_VERSION" || {
+            case "${PIPESTATUS[0]}" in
+              0) ;; # The parser already reported a matching release or invalid listing.
+              124) echo "Release lookup timeout" >&2 ;;
+              *) echo "Release lookup failed; check repository access even on HTTP 404" >&2 ;;
+            esac
             exit 1
-          fi
+          }
           printf '%s  %s\n' "$VERIFIED_SHA256" "dist-release/workbench-${RELEASE_VERSION}.jar" | sha256sum --check -
           (cd dist-release && sha256sum --check SHA256SUMS.txt)
           docker tag "$IMAGE_ID" "${IMAGE_REPO}:${RELEASE_VERSION}"
