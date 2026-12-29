@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import io
+import json
 import os
 import socket
 from typing import Any
@@ -40,8 +41,9 @@ def _mock_transport(fixtures: dict[str, list[dict[str, Any]]], *, auth_uid: Any 
 
 
 class OdooSyncAdapterTest(unittest.TestCase):
-    def test_sync_readonly_translates_all_four_models_into_valid_sandbox_envelopes(self):
-        fixtures = {
+    @staticmethod
+    def _samples():
+        return {
             "product.product": [
                 {
                     "id": 101,
@@ -111,7 +113,9 @@ class OdooSyncAdapterTest(unittest.TestCase):
                 }
             ],
         }
-        transport, calls = _mock_transport(fixtures)
+
+    def test_sync_readonly_translates_all_four_models_into_valid_sandbox_envelopes(self):
+        transport, calls = _mock_transport(self._samples())
         client = odoo_sync.OdooJsonRpcClient(
             base_url="http://127.0.0.1:18069",
             database="odoo_sandbox",
@@ -433,6 +437,127 @@ class OdooSyncAdapterTest(unittest.TestCase):
             ])
         self.assertEqual(rc, 2)
         self.assertIn("WORKBENCH_API_TOKEN", err_buf.getvalue())
+
+    def _rows(self, *sizes):
+        return {
+            model: [dict(sample[0], id=i + 1, write_date="2020-01-01 00:00:00") for i in range(size)]
+            for (model, sample), size in zip(self._samples().items(), sizes, strict=True)
+        }
+
+    @staticmethod
+    def _report(start, size, overrides=None):
+        overrides = overrides or {}
+        results = [
+            {"status": overrides.get(i, "ACCEPTED"), "envelopeId": f"row-{i}"}
+            for i in range(start, start + size)
+        ]
+        return {
+            **{key: sum(item["status"] == key.upper() for item in results)
+               for key in ("accepted", "deduplicated", "conflicted", "rejected")},
+            "results": results,
+        }
+
+    def _push_cli(self, rows, replies, *, limit=None):
+        transport, reads = _mock_transport(rows)
+        env = {"ODOO_API_KEY": "fixture-key", "WORKBENCH_API_TOKEN": "fixture-token"}
+        store_id = "22222222-2222-2222-2222-222222222222"
+        object_id = "55555555-5555-5555-5555-555555555555"
+        argv = [
+            "--db", "sandbox", "--user", "reader", "--connection-id", "conn-fixture",
+            "--push-url", "http://127.0.0.1:18080", "--workspace", "CASE", "--timeout", "7",
+            "--store-id", store_id, "--object-id", object_id,
+        ]
+        if limit is not None:
+            argv.extend(["--limit", str(limit)])
+        with (
+            mock.patch.dict(os.environ, env, clear=True),
+            mock.patch.object(odoo_sync, "_default_urllib_transport", transport),
+            mock.patch.object(odoo_sync, "_default_workbench_push_transport", side_effect=replies) as send,
+            mock.patch("sys.stdout", new=io.StringIO()) as out,
+            mock.patch("sys.stderr", new=io.StringIO()) as err,
+        ):
+            rc = odoo_sync.main(argv)
+        self.assertNotIn("fixture-token", out.getvalue() + err.getvalue())
+        self.assertEqual([r["body"]["params"]["args"][-1]["limit"] for r in reads[1:]], [limit or 200] * 4)
+        batches = []
+        for call in send.call_args_list:
+            endpoint, payload, token, timeout = call.args
+            self.assertEqual(endpoint, "http://127.0.0.1:18080/api/v1/connectors/ingest")
+            self.assertEqual((token, timeout), ("fixture-token", 7))
+            self.assertEqual((payload["storeId"], payload["workspace"], payload["objectId"]), (store_id, "CASE", object_id))
+            batches.append([item["sourceEventId"] for item in payload["envelopes"]])
+        return rc, batches, json.loads(out.getvalue()) if out.getvalue() else None, err.getvalue()
+
+    def test_push_cli_preserves_order_and_checks_empty_scope(self):
+        for sizes, expected in (
+            ((0, 0, 0, 0), [0]), ((1, 2, 1, 2), [6]), ((200, 200, 100, 0), [500]),
+            ((200, 200, 100, 1), [500, 1]), ((200, 200, 200, 200), [500, 300]),
+        ):
+            with self.subTest(sizes=sizes):
+                rows = self._rows(*sizes)
+                replies = [self._report(i * 500, size) for i, size in enumerate(expected)]
+                rc, batches, report, err = self._push_cli(rows, replies)
+                self.assertEqual(rc, 0, err)
+                self.assertEqual(list(map(len, batches)), expected)
+                self.assertEqual([event for batch in batches for event in batch],
+                                 [f"{model}:{row['id']}" for model, items in rows.items() for row in items])
+                self.assertEqual(report, self._report(0, sum(sizes)))
+
+    def test_push_cli_validates_duplicates_and_conflicts_before_splitting(self):
+        rows = self._rows(200, 200, 200, 200)
+        lines = rows["sale.order.line"]
+        lines[100] = dict(lines[99])
+        lines[101] = dict(lines[99], product_uom_qty=3)
+        outcomes = {500: "DEDUPLICATED"}
+        rc, batches, report, err = self._push_cli(rows, [self._report(0, 500), self._report(500, 299, outcomes)])
+        self.assertEqual(rc, 1, err)
+        self.assertIn("REVISION_CONFLICT", err)
+        self.assertEqual(batches[0][-1], batches[1][0])
+        self.assertEqual(batches[1][1], "sale.order.line:103")
+        self.assertEqual(report, self._report(0, 799, outcomes))
+
+    def test_push_cli_aggregates_item_failures_and_keeps_valid_siblings(self):
+        outcomes = {0: "REJECTED", 499: "DEDUPLICATED", 500: "CONFLICTED", 799: "REJECTED"}
+        replies = [self._report(0, 500, outcomes), self._report(500, 300, outcomes)]
+        rc, batches, report, err = self._push_cli(self._rows(200, 200, 200, 200), replies)
+        self.assertEqual(rc, 1, err)
+        self.assertEqual(list(map(len, batches)), [500, 300])
+        self.assertEqual(report, self._report(0, 800, outcomes))
+
+    def test_push_cli_stops_on_unknown_batch_and_preserves_only_confirmed_results(self):
+        first = self._report(0, 500, {1: "DEDUPLICATED"})
+        for reason, second in (
+            ("transport", odoo_sync.OdooTransportError("failed fixture-token")),
+            ("short", self._report(500, 499)),
+            ("inconsistent", dict(self._report(500, 500), accepted=499, rejected=1)),
+        ):
+            with self.subTest(reason=reason):
+                rc, batches, report, err = self._push_cli(self._rows(300, 300, 300, 300), [first, second], limit=300)
+                self.assertEqual(rc, 2, err)
+                self.assertEqual(list(map(len, batches)), [500, 500])
+                self.assertIn("confirmed=500 unknown=500 not_sent=200", err)
+                self.assertEqual(report, {"complete": False, "confirmed": first, "unknown": 500, "notSent": 200})
+
+    def test_push_cli_never_treats_missing_or_invalid_receipts_as_success(self):
+        good = self._report(0, 1)
+        for response in ({}, dict(good, accepted=True), dict(good, results=[{"status": "UNKNOWN"}]),
+                         dict(good, results=[None]), dict(good, results=[])):
+            with self.subTest(response=response):
+                rc, batches, report, err = self._push_cli(self._rows(1, 0, 0, 0), [response])
+                self.assertEqual(rc, 2, err)
+                self.assertEqual(len(batches), 1)
+                self.assertIsNone(report)
+                self.assertIn("confirmed=0 unknown=1 not_sent=0", err)
+
+    def test_low_level_push_still_refuses_501_before_transport(self):
+        send = mock.Mock()
+        with self.assertRaisesRegex(ValueError, "501 exceeds maximum 500"):
+            odoo_sync.push_envelopes(
+                [{}] * 501, push_url="http://127.0.0.1:18080", api_token="fixture-token",
+                store_id="22222222-2222-2222-2222-222222222222", workspace="PRODUCT",
+                object_id="55555555-5555-5555-5555-555555555555", transport=send,
+            )
+        send.assert_not_called()
 
 
 if __name__ == "__main__":
