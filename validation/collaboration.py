@@ -31,6 +31,7 @@ ITEMS = (
     ('US-103', 'goods', 'EASTOP', 'EASTCS', '提取规格', '15–32 mm', '待核供货切换日期，切换前先查批次。'),
     ('CS-204', 'cases', 'EASTCS', 'EASTOP', '拟写答复', 'batch label', '请在收到包裹后提供批次标签照片，暂不能确认安装。'),
 )
+SUBJECTS = {'EASTOP': UUID(int=1), 'EASTCS': UUID(int=2)}
 
 
 def button(page, title):
@@ -151,18 +152,49 @@ def check_restart(browser, port, user, item):
 
 def revoke(project, merchant, role, area, partial=False):
     assert project.temporary
-    subject = UUID(int=1 if role == "EASTOP" else 2)
+    subject = SUBJECTS[role]
     workspace = {"goods": "PRODUCT", "cases": "CASE"}[area]
     condition = "AND field_name='ORIGINAL' AND operation='READ'" if partial else ""
     sql = f"""BEGIN;
         SET LOCAL workbench.merchant = '{UUID(merchant)}';
         SET LOCAL workbench.subject = '{subject}';
         DELETE FROM object_access WHERE merchant_id = '{UUID(merchant)}' AND subject_id = '{subject}'
-        AND workspace = '{workspace}' AND object_id = '{UUID(int=4)}' {condition};
+        AND store_id = '{UUID(int=3)}' AND workspace = '{workspace}' AND object_id = '{UUID(int=4)}' {condition};
         COMMIT;"""
     result = project.compose('exec', '-T', 'postgres', 'psql', '-X', '-v', 'ON_ERROR_STOP=1',
                              '-U', 'workbench_migrator', '-d', 'workbench', '-c', sql, capture=True)
-    assert ('DELETE 1' if partial else 'DELETE 6') in result.stdout
+    assert ('DELETE 1' if partial else 'DELETE 6') in result.stdout.splitlines()
+
+
+def revoke_remaining(project, merchant, role):
+    """只撤本次演示中该用户的样例残余权限、商品资料、文案复核和独立工单授权。"""
+    assert project.temporary
+    subject = SUBJECTS[role]
+    owner = f"merchant_id = '{UUID(merchant)}' AND subject_id = '{subject}'"
+    # V1000–V1003、V1017、V1026 的 (店铺, 工作区, 对象)，UUID 尾段按十六进制读取。
+    objects = [(3, 'PRODUCT' if role == 'EASTOP' else 'CASE', 4),
+               (3, 'PRODUCT', 5), (3, 'PRODUCT', 6), (9, 'PRODUCT', 7),
+               (3, 'PRODUCT', 8), (3, 'PRODUCT', 0x10),
+               (9, 'CASE', 0x101), (9, 'CASE', 0x102)]
+    if role == 'EASTCS':
+        objects.extend([(3, 'CASE', 0x201), (3, 'CASE', 0x202)])
+    targets = ', '.join(f"('{UUID(int=store)}', '{area}', '{UUID(int=obj)}')" for store, area, obj in objects)
+    sql = f"""BEGIN;
+        SET LOCAL workbench.merchant = '{UUID(merchant)}';
+        SET LOCAL workbench.subject = '{subject}';
+        DELETE FROM copy_review_grant WHERE {owner}
+        AND store_id = '{UUID(int=3)}' AND workspace = 'PRODUCT' AND object_id = '{UUID(int=5)}'
+        AND mapping IN ('L-US', 'L-JP');
+        DELETE FROM object_access WHERE {owner} AND (store_id, workspace, object_id) IN ({targets});
+        DO $$ BEGIN
+            IF EXISTS (SELECT 1 FROM object_access WHERE {owner})
+               OR EXISTS (SELECT 1 FROM copy_review_grant WHERE {owner}) THEN
+                RAISE EXCEPTION 'Unexpected remaining demo grants';
+            END IF;
+        END $$;
+        COMMIT;"""
+    project.compose('exec', '-T', 'postgres', 'psql', '-X', '-v', 'ON_ERROR_STOP=1',
+                    '-U', 'workbench_migrator', '-d', 'workbench', '-c', sql, capture=True)
 
 
 def take_over(browser, port, user, item, project, merchant):
@@ -287,6 +319,40 @@ def first_session(browser, port, user):
     assert before == demo.request(port, user["EASTOP"]), "操作第二商家不应影响第一商家"
 
 
+def reload_without_tasks(page, item, port, user):
+    code, _, _, peer, *_ = item
+    with page.expect_response("**/api/demo/desk") as reply:
+        page.reload()
+    assert reply.value.ok
+    ready(page)
+    desk = reply.value.json()
+    assert desk['actor'] == {'EASTOP': 'op', 'EASTCS': 'cs'}[peer]
+    assert desk['tasks'] == [] and desk['productMappings'] == []
+    assert desk.get('usSupply') is None and desk.get('imageTarget') is None
+    expect(page.locator('main')).not_to_contain_text(code)
+    expect(page.locator('.task, article')).to_have_count(0)
+    # 两个工单接口的无权响应不同。日店返回空队列且不计数，美店拒绝读取。
+    japan = demo.request(port, user[peer], 'cases')['queue']
+    assert desk['hasCaseInbox'] is (japan['counts'] is not None)
+    if not desk['hasCaseInbox']:
+        assert japan['items'] == [] and not japan['canSync']
+    demo.request(port, user[peer], 'cases/us', expected=200 if desk['hasUsCases'] else 403)
+    return desk
+
+
+def check_case_links(page, has_us):
+    expect(page.locator('h1')).not_to_contain_text('没有业务权限')
+    expect(page.locator('.queue')).to_contain_text('当前范围没有共享事项')
+    expect(page.locator('.imports-link')).to_have_count(2 if has_us else 1)
+    for shop, title, allowed in [('japan', '日店客服待办', True), ('us', '美店投诉工单', has_us)]:
+        link = page.get_by_role('link', name=title, exact=True)
+        if allowed:
+            expect(link).to_be_visible()
+            expect(link).to_have_attribute('href', re.compile(rf'^#/cases/{shop}\?'))
+        else:
+            expect(link).to_have_count(0)
+
+
 def after_restart(browser, port, user, project, merchant):
     for item in ITEMS:
         check_restart(browser, port, user, item)
@@ -302,11 +368,21 @@ def after_restart(browser, port, user, project, merchant):
         assert [run["calls"] for run in runs] == [0, 0, 1, 1]
     for item in ITEMS:
         revoke(project, merchant, item[3], item[1])
-    for page in pages:
-        page.reload()
-        ready(page)
+    for page, item in zip(pages, ITEMS):
+        desk = reload_without_tasks(page, item, port, user)
+        assert desk['hasCaseInbox'] is True and desk['hasUsCases'] is (item[3] == 'EASTCS')
+        check_case_links(page, desk['hasUsCases'])
+        capture(page, item[0] + '-9-cases')
+    print("撤销交接样例后，两人均保留日店工单，仅客服保留美店工单。")
+    for role in SUBJECTS:
+        revoke_remaining(project, merchant, role)
+    for page, item in zip(pages, ITEMS):
+        desk = reload_without_tasks(page, item, port, user)
+        assert desk['hasCaseInbox'] is False and desk['hasUsCases'] is False
+        assert desk.get('usTotals') is None
         expect(page.locator('h1')).to_contain_text('没有业务权限')
         expect(page.locator('.task, article, .counter')).to_have_count(0)
+        expect(page.locator('.queue, .imports-link, .us-totals')).to_have_count(0)
     capture(pages[0], "no-access")
     print("两名用户都无权时，不显示业务内容和计数。")
 
