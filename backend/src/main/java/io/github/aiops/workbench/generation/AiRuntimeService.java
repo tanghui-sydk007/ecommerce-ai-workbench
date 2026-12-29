@@ -467,7 +467,7 @@ public class AiRuntimeService {
         var day = GenerationBudget.ensureToday(jdbc, merchantId);
         int updated = jdbc.sql("""
                 update generation_budget set reserved = reserved + ?
-                where merchant_id = ? and budget_day = ? and spent + reserved + ? <= daily_limit
+                where merchant_id = ? and budget_day = ? and daily_limit - spent - reserved >= ?
                 """).params(units, merchantId, day, units).update();
         return updated == 1 ? day : null;
     }
