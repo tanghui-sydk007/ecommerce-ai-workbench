@@ -73,7 +73,7 @@ function startController(): AbortController {
 
 function finishController(controller: AbortController) {
   if (activeController === controller) {
-    activeController = null
+    abortActiveRequest()
   }
 }
 
