@@ -56,6 +56,8 @@ public final class EnvelopeValidator {
     private enum FieldKind { STR, MAP, LIST, STR_LIST, POS_INT, ISO_TS, LOCATION }
 
     private static final Map<String, Map<String, FieldKind>> SCHEMAS = buildSchemas();
+    private static final ValidationError FUTURE_TIMESTAMP = new ValidationError("FUTURE_TIMESTAMP", "receivedAt",
+            "observedAt and receivedAt must not be later than ingestedAt");
 
     public record ValidatedEnvelope(
             ConnectorEnvelope envelope,
@@ -79,10 +81,14 @@ public final class EnvelopeValidator {
 
     /** Validate a raw untrusted JSON object map (enforcing strict top-level key allowlist). */
     public static List<ValidationError> validateRawMap(Map<?, ?> raw, Instant ingestedAt) {
+        return checkRaw(raw, ingestedAt).errors();
+    }
+
+    static Validation checkRaw(Map<?, ?> raw, Instant ingestedAt) {
         var errors = new ArrayList<ValidationError>();
         if (raw == null) {
             errors.add(new ValidationError("INVALID_ENVELOPE", "$", "Envelope must be a JSON object"));
-            return List.copyOf(errors);
+            return new Validation(null, null, null, errors);
         }
         for (Object rawKey : raw.keySet()) {
             if (!(rawKey instanceof String k)) {
@@ -116,16 +122,22 @@ public final class EnvelopeValidator {
                 asStringOrNull(raw.get("dataClass")),
                 asStringOrNull(raw.get("locator")),
                 toStringObjectMapOrNull(raw.get("payload"), errors));
-        errors.addAll(validate(envelope, ingestedAt));
-        return List.copyOf(errors);
+        return check(envelope, ingestedAt, errors);
     }
 
     /** Validate a typed {@link ConnectorEnvelope} against contract v1.0. */
     public static List<ValidationError> validate(ConnectorEnvelope env, Instant ingestedAt) {
-        var errors = new ArrayList<ValidationError>();
+        return check(env, ingestedAt).errors();
+    }
+
+    static Validation check(ConnectorEnvelope env, Instant ingestedAt) {
+        return check(env, ingestedAt, new ArrayList<>());
+    }
+
+    private static Validation check(ConnectorEnvelope env, Instant ingestedAt, List<ValidationError> errors) {
         if (env == null) {
             errors.add(new ValidationError("INVALID_ENVELOPE", "$", "Envelope must not be null"));
-            return List.copyOf(errors);
+            return new Validation(null, null, null, errors);
         }
         Instant now = ingestedAt != null ? ingestedAt : Instant.now();
 
@@ -159,14 +171,13 @@ public final class EnvelopeValidator {
                         "observedAt must not be later than receivedAt"));
             }
             if (observed.isAfter(now) || received.isAfter(now)) {
-                errors.add(new ValidationError("FUTURE_TIMESTAMP", "receivedAt",
-                        "observedAt and receivedAt must not be later than ingestedAt"));
+                errors.add(FUTURE_TIMESTAMP);
             }
         }
 
         if (env.payload() == null) {
             errors.add(new ValidationError("INVALID_PAYLOAD", "payload", "payload must be a JSON object"));
-            return List.copyOf(errors);
+            return new Validation(env, observed, received, errors);
         }
 
         scanValue(env.payload(), "payload", errors);
@@ -219,24 +230,37 @@ public final class EnvelopeValidator {
                 }
             }
         }
-        return List.copyOf(errors);
+        return new Validation(env, observed, received, errors);
     }
 
     /** Validate and produce normalized UTC timestamps, canonical payload JSON, and SHA-256 content digest. */
     public static ValidatedEnvelope validateAndNormalize(ConnectorEnvelope env, Instant ingestedAt) {
-        var errors = validate(env, ingestedAt);
-        if (!errors.isEmpty()) {
-            throw new IllegalArgumentException("Envelope validation failed: " + errors.getFirst().code()
-                    + " " + errors.getFirst().field() + ": " + errors.getFirst().message());
+        return check(env, ingestedAt).normalize();
+    }
+
+    record Validation(ConnectorEnvelope envelope, Instant observedAt, Instant receivedAt, List<ValidationError> errors) {
+        Validation {
+            errors = List.copyOf(errors);
         }
-        Instant observed = OffsetDateTime.parse(env.observedAt()).toInstant();
-        Instant received = OffsetDateTime.parse(env.receivedAt()).toInstant();
-        DataClass dataClass = DataClass.valueOf(env.dataClass());
-        Object canonicalPayload = canonicalize(env.payload());
-        String canonicalPayloadJson = JSON.writeValueAsString(canonicalPayload);
-        String digest = computeContentDigest(env.recordType(), dataClass.name(), env.locator(),
-                observed, canonicalPayload);
-        return new ValidatedEnvelope(env, observed, received, dataClass, digest, canonicalPayloadJson);
+
+        // Once observedAt <= receivedAt is established, only the database clock can change this decision.
+        List<ValidationError> errorsAt(Instant ingestedAt) {
+            return errors.isEmpty() && receivedAt.isAfter(ingestedAt) ? List.of(FUTURE_TIMESTAMP) : errors;
+        }
+
+        ValidatedEnvelope normalize() {
+            if (!errors.isEmpty()) {
+                var first = errors.getFirst();
+                throw new IllegalArgumentException("Envelope validation failed: " + first.code()
+                        + " " + first.field() + ": " + first.message());
+            }
+            DataClass dataClass = DataClass.valueOf(envelope.dataClass());
+            Object canonicalPayload = canonicalize(envelope.payload());
+            String canonicalPayloadJson = JSON.writeValueAsString(canonicalPayload);
+            String digest = computeContentDigest(envelope.recordType(), dataClass.name(), envelope.locator(),
+                    observedAt, canonicalPayload);
+            return new ValidatedEnvelope(envelope, observedAt, receivedAt, dataClass, digest, canonicalPayloadJson);
+        }
     }
 
     public static String computeContentDigest(String recordType, String dataClass, String locator,

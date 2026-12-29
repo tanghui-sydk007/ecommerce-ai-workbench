@@ -128,6 +128,22 @@ class EnvelopeValidatorTest {
     }
 
     @Test
+    void rechecksTheWriteTimeAgainstTheParsedReceiptWithoutDroppingEarlierErrors() {
+        var refund = new ConnectorEnvelope("1.0", "fulfillment.return_refund", "odoo-sandbox", "conn-clock",
+                "refund:1", "1", "2024-02-02T11:00:00+09:00", "2024-02-02T11:00:10+09:00",
+                "TEST", "odoo://refund/1",
+                Map.of("orderRef", "O1", "eventKind", "REFUND", "amount", "108", "currency", "JPY"));
+        Instant received = Instant.parse("2024-02-02T02:00:10Z");
+        Instant earlier = received.minusNanos(1);
+        var checked = EnvelopeValidator.check(refund, NOW);
+        assertTrue(checked.errorsAt(received).isEmpty());
+        assertEquals("FUTURE_TIMESTAMP", checked.errorsAt(earlier).getFirst().code());
+        assertEquals(EnvelopeValidator.validate(refund, earlier), checked.errorsAt(earlier));
+        assertEquals(EnvelopeValidator.validate(refund, earlier), EnvelopeValidator.check(refund, earlier).errorsAt(NOW));
+        assertThrows(IllegalArgumentException.class, () -> EnvelopeValidator.validateAndNormalize(refund, earlier));
+    }
+
+    @Test
     void contentDigestIsUtcAndKeyOrderNormalized() {
         var mapA = new LinkedHashMap<String, Object>();
         mapA.put("color", "black");

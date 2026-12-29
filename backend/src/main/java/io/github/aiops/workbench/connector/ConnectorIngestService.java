@@ -9,12 +9,14 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.BiFunction;
 
 import io.github.aiops.workbench.connector.ConnectorEnvelope.BatchIngestReport;
 import io.github.aiops.workbench.connector.ConnectorEnvelope.ConflictRecord;
 import io.github.aiops.workbench.connector.ConnectorEnvelope.IngestResult;
 import io.github.aiops.workbench.connector.ConnectorEnvelope.IngestStatus;
 import io.github.aiops.workbench.connector.ConnectorEnvelope.StoredEnvelope;
+import io.github.aiops.workbench.connector.ConnectorEnvelope.ValidationError;
 import io.github.aiops.workbench.security.AccessControl;
 import io.github.aiops.workbench.security.AccessControl.Action;
 import io.github.aiops.workbench.security.AccessControl.Field;
@@ -143,28 +145,53 @@ public class ConnectorIngestService {
             throw new IllegalArgumentException("Target and envelope are required");
         }
         var actor = requireManageAccess(scopeTarget);
-        Instant dbNow = jdbc.sql("select clock_timestamp()").query(OffsetDateTime.class).single().toInstant();
+        Instant dbNow = databaseTime();
+        requireActiveConnection(scopeTarget, envelope.connectionId(), envelope.sourceSystem());
+        return store(scopeTarget, actor, dbNow, EnvelopeValidator.check(envelope, dbNow));
+    }
 
-        // Fail closed immediately on missing/paused/revoked connections before exposing payload validation details.
-        // Skip SQL lookup if connectionId contains NUL bytes so EnvelopeValidator rejects it cleanly without PG 22021.
-        // FOR SHARE serializes against concurrent PAUSED/REVOKED updates without hiding REVOKED rows under FOR UPDATE RLS.
-        if (envelope.connectionId() != null && !envelope.connectionId().isBlank()
-                && envelope.connectionId().indexOf('\u0000') < 0) {
-            var conn = loadConnectionForShare(scopeTarget.merchantId(), scopeTarget.storeId(), envelope.connectionId());
-            if (conn.status() != ConnectionStatus.ACTIVE) {
-                throw new AccessDeniedException("Connector connection is not ACTIVE: " + conn.status());
-            }
-            if (envelope.sourceSystem() != null && !conn.sourceSystem().equals(envelope.sourceSystem())) {
-                throw new AccessDeniedException("Envelope sourceSystem does not match registered connection");
-            }
+    private IngestResult ingestRaw(ObjectKey scopeTarget, Map<String, Object> raw) {
+        requireManageAccess(scopeTarget);
+        Instant checkedAt = databaseTime();
+        requireActiveConnection(scopeTarget, raw.get("connectionId"), raw.get("sourceSystem"));
+        var validation = EnvelopeValidator.checkRaw(raw, checkedAt);
+        if (!validation.errors().isEmpty()) {
+            return new IngestResult(IngestStatus.REJECTED, null, null, null, validation.errors());
         }
 
-        var errors = EnvelopeValidator.validate(envelope, dbNow);
+        // A grant can be revoked while the raw entry waits for the connection lock or is being validated.
+        var envelope = validation.envelope();
+        var actor = requireManageAccess(scopeTarget);
+        Instant dbNow = databaseTime();
+        requireActiveConnection(scopeTarget, envelope.connectionId(), envelope.sourceSystem());
+        return store(scopeTarget, actor, dbNow, validation);
+    }
+
+    private Instant databaseTime() {
+        return jdbc.sql("select clock_timestamp()").query(OffsetDateTime.class).single().toInstant();
+    }
+
+    private void requireActiveConnection(ObjectKey scopeTarget, Object connectionId, Object sourceSystem) {
+        // Leave malformed IDs to the validator. PostgreSQL cannot bind strings containing NUL.
+        if (!(connectionId instanceof String id) || id.isBlank() || id.indexOf('\u0000') >= 0) return;
+        // FOR SHARE serializes PAUSED/REVOKED updates without hiding REVOKED rows under FOR UPDATE RLS.
+        var conn = loadConnectionForShare(scopeTarget.merchantId(), scopeTarget.storeId(), id);
+        if (conn.status() != ConnectionStatus.ACTIVE) {
+            throw new AccessDeniedException("Connector connection is not ACTIVE: " + conn.status());
+        }
+        if (sourceSystem instanceof String source && !conn.sourceSystem().equals(source)) {
+            throw new AccessDeniedException("Envelope sourceSystem does not match registered connection");
+        }
+    }
+
+    private IngestResult store(ObjectKey scopeTarget, UUID actor, Instant dbNow, EnvelopeValidator.Validation validation) {
+        var errors = validation.errorsAt(dbNow);
         if (!errors.isEmpty()) {
             return new IngestResult(IngestStatus.REJECTED, null, null, null, errors);
         }
 
-        var validated = EnvelopeValidator.validateAndNormalize(envelope, dbNow);
+        var validated = validation.normalize();
+        var envelope = validated.envelope();
         var insertedId = jdbc.sql("""
                 insert into connector_envelope (
                     merchant_id, store_id, connection_id, record_type, source_system, source_event_id,
@@ -222,6 +249,19 @@ public class ConnectorIngestService {
      */
     @Transactional(propagation = Propagation.NEVER)
     public BatchIngestReport ingestBatch(ObjectKey scopeTarget, List<ConnectorEnvelope> envelopes) {
+        return ingestItems(scopeTarget, envelopes, this::ingest);
+    }
+
+    /**
+     * Keep raw keys until validation so DTO binding cannot silently drop tenant overrides or sensitive fields.
+     */
+    @Transactional(propagation = Propagation.NEVER)
+    public BatchIngestReport ingestRawBatch(ObjectKey scopeTarget, List<Map<String, Object>> rawEnvelopes) {
+        return ingestItems(scopeTarget, rawEnvelopes, this::ingestRaw);
+    }
+
+    private <T> BatchIngestReport ingestItems(ObjectKey scopeTarget, List<T> envelopes,
+                                               BiFunction<ObjectKey, T, IngestResult> ingestItem) {
         if (scopeTarget == null || envelopes == null || envelopes.size() > MAX_BATCH_SIZE) {
             throw new IllegalArgumentException("Target and bounded envelopes list (<= " + MAX_BATCH_SIZE + ") required");
         }
@@ -233,14 +273,14 @@ public class ConnectorIngestService {
         int conflicted = 0;
         int rejected = 0;
         var results = new ArrayList<IngestResult>(envelopes.size());
-        for (ConnectorEnvelope env : envelopes) {
+        for (T env : envelopes) {
             if (env == null) {
                 rejected++;
                 results.add(new IngestResult(IngestStatus.REJECTED, null, null, null,
-                        List.of(new ConnectorEnvelope.ValidationError("INVALID_ENVELOPE", "$", "Envelope must not be null"))));
+                        List.of(new ValidationError("INVALID_ENVELOPE", "$", "Envelope must not be null"))));
                 continue;
             }
-            IngestResult item = transaction.execute(tx -> ingest(scopeTarget, env));
+            IngestResult item = transaction.execute(tx -> ingestItem.apply(scopeTarget, env));
             if (item == null) throw new IllegalStateException("Unexpected null ingest result");
             results.add(item);
             switch (item.status()) {
@@ -251,78 +291,6 @@ public class ConnectorIngestService {
             }
         }
         return new BatchIngestReport(accepted, deduplicated, conflicted, rejected, results);
-    }
-
-    /**
-     * Ingest a batch of raw JSON envelope maps so unknown or forbidden top-level keys
-     * (such as client-supplied {@code merchantId}, {@code storeId}, or {@code apiToken})
-     * are explicitly rejected instead of silently dropped during DTO binding.
-     */
-    @Transactional(propagation = Propagation.NEVER)
-    public BatchIngestReport ingestRawBatch(ObjectKey scopeTarget, List<Map<String, Object>> rawEnvelopes) {
-        if (scopeTarget == null || rawEnvelopes == null || rawEnvelopes.size() > MAX_BATCH_SIZE) {
-            throw new IllegalArgumentException("Target and bounded envelopes list (<= " + MAX_BATCH_SIZE + ") required");
-        }
-        transaction.executeWithoutResult(tx -> requireManageAccess(scopeTarget));
-
-        int accepted = 0;
-        int deduplicated = 0;
-        int conflicted = 0;
-        int rejected = 0;
-        var results = new ArrayList<IngestResult>(rawEnvelopes.size());
-        for (Map<String, Object> raw : rawEnvelopes) {
-            if (raw == null) {
-                rejected++;
-                results.add(new IngestResult(IngestStatus.REJECTED, null, null, null,
-                        List.of(new ConnectorEnvelope.ValidationError("INVALID_ENVELOPE", "$", "Envelope must not be null"))));
-                continue;
-            }
-            IngestResult item = transaction.execute(tx -> ingestRaw(scopeTarget, raw));
-            if (item == null) throw new IllegalStateException("Unexpected null ingest result");
-            results.add(item);
-            switch (item.status()) {
-                case ACCEPTED -> accepted++;
-                case DEDUPLICATED -> deduplicated++;
-                case CONFLICTED -> conflicted++;
-                case REJECTED -> rejected++;
-            }
-        }
-        return new BatchIngestReport(accepted, deduplicated, conflicted, rejected, results);
-    }
-
-    @SuppressWarnings("unchecked")
-    private IngestResult ingestRaw(ObjectKey scopeTarget, Map<String, Object> raw) {
-        requireManageAccess(scopeTarget);
-        Instant dbNow = jdbc.sql("select clock_timestamp()").query(OffsetDateTime.class).single().toInstant();
-
-        if (raw.get("connectionId") instanceof String cid && !cid.isBlank() && cid.indexOf('\u0000') < 0) {
-            var conn = loadConnectionForShare(scopeTarget.merchantId(), scopeTarget.storeId(), cid);
-            if (conn.status() != ConnectionStatus.ACTIVE) {
-                throw new AccessDeniedException("Connector connection is not ACTIVE: " + conn.status());
-            }
-            if (raw.get("sourceSystem") instanceof String ss && !conn.sourceSystem().equals(ss)) {
-                throw new AccessDeniedException("Envelope sourceSystem does not match registered connection");
-            }
-        }
-
-        var rawErrors = EnvelopeValidator.validateRawMap(raw, dbNow);
-        if (!rawErrors.isEmpty()) {
-            return new IngestResult(IngestStatus.REJECTED, null, null, null, rawErrors);
-        }
-
-        var env = new ConnectorEnvelope(
-                (String) raw.get("contractVersion"),
-                (String) raw.get("recordType"),
-                (String) raw.get("sourceSystem"),
-                (String) raw.get("connectionId"),
-                (String) raw.get("sourceEventId"),
-                (String) raw.get("sourceRevision"),
-                (String) raw.get("observedAt"),
-                (String) raw.get("receivedAt"),
-                (String) raw.get("dataClass"),
-                (String) raw.get("locator"),
-                (Map<String, Object>) raw.get("payload"));
-        return ingest(scopeTarget, env);
     }
 
     @Transactional(readOnly = true)
