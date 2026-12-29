@@ -33,6 +33,8 @@ import io.github.aiops.workbench.security.AccessControl.Workspace;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -306,6 +308,35 @@ class AiRuntimeIT {
         var historyAfterWithdraw = runtime.auditHistory(product);
         assertEquals(2, historyAfterWithdraw.size());
         assertTrue(historyAfterWithdraw.stream().allMatch(row -> row.outputText() == null));
+    }
+
+    @ParameterizedTest
+    @CsvSource(textBlock = """
+            0, STANDARD, BUDGET_EXCEEDED, 0
+            1, STANDARD, BUDGET_EXCEEDED, 0
+            1, FAST,     SUCCEEDED,       1
+            2, STANDARD, SUCCEEDED,       2
+            """)
+    void trialAtIntegerLimitSettlesOrRejectsOnce(int remaining, ModelTier tier,
+                                                ExecutionStatus expected, int charged) {
+        var product = newTarget(Workspace.PRODUCT);
+        prepareWithCitedEvidence(product);
+        int spent = Integer.MAX_VALUE - remaining;
+        provision(product, admin -> admin.sql("""
+                insert into generation_budget (merchant_id, budget_day, daily_limit, spent)
+                values (?, (clock_timestamp() at time zone 'UTC')::date, ?, ?)
+                """).params(product.merchantId(), Integer.MAX_VALUE, spent).update());
+        catalog.registerDraft(product, "spec.budget", "v1", Purpose.SPEC_REVIEW,
+                Set.of(Field.SUMMARY), tier, ProviderMode.FIXED_OFFLINE, 5);
+        var request = UUID.randomUUID();
+        Map<Field, Map<String, Object>> input = Map.of(Field.SUMMARY, Map.of("title", "Clamp"));
+
+        var result = runtime.trial(product, request, "spec.budget", "v1", 2, input);
+        assertEquals(expected, result.status());
+        assertEquals(charged, result.unitsCharged());
+        assertEquals(result, runtime.trial(product, request, "spec.budget", "v1", 2, input));
+        assertEquals(List.of(result), runtime.auditHistory(product));
+        assertBudget(product, 0, spent + charged);
     }
 
     @Test
