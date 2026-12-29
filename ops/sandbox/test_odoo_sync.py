@@ -447,10 +447,14 @@ class OdooSyncAdapterTest(unittest.TestCase):
     @staticmethod
     def _report(start, size, overrides=None):
         overrides = overrides or {}
-        results = [
-            {"status": overrides.get(i, "ACCEPTED"), "envelopeId": f"row-{i}"}
-            for i in range(start, start + size)
-        ]
+        results = []
+        for i in range(start, start + size):
+            status = overrides.get(i, "ACCEPTED")
+            results.append({
+                "status": status,
+                "envelopeId": None if status == "REJECTED" else f"aaaaaaaa-0000-4000-8000-{i + 1:012x}",
+                "conflictId": f"bbbbbbbb-0000-4000-8000-{i + 1:012x}" if status == "CONFLICTED" else None,
+            })
         return {
             **{key: sum(item["status"] == key.upper() for item in results)
                for key in ("accepted", "deduplicated", "conflicted", "rejected")},
@@ -524,15 +528,67 @@ class OdooSyncAdapterTest(unittest.TestCase):
         self.assertEqual(list(map(len, batches)), [500, 300])
         self.assertEqual(report, self._report(0, 800, outcomes))
 
+    def test_push_cli_allows_dedup_and_conflict_to_reference_an_accepted_id(self):
+        for status, expected_code in (("DEDUPLICATED", 0), ("CONFLICTED", 1)):
+            with self.subTest(status=status):
+                overrides = {1: status, 500: status}
+                first = self._report(0, 500, overrides)
+                last = self._report(500, 1, overrides)
+                stored_id = first["results"][0]["envelopeId"]
+                first["results"][1]["envelopeId"] = last["results"][0]["envelopeId"] = stored_id
+                rc, batches, report, err = self._push_cli(self._rows(200, 200, 100, 1), [first, last])
+                self.assertEqual(rc, expected_code, err)
+                self.assertEqual(list(map(len, batches)), [500, 1])
+                self.assertEqual(report[status.lower()], 2)
+                self.assertEqual(report["results"], first["results"] + last["results"])
+
+    def test_push_cli_rejects_missing_invalid_or_repeated_new_ids_in_one_batch(self):
+        first_id = self._report(0, 1)["results"][0]["envelopeId"]
+        for fields in ({}, {"envelopeId": None}, {"envelopeId": ""}, {"envelopeId": 7},
+                       {"envelopeId": "invalid"}, {"envelopeId": first_id}, {"envelopeId": first_id.upper()}):
+            with self.subTest(fields=fields):
+                reply = self._report(0, 2)
+                reply["results"][1] = {"status": "ACCEPTED", **fields}
+                rc, batches, report, err = self._push_cli(self._rows(2, 0, 0, 0), [reply])
+                self.assertEqual(rc, 2, err)
+                self.assertEqual(list(map(len, batches)), [2])
+                self.assertIsNone(report)
+                self.assertIn("confirmed=0 unknown=2 not_sent=0", err)
+
+    def test_push_cli_stops_on_replayed_middle_or_final_receipt(self):
+        for limit in (250, 300):
+            with self.subTest(limit=limit):
+                rows = self._rows(limit, limit, limit, limit)
+                total = 4 * limit
+                first = self._report(0, 500)
+                tail = [self._report(1000, total - 1000)] if total > 1000 else []
+                rc, batches, report, err = self._push_cli(rows, [first, self._report(500, 500), *tail], limit=limit)
+                self.assertEqual(rc, 0, err)
+                self.assertEqual(list(map(len, batches)), [500, 500, 200] if tail else [500, 500])
+                self.assertEqual(report, self._report(0, total))
+
+                rc, batches, report, err = self._push_cli(rows, [first, self._report(0, 500), *tail], limit=limit)
+                self.assertEqual(rc, 2, err)
+                self.assertEqual(list(map(len, batches)), [500, 500])
+                self.assertEqual(report, {"complete": False, "confirmed": first, "unknown": 500, "notSent": total - 1000})
+                self.assertIn(f"confirmed=500 unknown=500 not_sent={total - 1000}", err)
+
     def test_push_cli_stops_on_unknown_batch_and_preserves_only_confirmed_results(self):
         first = self._report(0, 500, {1: "DEDUPLICATED"})
+        reused = self._report(500, 500)
+        reused["results"][-1]["envelopeId"] = first["results"][0]["envelopeId"].upper()
+        missing = self._report(500, 500)
+        del missing["results"][-1]["envelopeId"]
         for reason, second in (
             ("transport", odoo_sync.OdooTransportError("failed fixture-token")),
             ("short", self._report(500, 499)),
             ("inconsistent", dict(self._report(500, 500), accepted=499, rejected=1)),
+            ("one reused ID", reused),
+            ("one missing ID", missing),
         ):
             with self.subTest(reason=reason):
-                rc, batches, report, err = self._push_cli(self._rows(300, 300, 300, 300), [first, second], limit=300)
+                replies = [first, second, self._report(1000, 200)]
+                rc, batches, report, err = self._push_cli(self._rows(300, 300, 300, 300), replies, limit=300)
                 self.assertEqual(rc, 2, err)
                 self.assertEqual(list(map(len, batches)), [500, 500])
                 self.assertIn("confirmed=500 unknown=500 not_sent=200", err)
