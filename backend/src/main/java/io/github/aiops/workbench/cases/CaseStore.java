@@ -451,7 +451,18 @@ class CaseStore {
                         rs.getInt(5))).list();
     }
 
-    // A backfilled outcome stays in history. Only the source clock tells us which mail it covers.
+    // A backfilled END covers mail by source time, through the current statement only.
+    private static final String COMMUNICATION_ENDED = """
+            exists (select from case_activity a
+                where (a.merchant_id, a.store_id, a.object_id) = (%s)
+                  and a.kind = 'END' and a.observed_at <= a.created_at
+                  and a.observed_at <= statement_timestamp()
+                  and not exists (select from case_message m
+                      where (m.merchant_id, m.store_id, m.object_id) = (a.merchant_id, a.store_id, a.object_id)
+                        and m.received_at > a.observed_at and m.received_at <= statement_timestamp()))""";
+
+    static final String SELECT_COMMUNICATION_ENDED = "select " + COMMUNICATION_ENDED.formatted("?, ?, ?");
+
     private static final String ROWS = """
             select object_id,source,ticket,buyer_key,order_ref,line_ref,coalesce(l.label_edition,r.label_edition) as edition,
                    source_zone,ordered_at,applied_at,r.due_at as original_due,
@@ -464,12 +475,7 @@ class CaseStore {
                    coalesce(l.source_ref,r.label_ref) as label_ref,
                    coalesce(l.observed_at,r.label_observed_at) as label_observed_at,
                    l.source_ref is not null as supplemented_label,
-                   exists(select from case_activity a where (a.merchant_id,a.store_id,a.object_id)=
-                       (c.merchant_id,c.store_id,c.object_id) and a.kind='END' and a.observed_at<=a.created_at
-                       and a.observed_at<=statement_timestamp()
-                       and not exists(select from case_message m where (m.merchant_id,m.store_id,m.object_id)=
-                           (c.merchant_id,c.store_id,c.object_id) and m.received_at>a.observed_at
-                           and m.received_at<=statement_timestamp())) as ended,
+                   %s as ended,
                    exists(select from case_delivery i where (i.merchant_id,i.store_id,i.object_id)=
                        (c.merchant_id,c.store_id,c.object_id) and i.disposition='TIME_DISPUTED'
                        and i.event_key='ORDER') as order_disputed,
@@ -485,7 +491,7 @@ class CaseStore {
               left join lateral (select label_edition,label_mapping,label_lot,source_ref,observed_at from case_activity ca
                   where (ca.merchant_id,ca.store_id,ca.object_id)=(c.merchant_id,c.store_id,c.object_id)
                     and kind='LABEL' order by revision limit 1) l on true
-            """;
+            """.formatted(COMMUNICATION_ENDED.formatted("c.merchant_id, c.store_id, c.object_id"));
 
     List<Row> rows(UUID store) {
         return jdbc.sql(ROWS + " where store_id=? order by due_at,object_id").param(store).query(Row.class).list();

@@ -1136,22 +1136,8 @@ public class CorrectionDesk {
     private CaseClosureView loadCaseClosureView(UUID merchantId, UUID storeId, UUID caseObjectId,
                                                 String ticket, String edition,
                                                 Map<UUID, CorrectionStatus> statusCache) {
-        // Matches CaseStore.ROWS ended predicate: END must be valid and not superseded by a later customer message.
-        boolean commEnded = jdbc.sql("""
-                select exists (
-                    select 1 from case_activity a
-                    where a.merchant_id = ? and a.store_id = ? and a.object_id = ?
-                      and a.kind = 'END'
-                      and a.observed_at <= a.created_at
-                      and a.observed_at <= statement_timestamp()
-                      and not exists (
-                          select 1 from case_message m
-                          where (m.merchant_id, m.store_id, m.object_id) = (a.merchant_id, a.store_id, a.object_id)
-                            and m.received_at > a.observed_at
-                            and m.received_at <= statement_timestamp()
-                      )
-                )
-                """).params(merchantId, storeId, caseObjectId).query(Boolean.class).single();
+        boolean commEnded = jdbc.sql(CaseStore.SELECT_COMMUNICATION_ENDED)
+                .params(merchantId, storeId, caseObjectId).query(Boolean.class).single();
 
         record RawReq(UUID id, String itemKey, ProofKind proofKind, boolean required,
                       UUID correctionId, RequirementStatus status, String excludedReason, Verification verification) {}
