@@ -162,13 +162,22 @@ docker() {
         cases = [
             ("empty repository", empty, 0, ""),
             ("other version", other, 0, ""),
+            ("Chinese suffix", '[[{"tag_name":"v1.2.3中"}]]', 0, ""),
+            ("paired surrogates", r'[[{"tag_name":"v1.2.3\ud83d\ude80"}]]', 0, ""),
+            ("ordinary notes", r'[[{"tag_name":"v1.2.30","body":"NaN\nInfinity"}]]', 0, ""),
             ("full page then other", json.dumps([full, last]), 0, ""),
             ("tag push", '[[{"tag_name":"v1.2.2"}],[{"tag_name":"v1.2.1"}]]', 0, ""),
+            ("exact version", '[[{"tag_name":"v1.2.3"}]]', 0, "already exists"),
             ("existing on later page", existing, 0, "already exists"),
             ("existing draft", '[[{"tag_name":"v1.2.3","draft":true}]]', 0, "already exists"),
             ("no response", "", 0, "Invalid"),
             ("empty envelope", "[]", 0, "Invalid"),
             ("truncated", "[[", 0, "Invalid"),
+            ("invalid UTF-8", b'[[{"tag_name":"v1.2.3\xff"}]]', 0, "Invalid"),
+            ("truncated UTF-8", b'[[{"tag_name":"v1.2.3\xe4\xb8"}]]', 0, "Invalid"),
+            ("NaN", '[[{"tag_name":"v1.2.30","id":NaN}]]', 0, "Invalid"),
+            ("infinity", '[[{"tag_name":"v1.2.30","id":Infinity}]]', 0, "Invalid"),
+            ("negative infinity", '[[{"tag_name":"v1.2.30","id":-Infinity}]]', 0, "Invalid"),
             ("error object", '[{"message":"Not Found"}]', 0, "Invalid"),
             ("missing tag", "[[{}]]", 0, "Invalid"),
             ("null tag", '[[{"tag_name":null}]]', 0, "Invalid"),
@@ -178,6 +187,12 @@ docker() {
             ("conflicting tags", '[[{"tag_name":"v1.2.3","tag_name":"v1.2.30"}]]', 0, "Invalid"),
             ("raw NUL", "[[\x00]]", 0, "Invalid"),
             ("escaped NUL in tag", r'[[{"tag_name":"v1.2.3\u0000"}]]', 0, "Invalid"),
+            ("control in tag", r'[[{"tag_name":"v1.2.3\u0001"}]]', 0, "Invalid"),
+            ("DEL in tag", r'[[{"tag_name":"v1.2.3\u007f"}]]', 0, "Invalid"),
+            ("C1 in tag", r'[[{"tag_name":"v1.2\u009f.3"}]]', 0, "Invalid"),
+            ("unpaired high surrogate", r'[[{"tag_name":"v1.2.3\ud800"}]]', 0, "Invalid"),
+            ("unpaired low surrogate", r'[[{"tag_name":"v1.2.3\udcff"}]]', 0, "Invalid"),
+            ("unpaired in metadata", r'[[{"tag_name":"v1.2.30","assets":[{"name":"\udcff"}]}]]', 0, "Invalid"),
             ("empty middle page", json.dumps([full, [], last]), 0, "Invalid"),
             ("empty first page", json.dumps([[], last]), 0, "Invalid"),
             ("non-string tag", '[[{"tag_name":123}]]', 0, "Invalid"),
@@ -203,7 +218,7 @@ docker() {
                 jar.write_bytes(b"other" if case == "changed jar" else b"verified")
                 (dist / "SHA256SUMS.txt").write_text(f"{digest}  {jar.name}\n", encoding="ascii", newline="\n")
                 (root / "calls").touch()
-                (root / "response").write_bytes(body.encode("utf-8"))
+                (root / "response").write_bytes(body if isinstance(body, bytes) else body.encode("utf-8"))
                 env = dict(SYSTEMROOT=os.environ.get("SYSTEMROOT", ""), PYTHON_EXE=sys.executable,
                            EVENT_NAME="workflow_dispatch", REF_NAME="develop" if case == "wrong branch" else "main",
                            RELEASE_VERSION="v1.2.3", GITHUB_REPOSITORY="example/app", GH_TOKEN="synthetic",
@@ -221,5 +236,6 @@ docker() {
                 if not error:
                     expected.extend(["tag", "tag", "login", "push", "push", "inspect", "create"])
                 self.assertEqual(calls, expected, result.stderr)
+                self.assertEqual((root / "summary").exists(), not error, result.stderr)
                 self.assertEqual(result.returncode == 0, not error, result.stderr)
                 self.assertIn(error, result.stderr + result.stdout)
